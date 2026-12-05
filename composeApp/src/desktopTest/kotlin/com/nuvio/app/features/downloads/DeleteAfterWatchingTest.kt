@@ -92,9 +92,10 @@ class DeleteAfterWatchingTest {
     }
 
     @Test
-    fun mixed_last_episode_removal_still_respects_playing_and_keep() {
+    fun random_last_episode_removal_still_respects_playing_and_keep() {
         store.upsert(1, testRule().copy(
-            mix = AutoDownloadMix(latestReleased = 1), deleteAfterWatching = true,
+            mix = AutoDownloadMix(latestReleased = 1, randomRewatch = 1), deleteAfterWatching = true,
+            randomEpisodeKeys = listOf("1|2"), randomHistory = listOf("1|2"),
         ))
         laterEpisode = false
         assertTrue(watch(2))
@@ -104,6 +105,104 @@ class DeleteAfterWatchingTest {
         playing = null
         feature.keep(1, item(2).id)
         assertTrue(feature.runDue(1).isEmpty())
+        assertTrue(removeCalls.isEmpty())
+    }
+
+    @Test
+    fun next_and_latest_mix_episodes_keep_the_finale_hold_even_with_another_random_pick() {
+        for (mix in listOf(AutoDownloadMix(nextUnwatched = 1), AutoDownloadMix(latestReleased = 1), AutoDownloadMix(1, 1, 1))) {
+            store.upsert(1, testRule().copy(
+                mix = mix, deleteAfterWatching = true, randomEpisodeKeys = listOf("1|1"),
+            ))
+            assertTrue(watch(2))
+            restart()
+            assertFalse(store.removals(1).single().randomRewatch)
+            now += 25 * hour
+            for (later in listOf(false, null)) {
+                laterEpisode = later
+                assertEquals(AutoDownloadRemovalOutcome.LastEpisode, feature.runDue(1).values.single(), "$mix, later=$later")
+                assertTrue(removeCalls.isEmpty())
+                assertEquals(1, store.removals(1).size)
+            }
+        }
+        laterEpisode = true
+        assertEquals(AutoDownloadRemovalOutcome.Removed, feature.runDue(1).values.single())
+    }
+
+    @Test
+    fun a_random_rewatch_removes_the_finale_after_refill_restart_and_repeated_completion() {
+        store.upsert(1, testRule().copy(
+            mix = AutoDownloadMix(latestReleased = 1, randomRewatch = 1), deleteAfterWatching = true,
+            randomEpisodeKeys = listOf("1|2"), randomHistory = listOf("1|2"),
+        ))
+        assertTrue(watch(2))
+        assertTrue(store.removals(1).single().randomRewatch)
+        store.update(1, ruleKey) { rule ->
+            refillRandomEpisodes(rule, (1..3).map { testEpisode(it) }, { true }, items,
+                store.removals(1).mapTo(mutableSetOf()) { it.downloadId }, pick = { it.first() })
+        }
+        assertEquals(listOf("1|1"), store.currentRules().single().randomEpisodeKeys)
+        restart()
+        now += hour
+        assertTrue(watch(2))
+        assertTrue(store.removals(1).single().randomRewatch)
+        now += 24 * hour
+        laterEpisode = null
+        assertEquals(AutoDownloadRemovalOutcome.Removed, feature.runDue(1).values.single())
+        assertEquals(listOf("tt1-1-2" to ruleKey), removeCalls)
+    }
+
+    @Test
+    fun a_random_rewatch_removal_keeps_its_reason_when_keep_is_undone_after_restart() {
+        store.upsert(1, testRule().copy(
+            mix = AutoDownloadMix(randomRewatch = 1), deleteAfterWatching = true,
+            randomEpisodeKeys = listOf("1|2"), randomHistory = listOf("1|2"),
+        ))
+        assertTrue(watch(2))
+        feature.keep(1, item(2).id)
+        restart()
+        now += 25 * hour
+        feature.undoKeep(1, item(2).id)
+        assertTrue(store.removals(1).single().randomRewatch)
+        now += 24 * hour
+        laterEpisode = false
+        assertEquals(AutoDownloadRemovalOutcome.Removed, feature.runDue(1).values.single())
+    }
+
+    @Test
+    fun a_failed_completion_save_leaves_both_the_random_pick_and_removal_ready_to_retry() {
+        store.upsert(1, testRule().copy(
+            mix = AutoDownloadMix(randomRewatch = 1), deleteAfterWatching = true,
+            randomEpisodeKeys = listOf("1|2"), randomHistory = listOf("1|2"),
+        ))
+        payloads.failSave = true
+        assertTrue(runCatching { watch(2) }.isFailure)
+        payloads.failSave = false
+        restart()
+        assertEquals(listOf("1|2"), store.currentRules().single().randomEpisodeKeys)
+        assertTrue(store.removals(1).isEmpty())
+        assertTrue(watch(2))
+        restart()
+        assertTrue(store.currentRules().single().randomEpisodeKeys.isEmpty())
+        assertTrue(store.removals(1).single().randomRewatch)
+        now += 24 * hour
+        laterEpisode = false
+        assertEquals(AutoDownloadRemovalOutcome.Removed, feature.runDue(1).values.single())
+    }
+
+    @Test
+    fun an_old_mix_removal_without_a_rewatch_marker_keeps_the_finale_hold() {
+        payloads.saved[1] = """{
+            "rules":[{"parentMetaType":"series","parentMetaId":"tt1","title":"Show","deleteAfterWatching":true,
+                "mix":{"latestReleased":1,"randomRewatch":1},"randomHistory":["1|2"]}],
+            "removals":[{"downloadId":"tt1-1-2","ruleKey":"$ruleKey","dueAtEpochMs":42}]
+        }"""
+        restart()
+        assertFalse(store.removals(1).single().randomRewatch)
+        for (later in listOf(false, null)) {
+            laterEpisode = later
+            assertEquals(AutoDownloadRemovalOutcome.LastEpisode, feature.runDue(1).values.single())
+        }
         assertTrue(removeCalls.isEmpty())
     }
 

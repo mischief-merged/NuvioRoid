@@ -26,8 +26,8 @@ internal enum class AutoDownloadRemovalOutcome {
 /**
  * Schedules removal only after local playback finishes, with a stored due time that survives sleep
  * and restart. The profile setting controls eligibility; automatic downloads also need their rule's
- * switch. Keep always wins. Rule downloads wait for a later released episode, while manual downloads
- * do not. Every removal uses the same guarded Trash step and records a note for a week.
+ * switch. Keep always wins. Rule downloads wait for a later released episode, except random rewatches.
+ * Manual downloads do not wait. Every removal uses the same guarded Trash step and records a note for a week.
  */
 internal class DeleteAfterWatching(
     private val store: AutoDownloadStore,
@@ -61,21 +61,12 @@ internal class DeleteAfterWatching(
         item: DownloadItem,
         afterCancelEpoch: Long? = null,
     ): Boolean {
-        val ruleKey = item.autoDownloadRuleKey
         if (item.status != DownloadStatus.Completed || item.isPlaceholder) return false
         // Completion is a new turn even when delete after watching is off or this was a manual copy.
-        val episodeKey = item.seasonNumber?.let { season -> item.episodeNumber?.let { autoDownloadEpisodeKey(season, it) } }
-        if (episodeKey != null) {
-            store.currentRules().filter {
-                it.parentMetaId.trim() == item.parentMetaId.trim() && episodeKey in it.randomEpisodeKeys
-            }.forEach { rule ->
-                store.update(profileId, rule.key) { it.retireRandom(setOf(episodeKey)) }
-            }
-        }
-        if (!store.allowsRemoval(profileId, ruleKey)) return false
-        return store.scheduleRemoval(
+        return store.completePlayback(
             profileId = profileId,
-            removal = AutoDownloadRemoval(item.id, ruleKey, nowEpochMs() + holdMs),
+            item = item,
+            dueAtEpochMs = nowEpochMs() + holdMs,
             afterCancelEpoch = afterCancelEpoch,
         )
     }
@@ -178,7 +169,7 @@ internal class DeleteAfterWatching(
         if (isInPlayer(item)) return AutoDownloadRemovalOutcome.Playing
         if (!askedByUser) {
             if (!isWatchedToTheEnd(item)) return cancel(profileId, scheduled)
-            if (rule != null && rule.mix == null && hasLaterEpisode(rule, item) != true) return AutoDownloadRemovalOutcome.LastEpisode
+            if (rule != null && !removal.randomRewatch && hasLaterEpisode(rule, item) != true) return AutoDownloadRemovalOutcome.LastEpisode
         }
         // Things may change while this runs: the episode is opened, Keep, a new time after a rewatch,
         // the option turned off, another profile. All of that is asked again right before the file

@@ -98,10 +98,56 @@ class AutoDownloadMixTest {
         assertEquals(listOf("1|2", "1|3"), refill(removed).randomEpisodeKeys)
     }
 
-    @Test fun a_pool_too_small_leaves_slots_empty_and_never_immediately_repicks_the_only_episode() {
+    @Test fun a_pool_too_small_fills_every_available_slot_even_after_the_only_episode_retires() {
         val first = refill(rule(AutoDownloadMix(randomRewatch = 20)), listOf(testEpisode(1)))
         assertEquals(listOf("1|1"), first.randomEpisodeKeys)
-        assertTrue(refill(first.retireRandom(setOf("1|1")), listOf(testEpisode(1))).randomEpisodeKeys.isEmpty())
+        val next = refill(first.retireRandom(setOf("1|1")), listOf(testEpisode(1)))
+        assertEquals(first.randomEpisodeKeys, next.randomEpisodeKeys)
+        assertEquals(next, refill(next, listOf(testEpisode(1))))
+    }
+
+    @Test fun shuffle_of_the_whole_pool_refills_in_turn_order_and_stays_stable_after_restart() {
+        val first = refill(rule(AutoDownloadMix(randomRewatch = 8)))
+        val payloads = MemoryAutoDownloadPayloads()
+        val store = AutoDownloadStore(payloads) { 1 }
+        store.upsert(1, first)
+        store.upsert(1, first, shuffleRandom = true)
+        val restored = AutoDownloadStore(payloads) { 1 }.currentRules().single()
+        val next = refill(restored)
+        assertEquals(first.randomEpisodeKeys, next.randomEpisodeKeys)
+        assertTrue(next.randomRetiredKeys.isEmpty())
+        assertEquals(next, refill(next))
+    }
+
+    @Test fun a_retired_slot_refills_when_every_other_episode_is_already_selected() {
+        val first = refill(rule(AutoDownloadMix(randomRewatch = 8)))
+        val next = refill(first.retireRandom(setOf("1|1")))
+        assertEquals((2..8).map { "1|$it" } + "1|1", next.randomEpisodeKeys)
+        assertEquals(next.randomEpisodeKeys, next.randomHistory)
+        assertEquals(next, refill(next))
+    }
+
+    @Test fun exhausted_pools_refill_the_least_recent_retired_episode_first() {
+        val first = refill(rule(AutoDownloadMix(randomRewatch = 3)), episodes.take(3))
+        val retired = first.retireRandom(setOf("1|1", "1|2"))
+            .copy(mix = AutoDownloadMix(randomRewatch = 2))
+        val next = refill(retired, episodes.take(3))
+        assertEquals(listOf("1|3", "1|1"), next.randomEpisodeKeys)
+        assertEquals(listOf("1|2", "1|3", "1|1"), next.randomHistory)
+    }
+
+    @Test fun pending_removals_still_block_an_exhausted_pool_until_the_file_is_gone() {
+        val pool = episodes.take(2)
+        val first = refill(rule(AutoDownloadMix(randomRewatch = 2)), pool)
+            .copy(ownedEpisodeKeys = setOf("1|1"))
+        val item = testDownload(1, DownloadStatus.Completed)
+        val held = refillRandomEpisodes(first, pool, { true }, listOf(item), setOf(item.id), pick = { it.first() })
+        assertEquals(listOf("1|2"), held.randomEpisodeKeys)
+        assertEquals(held, refillRandomEpisodes(held, pool, { true }, listOf(item), setOf(item.id), pick = { it.first() }))
+        val next = refill(held, pool)
+        assertEquals(listOf("1|2", "1|1"), next.randomEpisodeKeys)
+        assertTrue(next.ownedEpisodeKeys.isEmpty())
+        assertEquals(listOf(1, 2), planAutoDownload(next, pool, { true }, emptyList()).toDownload.map { it.episodeNumber })
     }
 
     @Test fun shuffle_uses_other_episodes_first_then_reuses_in_turn_when_the_pool_is_small() {

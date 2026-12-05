@@ -199,6 +199,29 @@ class AutoDownloadEngineTest {
     }
 
     @Test
+    fun a_removed_pick_refills_an_exhausted_pool_without_repeated_refill_checks() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 2)))
+        harness.released = (1..2).map { testEpisode(it) }
+        harness.watched += (1..2)
+        harness.check()
+        harness.settle(1, DownloadStatus.Completed)
+        harness.settle(2, DownloadStatus.Completed)
+        advanceUntilIdle()
+        harness.engine.onDownloadsChanged(1, harness.downloads.value.items)
+        val removed = harness.downloads.value.items.first { it.episodeNumber == 1 }
+        assertTrue(harness.engine.onDeletedByUser(1, removed))
+        harness.settle(1, null)
+        assertEquals(listOf(ruleKey), harness.engine.rulesNeedingRandomRefill(1))
+        harness.check()
+        assertEquals(listOf(1, 2, 1), harness.requestedEpisodes())
+        assertEquals(listOf("1|2", "1|1"), harness.store.currentRules().single().randomEpisodeKeys)
+        assertTrue(harness.engine.rulesNeedingRandomRefill(1).isEmpty())
+        harness.check()
+        assertEquals(listOf(1, 2, 1), harness.requestedEpisodes())
+        assertEquals(harness.store.currentRules(), AutoDownloadStore(harness.payloads) { 1 }.currentRules())
+    }
+
+    @Test
     fun removing_a_manual_copy_retires_an_overlapping_random_pick_and_opens_a_refill() = runTest {
         val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 1)))
         harness.watched += (1..8)

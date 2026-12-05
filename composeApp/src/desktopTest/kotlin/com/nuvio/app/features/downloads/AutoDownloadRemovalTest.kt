@@ -151,6 +151,7 @@ class AutoDownloadRemovalTest {
             nowEpochMs = { 100L }, holdMs = 0L,
         )
         assertTrue(feature.onLocalPlaybackCompleted(1, item(8)!!))
+        assertTrue(AutoDownloadStore(payloads) { 1 }.removals(1).single().randomRewatch)
         assertEquals(AutoDownloadRemovalOutcome.Removed, feature.runDue(1).values.single())
         assertFalse(file.exists())
         assertEquals("video 8", systemTrashDir.resolve(file.fileName).readText())
@@ -161,6 +162,35 @@ class AutoDownloadRemovalTest {
         assertEquals(listOf("1|1"), refilled.randomEpisodeKeys)
         assertEquals(listOf(1), planAutoDownload(refilled, (1..8).map { testEpisode(it, showId = showId) },
             { true }, emptyList()).toDownload.map { it.episodeNumber })
+    }
+
+    @Test
+    fun next_and_latest_mix_finales_keep_the_real_file_until_a_later_episode_is_known() {
+        for ((index, mix) in listOf(AutoDownloadMix(nextUnwatched = 1), AutoDownloadMix(latestReleased = 1)).withIndex()) {
+            val episode = index + 1
+            val file = download(episode, automatic = true)
+            val store = AutoDownloadStore(MemoryAutoDownloadPayloads()) { 1 }
+            store.upsert(1, testRule(showId = showId).copy(mix = mix, deleteAfterWatching = true))
+            var later: Boolean? = false
+            val feature = DeleteAfterWatching(
+                store, { DownloadsRepository.uiState.value.items }, { true }, { false },
+                { _, _ -> later }, DownloadsRepository::removeWatchedAutoDownload,
+                nowEpochMs = { 100L }, holdMs = 0L,
+            )
+            assertTrue(feature.onLocalPlaybackCompleted(1, item(episode)!!))
+            for (knownLater in listOf(false, null)) {
+                later = knownLater
+                assertEquals(AutoDownloadRemovalOutcome.LastEpisode, feature.runDue(1).values.single())
+                assertEquals("video $episode", file.readText())
+                assertFalse(systemTrashDir.resolve(file.fileName).exists())
+                assertEquals(DownloadStatus.Completed, item(episode)?.status)
+            }
+            later = true
+            assertEquals(AutoDownloadRemovalOutcome.Removed, feature.runDue(1).values.single())
+            assertFalse(file.exists())
+            assertEquals("video $episode", systemTrashDir.resolve(file.fileName).readText())
+            assertNull(item(episode))
+        }
     }
 
     @Test

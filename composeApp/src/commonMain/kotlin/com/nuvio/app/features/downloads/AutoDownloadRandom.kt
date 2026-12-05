@@ -43,7 +43,9 @@ internal fun refillRandomEpisodes(
     selected.filterNot { it in history }.forEach(history::add)
     var blocked = current.randomRetiredKeys
     while (selected.size < count) {
-        val candidates = pool.filter { it !in selected && it !in pending && it !in blocked }
+        val available = pool.filter { it !in selected && it !in pending }
+        // Once the other episodes have had a turn, retired episodes can fill the remaining slots.
+        val candidates = available.filterNot { it in blocked }.ifEmpty { available }
         if (candidates.isEmpty()) break
         val fresh = candidates.filterNot { it in history }
         val chosen = if (fresh.isNotEmpty()) pick(fresh).also { require(it in fresh) }
