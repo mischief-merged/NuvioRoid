@@ -67,6 +67,47 @@ class DeleteAfterWatchingTest {
     private fun watch(episode: Int) = feature.onLocalPlaybackCompleted(activeProfile, item(episode))
 
     @Test
+    fun a_random_pick_retires_after_rewatch_even_when_deletion_is_off() {
+        store.upsert(1, testRule().copy(
+            mix = AutoDownloadMix(randomRewatch = 1), randomEpisodeKeys = listOf("1|1"), randomHistory = listOf("1|1"),
+        ))
+        assertFalse(watch(1))
+        assertTrue(store.currentRules().single().randomEpisodeKeys.isEmpty())
+        assertEquals(setOf("1|1"), store.currentRules().single().randomRetiredKeys)
+        assertTrue(store.removals(1).isEmpty())
+        assertTrue(removeCalls.isEmpty())
+        restart()
+        assertFalse(watch(1))
+        assertEquals(setOf("1|1"), store.currentRules().single().randomRetiredKeys)
+    }
+
+    @Test
+    fun a_manual_copy_that_counts_as_a_random_pick_retires_after_rewatch() {
+        store.upsert(1, testRule().copy(
+            mix = AutoDownloadMix(randomRewatch = 1), randomEpisodeKeys = listOf("1|3"), randomHistory = listOf("1|3"),
+        ))
+        assertFalse(watch(3))
+        assertTrue(store.currentRules().single().randomEpisodeKeys.isEmpty())
+        assertTrue(removeCalls.isEmpty())
+    }
+
+    @Test
+    fun mixed_last_episode_removal_still_respects_playing_and_keep() {
+        store.upsert(1, testRule().copy(
+            mix = AutoDownloadMix(latestReleased = 1), deleteAfterWatching = true,
+        ))
+        laterEpisode = false
+        assertTrue(watch(2))
+        now += 25 * hour
+        playing = item(2).id
+        assertEquals(AutoDownloadRemovalOutcome.Playing, feature.runDue(1).values.single())
+        playing = null
+        feature.keep(1, item(2).id)
+        assertTrue(feature.runDue(1).isEmpty())
+        assertTrue(removeCalls.isEmpty())
+    }
+
+    @Test
     fun scheduled_toasts_name_movies_without_episode_numbers_and_show_the_hold() = runBlocking {
         val movie = item(3).copy(contentType = "movie", parentMetaType = "movie", seasonNumber = null, episodeNumber = null)
         assertEquals("Show will move to the Trash in about 24 hours", scheduledDeletionMessage(movie, 24))

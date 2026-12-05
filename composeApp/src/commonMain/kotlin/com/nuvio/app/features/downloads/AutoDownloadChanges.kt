@@ -15,12 +15,12 @@ internal enum class AutoDownloadSaveResult {
 }
 
 /** Saves [rule] for [profileId]. Never throws: a failure is [AutoDownloadSaveResult.NotSaved]. */
-internal fun saveAutoDownloadRule(store: AutoDownloadStore, profileId: Int, rule: AutoDownloadRule): AutoDownloadSaveResult =
+internal fun saveAutoDownloadRule(store: AutoDownloadStore, profileId: Int, rule: AutoDownloadRule, shuffleRandom: Boolean = false): AutoDownloadSaveResult =
     try {
         val save = {
             val existed = store.rule(profileId, rule.key) != null
             when {
-                !store.upsert(profileId, rule) -> AutoDownloadSaveResult.NotSaved
+                !store.upsert(profileId, rule, shuffleRandom) -> AutoDownloadSaveResult.NotSaved
                 existed -> AutoDownloadSaveResult.Changed
                 else -> AutoDownloadSaveResult.TurnedOn
             }

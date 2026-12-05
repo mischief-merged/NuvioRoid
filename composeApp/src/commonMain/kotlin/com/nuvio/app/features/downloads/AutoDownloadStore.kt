@@ -714,11 +714,17 @@ internal class AutoDownloadStore(
     }
 
     /** Adds [rule] or replaces the rule of the same show. What the earlier rule downloaded is kept. */
-    fun upsert(profileId: Int, rule: AutoDownloadRule): Boolean {
+    fun upsert(profileId: Int, rule: AutoDownloadRule, shuffleRandom: Boolean = false): Boolean {
         val saveRule = {
             change(profileId) { rules ->
                 val existing = rules.firstOrNull { it.key == rule.key }
-                val saved = rule.normalized().copy(ownedEpisodeKeys = rule.ownedEpisodeKeys + existing?.ownedEpisodeKeys.orEmpty())
+                val randomState = if (shuffleRandom) existing?.retireRandom(existing.randomEpisodeKeys.toSet()) else existing
+                val saved = rule.normalized().copy(
+                    ownedEpisodeKeys = rule.ownedEpisodeKeys + existing?.ownedEpisodeKeys.orEmpty(),
+                    randomEpisodeKeys = randomState?.randomEpisodeKeys ?: rule.randomEpisodeKeys,
+                    randomHistory = randomState?.randomHistory ?: rule.randomHistory,
+                    randomRetiredKeys = randomState?.randomRetiredKeys ?: rule.randomRetiredKeys,
+                )
                 if (existing == null) rules + saved else rules.map { if (it.key == saved.key) saved else it }
             }
         }

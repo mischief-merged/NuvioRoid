@@ -118,6 +118,8 @@ internal interface AutoDownloadController {
      */
     fun save(profileId: Int, meta: MetaDetails, keepCount: Int, scope: AutoDownloadScope, deleteAfterWatching: Boolean)
 
+    fun saveMix(profileId: Int, meta: MetaDetails, mix: AutoDownloadMix, deleteAfterWatching: Boolean, shuffle: Boolean) = Unit
+
     fun turnOff(profileId: Int, ruleKey: String)
 
     fun setStorageLimit(profileId: Int, limitGb: Int?)
@@ -301,7 +303,11 @@ internal object AutoDownloads : AutoDownloadController {
                 }
                 .collect { state ->
                     // A storage error here must not end the observation.
-                    runCatching { engine.onDownloadsChanged(store.profileId(), state.items) }
+                    runCatching {
+                        val profile = store.profileId()
+                        engine.onDownloadsChanged(profile, state.items)
+                        engine.rulesNeedingRandomRefill(profile).forEach { checkSafely(it) }
+                    }
                 }
         }
     }
@@ -328,6 +334,35 @@ internal object AutoDownloads : AutoDownloadController {
         this.scope.launch {
             // What is said is what happened: "on" only once the rule is saved, an error when it is not.
             val result = saveAutoDownloadRule(store, profileId, rule)
+            when (result) {
+                AutoDownloadSaveResult.TurnedOn -> NuvioToastController.show(getString(Res.string.downloads_auto_toast_on))
+                AutoDownloadSaveResult.Changed -> Unit
+                AutoDownloadSaveResult.NotSaved -> NuvioToastController.show(getString(Res.string.downloads_auto_toast_save_failed))
+            }
+            if (result != AutoDownloadSaveResult.NotSaved) checkSafely(rule.key, ignoreWaiting = true)
+        }
+    }
+
+    override fun saveMix(
+        profileId: Int,
+        meta: MetaDetails,
+        mix: AutoDownloadMix,
+        deleteAfterWatching: Boolean,
+        shuffle: Boolean,
+    ) {
+        if (!isAvailable || mix.normalized().isEmpty) return
+        val rule = AutoDownloadRule(
+            parentMetaType = meta.type,
+            parentMetaId = meta.id,
+            title = meta.name,
+            logo = meta.logo,
+            poster = meta.poster,
+            background = meta.background,
+            mix = mix.normalized(),
+            deleteAfterWatching = deleteAfterWatching,
+        )
+        scope.launch {
+            val result = saveAutoDownloadRule(store, profileId, rule, shuffleRandom = shuffle)
             when (result) {
                 AutoDownloadSaveResult.TurnedOn -> NuvioToastController.show(getString(Res.string.downloads_auto_toast_on))
                 AutoDownloadSaveResult.Changed -> Unit
@@ -392,7 +427,6 @@ internal object AutoDownloads : AutoDownloadController {
      * check can queue the episode again in between. A rule that queued it remembers it.
      */
     suspend fun rememberUserDeletion(item: DownloadItem) {
-        if (item.autoDownloadRuleKey == null) return
         withContext(Dispatchers.Default) {
             runCatching { engine.onDeletedByUser(store.profileId(), item) }
         }

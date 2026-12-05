@@ -136,6 +136,34 @@ class AutoDownloadRemovalTest {
         .filter { it != DesktopDownloadsTrash.IndexFileName }
 
     @Test
+    fun a_random_rewatch_of_the_last_episode_moves_the_real_file_to_trash_and_refills() {
+        val file = download(8, automatic = true)
+        val payloads = MemoryAutoDownloadPayloads()
+        val store = AutoDownloadStore(payloads) { 1 }
+        store.upsert(1, testRule(showId = showId).copy(
+            mix = AutoDownloadMix(randomRewatch = 1), deleteAfterWatching = true,
+            randomEpisodeKeys = listOf("1|8"), randomHistory = listOf("1|8"),
+            ownedEpisodeKeys = setOf("1|8"),
+        ))
+        val feature = DeleteAfterWatching(
+            store, { DownloadsRepository.uiState.value.items }, { true }, { false },
+            { _, _ -> false }, DownloadsRepository::removeWatchedAutoDownload,
+            nowEpochMs = { 100L }, holdMs = 0L,
+        )
+        assertTrue(feature.onLocalPlaybackCompleted(1, item(8)!!))
+        assertEquals(AutoDownloadRemovalOutcome.Removed, feature.runDue(1).values.single())
+        assertFalse(file.exists())
+        assertEquals("video 8", systemTrashDir.resolve(file.fileName).readText())
+        assertNull(item(8))
+        val restarted = AutoDownloadStore(payloads) { 1 }.currentRules().single()
+        val refilled = refillRandomEpisodes(restarted, (1..8).map { testEpisode(it, showId = showId) },
+            { true }, DownloadsRepository.uiState.value.items, pick = { it.first() })
+        assertEquals(listOf("1|1"), refilled.randomEpisodeKeys)
+        assertEquals(listOf(1), planAutoDownload(refilled, (1..8).map { testEpisode(it, showId = showId) },
+            { true }, emptyList()).toDownload.map { it.episodeNumber })
+    }
+
+    @Test
     fun a_manual_download_uses_the_same_trash_step_with_no_rule_key() {
         val file = download(1, automatic = false)
         val result = DownloadsRepository.removeWatchedAutoDownload(item(1)!!.id, null)

@@ -63,6 +63,15 @@ internal class DeleteAfterWatching(
     ): Boolean {
         val ruleKey = item.autoDownloadRuleKey
         if (item.status != DownloadStatus.Completed || item.isPlaceholder) return false
+        // Completion is a new turn even when delete after watching is off or this was a manual copy.
+        val episodeKey = item.seasonNumber?.let { season -> item.episodeNumber?.let { autoDownloadEpisodeKey(season, it) } }
+        if (episodeKey != null) {
+            store.currentRules().filter {
+                it.parentMetaId.trim() == item.parentMetaId.trim() && episodeKey in it.randomEpisodeKeys
+            }.forEach { rule ->
+                store.update(profileId, rule.key) { it.retireRandom(setOf(episodeKey)) }
+            }
+        }
         if (!store.allowsRemoval(profileId, ruleKey)) return false
         return store.scheduleRemoval(
             profileId = profileId,
@@ -169,7 +178,7 @@ internal class DeleteAfterWatching(
         if (isInPlayer(item)) return AutoDownloadRemovalOutcome.Playing
         if (!askedByUser) {
             if (!isWatchedToTheEnd(item)) return cancel(profileId, scheduled)
-            if (rule != null && hasLaterEpisode(rule, item) != true) return AutoDownloadRemovalOutcome.LastEpisode
+            if (rule != null && rule.mix == null && hasLaterEpisode(rule, item) != true) return AutoDownloadRemovalOutcome.LastEpisode
         }
         // Things may change while this runs: the episode is opened, Keep, a new time after a rewatch,
         // the option turned off, another profile. All of that is asked again right before the file
