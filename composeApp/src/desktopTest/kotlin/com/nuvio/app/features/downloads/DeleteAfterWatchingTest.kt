@@ -67,6 +67,51 @@ class DeleteAfterWatchingTest {
     private fun watch(episode: Int) = feature.onLocalPlaybackCompleted(activeProfile, item(episode))
 
     @Test
+    fun an_unwatch_rejects_random_retirement_as_well_as_removal_even_when_deletion_is_off() {
+        store.upsert(1, testRule().copy(
+            mix = AutoDownloadMix(randomRewatch = 2), deleteAfterWatching = true,
+            randomEpisodeKeys = listOf("1|1", "1|2"), randomHistory = listOf("1|1", "1|2"),
+        ))
+        val beforeUnwatch = store.currentCancelEpoch()
+        assertFalse(feature.cancelForContent(1, "tt1", seasonNumber = 1, episodeNumber = 1))
+        val saved = payloads.saved[1]
+        val rule = store.currentRules().single()
+        repeat(2) {
+            assertFalse(feature.onLocalPlaybackCompleted(1, item(1), afterCancelEpoch = beforeUnwatch))
+            assertEquals(rule, store.currentRules().single())
+            assertEquals(saved, payloads.saved[1])
+            assertTrue(store.removals(1).isEmpty())
+        }
+        store.setDeleteAfterWatchingMode(1, DeleteAfterWatchingMode.Off)
+        assertFalse(feature.onLocalPlaybackCompleted(1, item(1), afterCancelEpoch = beforeUnwatch))
+        assertEquals(rule, store.currentRules().single())
+        store.setDeleteAfterWatchingMode(1, DeleteAfterWatchingMode.AutomaticOnly)
+        // Cancelling episode 1 leaves the earlier completion for episode 2 valid.
+        assertTrue(feature.onLocalPlaybackCompleted(1, item(2), afterCancelEpoch = beforeUnwatch))
+        assertEquals(listOf("1|1"), store.currentRules().single().randomEpisodeKeys)
+        assertTrue(feature.onLocalPlaybackCompleted(1, item(1), afterCancelEpoch = store.currentCancelEpoch()))
+        assertTrue(store.currentRules().single().randomEpisodeKeys.isEmpty())
+        assertTrue(store.removals(1).all { it.randomRewatch })
+        restart()
+        assertTrue(store.currentRules().single().randomEpisodeKeys.isEmpty())
+        assertTrue(store.removals(1).all { it.randomRewatch })
+    }
+
+    @Test
+    fun a_valid_random_completion_still_retires_a_kept_episode_without_removing_it() {
+        store.upsert(1, testRule().copy(
+            mix = AutoDownloadMix(randomRewatch = 1), deleteAfterWatching = true,
+            randomEpisodeKeys = listOf("1|1"), randomHistory = listOf("1|1"),
+        ))
+        feature.keep(1, item(1).id)
+        assertFalse(feature.onLocalPlaybackCompleted(1, item(1), afterCancelEpoch = store.currentCancelEpoch()))
+        assertTrue(store.currentRules().single().randomEpisodeKeys.isEmpty())
+        assertTrue(store.isKept(1, item(1).id))
+        assertTrue(store.removals(1).isEmpty())
+        assertTrue(removeCalls.isEmpty())
+    }
+
+    @Test
     fun a_random_pick_retires_after_rewatch_even_when_deletion_is_off() {
         store.upsert(1, testRule().copy(
             mix = AutoDownloadMix(randomRewatch = 1), randomEpisodeKeys = listOf("1|1"), randomHistory = listOf("1|1"),

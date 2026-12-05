@@ -186,7 +186,7 @@ internal object AutoDownloads : AutoDownloadController {
                 ?.releasedBatchEpisodes(CurrentDateProvider.todayIsoDate())
         },
         isWatched = ::isEpisodeWatchedForAutoDownload,
-        downloads = { DownloadsRepository.uiState.value.items },
+        downloads = DownloadsRepository::itemsForAutoDownload,
         seasonDefaults = SeasonDownloadDefaultsRepository::load,
         startBatch = SeasonBatchDownloads::start,
         cancelBatch = SeasonBatchDownloads::cancel,
@@ -424,11 +424,12 @@ internal object AutoDownloads : AutoDownloadController {
 
     /**
      * The user is deleting [item] from Downloads. Called before the download is removed, so that no
-     * check can queue the episode again in between. A rule that queued it remembers it.
+     * check can queue the episode again in between. A rule that queued it remembers it. A random
+     * selection only retires after the last copy is absent from a settled repository snapshot.
      */
     suspend fun rememberUserDeletion(item: DownloadItem) {
         withContext(Dispatchers.Default) {
-            runCatching { engine.onDeletedByUser(store.profileId(), item) }
+            engine.onDeletedByUser(store.profileId(), item)
         }
     }
 

@@ -453,6 +453,9 @@ internal class AutoDownloadStore(
         completedItem: DownloadItem?,
     ): Boolean = synchronized(lock) {
         if (ensureLoaded() != profileId) return false
+        val key = profileId to removal.downloadId
+        // A later unwatch rejects the whole completion, including its random turn.
+        if (afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch) return false
         val episodeKey = completedItem?.seasonNumber?.let { season ->
             completedItem.episodeNumber?.let { autoDownloadEpisodeKey(season, it) }
         }
@@ -467,12 +470,10 @@ internal class AutoDownloadStore(
                 state.removals.any { it.downloadId == removal.downloadId && it.ruleKey == removal.ruleKey && it.randomRewatch }
             ))
         val scheduled = removal.copy(randomRewatch = randomRewatch)
-        val key = profileId to removal.downloadId
         val allowed = !(
             hasPendingKeep(profileId, removal.downloadId) ||
             removal.downloadId in state.keptDownloadIds ||
-            !state.allowsRemoval(removal.ruleKey) ||
-            (afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch)
+            !state.allowsRemoval(removal.ruleKey)
         )
         val updated = state.copy(
             rules = nextRules,

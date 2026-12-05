@@ -130,12 +130,14 @@ class DownloadsScreenTest {
         val progress = mutableMapOf<String, (Long, Long?) -> Unit>()
         var previousPayload: String? = null
         var puttingAsideFails = false
-        val trashed = mutableListOf<String>()
+        val trashed = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val trashThreads = java.util.concurrent.CopyOnWriteArrayList<Thread>()
         val removedOutright = mutableListOf<String?>()
         var trashSucceeds = true
         override var usesSystemTrash = true
 
         override fun trashFile(localFileUri: String): Boolean {
+            trashThreads += Thread.currentThread()
             if (trashSucceeds) trashed += localFileUri
             return trashSucceeds
         }
@@ -185,6 +187,7 @@ class DownloadsScreenTest {
 
     @Before
     fun use_an_in_memory_store() {
+        NuvioToastController.dismiss()
         clearBatchRuns()
         DownloadsRepository.clearLocalState()
         DownloadsRepository.backend = backend
@@ -192,6 +195,7 @@ class DownloadsScreenTest {
 
     @After
     fun restore_the_real_repository() {
+        NuvioToastController.dismiss()
         clearBatchRuns()
         DownloadsRepository.clearLocalState()
         DownloadsRepository.backend = realBackend
@@ -232,7 +236,9 @@ class DownloadsScreenTest {
         onGoToSeason = { linkCalls += "season:${it.id}" },
         onGoToShow = { linkCalls += "show:${it.id}" },
     )
-    private val rememberedDeletions = mutableListOf<Pair<String, Int>>()
+    private val rememberedDeletions = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Int>>()
+    @Volatile
+    private var deletionSaveFails = false
 
     private fun show(vararg items: String, withChooseSource: Boolean = true) {
         backend.payload = """{"items":[${items.joinToString(",")}]}"""
@@ -254,7 +260,10 @@ class DownloadsScreenTest {
                         folderOpened++
                         true
                     },
-                    rememberDeletion = { rememberedDeletions += it.id to DownloadsRepository.uiState.value.items.size },
+                    rememberDeletion = {
+                        check(!deletionSaveFails) { "The removal request could not be saved" }
+                        rememberedDeletions += it.id to DownloadsRepository.uiState.value.items.size
+                    },
                     episodeLinks = episodeLinks,
                 )
             }
@@ -523,15 +532,19 @@ class DownloadsScreenTest {
     @Test
     fun confirming_moves_the_file_to_the_trash_and_never_deletes_it_outright() {
         show(completedEpisode("a"))
+        var uiThread: Thread? = null
+        compose.runOnIdle { uiThread = Thread.currentThread() }
         openShow()
         pressDelete()
 
         compose.onNodeWithText(text(Res.string.downloads_delete_confirm_trash)).performClick()
 
+        compose.waitUntil(timeoutMillis = 5_000) { backend.trashed.isNotEmpty() }
         compose.waitForIdle()
         assertEquals(listOf("file:/a.mkv"), backend.trashed)
         assertTrue(backend.removedOutright.isEmpty(), "the file was deleted outright")
         assertTrue(DownloadsRepository.uiState.value.items.isEmpty())
+        assertTrue(backend.trashThreads.none { it == uiThread })
     }
 
     @Test
@@ -569,6 +582,7 @@ class DownloadsScreenTest {
         compose.onNodeWithText(deleteTitle()).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_delete_message_partial)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_delete_confirm_partial)).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { DownloadsRepository.uiState.value.items.isEmpty() }
         compose.waitForIdle()
         assertTrue(backend.trashed.isEmpty(), "a partial file is not a thing for the Trash")
         assertTrue(DownloadsRepository.uiState.value.items.isEmpty())
@@ -583,10 +597,28 @@ class DownloadsScreenTest {
 
         compose.onNodeWithText(text(Res.string.downloads_delete_confirm_trash)).performClick()
 
+        val failedText = text(Res.string.downloads_delete_not_moved_toast)
+        compose.waitUntil(timeoutMillis = 5_000) { NuvioToastController.currentToast.value?.message == failedText }
         compose.waitForIdle()
         assertEquals(1, DownloadsRepository.uiState.value.items.size)
         assertTrue(backend.removedOutright.isEmpty())
         assertEquals(text(Res.string.downloads_delete_not_moved_toast), NuvioToastController.currentToast.value?.message)
+    }
+
+    @Test
+    fun a_failed_removal_request_save_leaves_the_file_and_row_alone() {
+        deletionSaveFails = true
+        show(completedEpisode("a"))
+        openShow()
+        pressDelete()
+        compose.onNodeWithText(text(Res.string.downloads_delete_confirm_trash)).performClick()
+        val failedText = text(Res.string.downloads_delete_not_moved_toast)
+        compose.waitUntil(timeoutMillis = 5_000) { NuvioToastController.currentToast.value?.message == failedText }
+        compose.waitForIdle()
+        assertEquals(listOf("a"), DownloadsRepository.uiState.value.items.map { it.id })
+        assertTrue(rememberedDeletions.isEmpty())
+        assertTrue(backend.trashed.isEmpty())
+        assertTrue(backend.removedOutright.isEmpty())
     }
 
     private val autoPaused = ""","downloadedBytes":5,"autoDownloadRuleKey":"series|tt1""""
@@ -600,6 +632,7 @@ class DownloadsScreenTest {
         compose.onNodeWithText(text(Res.string.downloads_delete_message_partial) + " " + text(Res.string.downloads_delete_auto_note))
             .assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_delete_confirm_partial)).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { DownloadsRepository.uiState.value.items.isEmpty() }
         compose.waitForIdle()
         // Remembered while the download was still listed, then removed.
         assertEquals(listOf("p" to 1), rememberedDeletions)

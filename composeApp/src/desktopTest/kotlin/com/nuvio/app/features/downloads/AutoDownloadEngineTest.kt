@@ -230,9 +230,35 @@ class AutoDownloadEngineTest {
         harness.check()
         assertTrue(harness.requests.isEmpty())
         assertTrue(harness.engine.onDeletedByUser(1, manual))
+        assertEquals(listOf("1|1"), harness.store.currentRules().single().randomEpisodeKeys)
+        assertTrue(harness.engine.rulesNeedingRandomRefill(1).isEmpty())
         harness.downloads.value = DownloadsUiState()
         assertEquals(listOf(ruleKey), harness.engine.rulesNeedingRandomRefill(1))
         harness.check()
+        assertEquals(listOf(2), harness.requestedEpisodes())
+    }
+
+    @Test
+    fun a_second_copy_keeps_the_random_slot_until_the_last_copy_is_removed() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 1)))
+        harness.watched += (1..8)
+        val automatic = testDownload(1, DownloadStatus.Completed, ruleKey = ruleKey)
+        val manual = automatic.copy(id = "another-copy", autoDownloadRuleKey = null)
+        harness.downloads.value = DownloadsUiState(listOf(automatic, manual))
+        harness.check()
+        val history = harness.store.currentRules().single().randomHistory
+        assertTrue(harness.engine.onDeletedByUser(1, automatic))
+        harness.downloads.value = DownloadsUiState(listOf(manual))
+        assertTrue(harness.engine.rulesNeedingRandomRefill(1).isEmpty())
+        harness.check()
+        assertEquals(listOf("1|1"), harness.store.currentRules().single().randomEpisodeKeys)
+        assertEquals(history, harness.store.currentRules().single().randomHistory)
+        assertTrue(harness.requests.isEmpty())
+        assertTrue(harness.engine.onDeletedByUser(1, manual))
+        harness.downloads.value = DownloadsUiState()
+        assertEquals(listOf(ruleKey), harness.engine.rulesNeedingRandomRefill(1))
+        harness.check()
+        assertEquals(listOf("1|2"), harness.store.currentRules().single().randomEpisodeKeys)
         assertEquals(listOf(2), harness.requestedEpisodes())
     }
 

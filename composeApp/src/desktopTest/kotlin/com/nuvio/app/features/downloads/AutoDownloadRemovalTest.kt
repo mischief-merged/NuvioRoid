@@ -6,6 +6,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
+import kotlinx.coroutines.runBlocking
 import kotlin.concurrent.thread
 import kotlin.io.path.readText
 import kotlin.io.path.createDirectories
@@ -134,6 +135,136 @@ class AutoDownloadRemovalTest {
 
     private fun heldFiles() = downloadsDir.resolve(DesktopDownloadsTrash.HoldingFolderName).toFile().list().orEmpty()
         .filter { it != DesktopDownloadsTrash.IndexFileName }
+
+    private fun restoreCopies(vararg copies: DownloadItem) {
+        DownloadsRepository.clearLocalState()
+        backend.payload = DownloadsCodec.encode(copies.toList(), null)
+        DownloadsRepository.ensureLoaded()
+    }
+
+    private fun randomEngine(store: AutoDownloadStore, queued: MutableList<Int>) = AutoDownloadEngine(
+        store = store,
+        loadEpisodes = { (1..8).map { testEpisode(it, showId = showId) } },
+        isWatched = { _, _ -> true },
+        downloads = DownloadsRepository::itemsForAutoDownload,
+        seasonDefaults = { SeasonDownloadDefaults() },
+        startBatch = { request ->
+            queued += request.episodes.map { it.episodeNumber }
+            SeasonBatchStart.Started
+        },
+        cancelBatch = { _, _ -> },
+        nowEpochMs = { 100L },
+        pickRandomEpisode = { it.first() },
+    )
+
+    @Test
+    fun a_failed_hand_removal_keeps_its_random_pick_during_the_save_and_after_rollback() {
+        val file = downloadsDir.resolve("random.mkv").also { it.writeText("video") }
+        val copy = testDownload(1, DownloadStatus.Completed, showId = showId, localFileUri = file.toUri().toString())
+        restoreCopies(copy)
+        val payloads = MemoryAutoDownloadPayloads()
+        val store = AutoDownloadStore(payloads) { 1 }
+        store.upsert(1, testRule(showId = showId).copy(
+            mix = AutoDownloadMix(randomRewatch = 1), randomEpisodeKeys = listOf("1|1"), randomHistory = listOf("1|1"),
+        ))
+        val queued = mutableListOf<Int>()
+        val engine = randomEngine(store, queued)
+        runBlocking { engine.runCheck() }
+        assertTrue(queued.isEmpty())
+        assertTrue(engine.onDeletedByUser(1, copy))
+        val wanted = store.currentRules().single()
+        assertEquals(listOf("1|1"), wanted.randomEpisodeKeys)
+        val savedWithoutRow = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val checkStarted = CountDownLatch(1)
+        val checkFinished = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val result = AtomicReference<DownloadDeleteResult?>()
+        val needsRefill = AtomicReference<List<String>?>()
+        backend.trashWorks = false
+        backend.afterSave = {
+            if (DownloadsRepository.uiState.value.items.isEmpty()) {
+                savedWithoutRow.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+        }
+        val removal = thread(isDaemon = true) {
+            runCatching { result.set(DownloadsRepository.deleteDownload(copy.id)) }.onFailure { failure.set(it) }
+        }
+        var checking: Thread? = null
+        try {
+            assertTrue(savedWithoutRow.await(5, TimeUnit.SECONDS))
+            checking = thread(isDaemon = true) {
+                checkStarted.countDown()
+                try {
+                    needsRefill.set(engine.rulesNeedingRandomRefill(1))
+                } catch (error: Throwable) {
+                    failure.set(error)
+                } finally {
+                    checkFinished.countDown()
+                }
+            }
+            assertTrue(checkStarted.await(5, TimeUnit.SECONDS))
+            assertFalse(checkFinished.await(100, TimeUnit.MILLISECONDS), "A rule check must wait for the removal outcome")
+            assertEquals(wanted, store.currentRules().single())
+        } finally {
+            release.countDown()
+            removal.join(5_000)
+            checking?.join(5_000)
+            backend.afterSave = {}
+        }
+        assertFalse(removal.isAlive)
+        assertFalse(checking?.isAlive == true)
+        failure.get()?.let { throw it }
+        assertEquals(DownloadDeleteResult.NotMoved, result.get())
+        assertEquals(emptyList(), needsRefill.get())
+        runBlocking { engine.runCheck() }
+        assertEquals(wanted, store.currentRules().single())
+        assertEquals(wanted, AutoDownloadStore(payloads) { 1 }.currentRules().single())
+        assertTrue(queued.isEmpty())
+        assertEquals("video", file.readText())
+        assertEquals(copy.id, DownloadsRepository.itemsForAutoDownload().single().id)
+        backend.trashWorks = true
+        assertTrue(engine.onDeletedByUser(1, copy))
+        assertEquals(DownloadDeleteResult.Removed, DownloadsRepository.deleteDownload(copy.id))
+        runBlocking { engine.runCheck() }
+        assertEquals(listOf("1|2"), store.currentRules().single().randomEpisodeKeys)
+        assertEquals(listOf(2), queued)
+        assertFalse(file.exists())
+        assertEquals("video", systemTrashDir.resolve(file.fileName).readText())
+    }
+
+    @Test
+    fun deleting_one_real_copy_keeps_the_pick_until_the_last_copy_goes_to_trash() {
+        val file = downloadsDir.resolve("shared.mkv").also { it.writeText("video") }
+        val automatic = testDownload(1, DownloadStatus.Completed, showId = showId,
+            ruleKey = ruleKey, localFileUri = file.toUri().toString())
+        val manual = automatic.copy(id = "another-copy", autoDownloadRuleKey = null)
+        restoreCopies(automatic, manual)
+        val store = AutoDownloadStore(MemoryAutoDownloadPayloads()) { 1 }
+        store.upsert(1, testRule(showId = showId).copy(
+            mix = AutoDownloadMix(randomRewatch = 1), randomEpisodeKeys = listOf("1|1"), randomHistory = listOf("1|1"),
+        ))
+        val queued = mutableListOf<Int>()
+        val engine = randomEngine(store, queued)
+        runBlocking { engine.runCheck() }
+        assertTrue(engine.onDeletedByUser(1, automatic))
+        assertEquals(DownloadDeleteResult.Removed, DownloadsRepository.deleteDownload(automatic.id))
+        runBlocking { engine.runCheck() }
+        assertEquals(listOf("1|1"), store.currentRules().single().randomEpisodeKeys)
+        assertEquals(listOf("1|1"), store.currentRules().single().randomHistory)
+        assertEquals(manual.id, DownloadsRepository.itemsForAutoDownload().single().id)
+        assertTrue(queued.isEmpty())
+        assertTrue(backend.trashed.isEmpty())
+        assertEquals("video", file.readText())
+        assertTrue(engine.onDeletedByUser(1, manual))
+        assertEquals(DownloadDeleteResult.Removed, DownloadsRepository.deleteDownload(manual.id))
+        runBlocking { engine.runCheck() }
+        assertEquals(listOf("1|2"), store.currentRules().single().randomEpisodeKeys)
+        assertEquals(listOf(2), queued)
+        assertFalse(file.exists())
+        assertEquals("video", systemTrashDir.resolve(file.fileName).readText())
+    }
 
     @Test
     fun a_random_rewatch_of_the_last_episode_moves_the_real_file_to_trash_and_refills() {

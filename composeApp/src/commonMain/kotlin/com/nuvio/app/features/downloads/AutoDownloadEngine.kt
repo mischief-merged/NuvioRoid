@@ -37,6 +37,7 @@ internal class AutoDownloadEngine(
     /** The released episodes of the rule's show, or null when they could not be fetched. */
     private val loadEpisodes: suspend (AutoDownloadRule) -> List<SeasonBatchEpisode>?,
     private val isWatched: (AutoDownloadRule, SeasonBatchEpisode) -> Boolean,
+    /** A settled list, without temporary row removals that may still be rolled back. */
     private val downloads: () -> List<DownloadItem>,
     private val seasonDefaults: (profileId: Int) -> SeasonDownloadDefaults,
     private val startBatch: (SeasonBatchRequest) -> SeasonBatchStart,
@@ -295,9 +296,10 @@ internal class AutoDownloadEngine(
     }
 
     /**
-     * The user deleted [item] from Downloads. When a rule queued it, the rule remembers the episode
+     * The user asked to delete [item] from Downloads. When a rule queued it, the rule remembers the episode
      * as one it had, also when the download was not finished, so that the next check does not
-     * fetch it again. Returns whether a rule was updated.
+     * fetch it again. A random pick stays until a settled downloads list confirms its last copy is gone.
+     * Returns whether a rule was updated.
      */
     fun onDeletedByUser(profileId: Int, item: DownloadItem): Boolean {
         val season = item.seasonNumber ?: return false
@@ -310,7 +312,7 @@ internal class AutoDownloadEngine(
         if (affected.isEmpty()) return false
         for (rule in affected) {
             if (!store.update(profileId, rule.key) {
-                it.retireRandom(setOf(key)).copy(ownedEpisodeKeys = it.ownedEpisodeKeys + key)
+                it.copy(ownedEpisodeKeys = it.ownedEpisodeKeys + key)
             }) return false
             synchronized(lock) { retriesByRule[rule.key]?.remove(key) }
             refreshStatus(profileId, rule.key)
