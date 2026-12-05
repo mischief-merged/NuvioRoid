@@ -1052,6 +1052,19 @@ object DownloadsRepository {
     ): String? {
         ensureLoaded()
         return synchronized(stateLock) {
+            val logicalKey = buildLogicalKey(parentMetaId, seasonNumber, episodeNumber)
+            // A failed surprise pick with no partial and no finished file can be replaced.
+            // A partial, a finished file, or someone else's download stays where it is.
+            val reusableFailedIds = _uiState.value.items.mapNotNullTo(mutableSetOf()) { item ->
+                item.id.takeIf {
+                    item.logicalContentKey == logicalKey &&
+                        item.surprisePick &&
+                        item.status == DownloadStatus.Failed &&
+                        !item.hasTripPartial &&
+                        item.localFileUri == null &&
+                        !item.awaitingCheck
+                }
+            }
             val result = enqueueFromStreamLocked(
                 contentType = contentType,
                 videoId = videoId,
@@ -1069,11 +1082,11 @@ object DownloadsRepository {
                 surprisePick = true,
                 expectedProfileId = profileId,
                 onlyIfAbsent = true,
+                allowedExistingIds = reusableFailedIds,
             )
             if (result != DownloadEnqueueResult.Started && result != DownloadEnqueueResult.Replaced) {
                 return@synchronized null
             }
-            val logicalKey = buildLogicalKey(parentMetaId, seasonNumber, episodeNumber)
             _uiState.value.items.firstOrNull {
                 it.surprisePick && it.logicalContentKey == logicalKey
             }?.id
@@ -1551,16 +1564,19 @@ object DownloadsRepository {
      * far is removed. A file that another download also uses stays where it is. When the file cannot
      * be moved nothing is removed: the entry stays, so that the file is not lost from view.
      */
-    internal fun deleteDownload(downloadId: String): DownloadDeleteResult {
+    internal fun deleteDownload(
+        downloadId: String,
+        stillWanted: () -> Boolean = { true },
+    ): DownloadDeleteResult {
         ensureLoaded()
         // LOCK ORDER (see stateLock): per-video lock, then the state lock, then the list lock.
         // If the file moved between the look and the locks, look again.
         repeat(LockAttempts) {
             val locked = finishedFileUriOf(downloadId)
             val result = if (locked != null) {
-                SidecarLocks.withLock(locked) { deleteWithLocksHeld(downloadId, locked) }
+                SidecarLocks.withLock(locked) { deleteWithLocksHeld(downloadId, locked, stillWanted) }
             } else {
-                deleteWithLocksHeld(downloadId, null)
+                deleteWithLocksHeld(downloadId, null, stillWanted)
             }
             if (result != null) {
                 if (result == DownloadDeleteResult.Removed) resumeWaitingForStorageLimit()
@@ -1571,7 +1587,11 @@ object DownloadsRepository {
     }
 
     /** Null when the file is no longer where [lockedUri] said: the caller starts again with the right lock. */
-    private fun deleteWithLocksHeld(downloadId: String, lockedUri: String?): DownloadDeleteResult? = synchronized(stateLock) {
+    private fun deleteWithLocksHeld(
+        downloadId: String,
+        lockedUri: String?,
+        stillWanted: () -> Boolean,
+    ): DownloadDeleteResult? = synchronized(stateLock) {
         val items = _uiState.value.items
         val item = items.firstOrNull { it.id == downloadId } ?: return DownloadDeleteResult.Gone
         val current = if (item.status == DownloadStatus.Completed || item.localFileUri != null) backend.resolveLocalFileUri(item.localFileUri, item.fileName) else null
@@ -1582,20 +1602,26 @@ object DownloadsRepository {
         if (!ItemLocks.tryAcquire(downloadId)) return DownloadDeleteResult.Moving
         try {
             // The ownership check, the file and the record change under the lock every save of a list takes.
-            return backend.withListLock { deleteLocked(item, items) }
+            return backend.withListLock { deleteLocked(item, items, stillWanted) }
         } finally {
             ItemLocks.release(downloadId)
         }
     }
 
-    private fun deleteLocked(item: DownloadItem, items: List<DownloadItem>): DownloadDeleteResult {
+    private fun deleteLocked(
+        item: DownloadItem,
+        items: List<DownloadItem>,
+        stillWanted: () -> Boolean,
+    ): DownloadDeleteResult {
         val downloadId = item.id
         val lookup = if (item.status == DownloadStatus.Completed || item.localFileUri != null) backend.locate(item) else FileLookup.Missing
         // A file whose location is away is not gone. Nothing is touched, and the entry stays.
         if (lookup is FileLookup.Unreachable) return DownloadDeleteResult.NotReachable
+        if (!stillWanted()) return DownloadDeleteResult.NotMoved
         val fileUri = (lookup as? FileLookup.Found)?.uri
         if (fileUri != null) {
             val usedByAnother = usedByAnother(item, items, fileUri) ?: return DownloadDeleteResult.NotMoved
+            if (!stillWanted()) return DownloadDeleteResult.NotMoved
             removeTransfer(downloadId)?.cancel()
             // The record goes first, durably; then the file. A failure after that leaves a file, never a dangling record.
             val retained = if (item.awaitingCheck && item.status == DownloadStatus.Downloading) {
@@ -1603,18 +1629,35 @@ object DownloadsRepository {
             } else item
             if (!removeRecordDurably(retained)) return DownloadDeleteResult.NotMoved
             if (!usedByAnother) {
+                if (!stillWanted()) {
+                    restoreRecord(retained)
+                    return DownloadDeleteResult.NotMoved
+                }
                 val gone = runCatching { backend.trashFile(fileUri) }.getOrDefault(false)
                 if (!gone) {
                     restoreRecord(retained)
                     return DownloadDeleteResult.NotMoved
                 }
             }
-            if (!item.awaitingCheck) backend.removePartialOf(item)
+            if (!item.awaitingCheck) {
+                if (!stillWanted()) {
+                    restoreRecord(retained)
+                    return DownloadDeleteResult.NotMoved
+                }
+                backend.removePartialOf(item)
+            }
             return DownloadDeleteResult.Removed
         }
+        if (!stillWanted()) return DownloadDeleteResult.NotMoved
         removeTransfer(downloadId)?.cancel()
         if (!removeRecordDurably(item)) return DownloadDeleteResult.NotMoved
-        if (!item.awaitingCheck) backend.removePartialOf(item)
+        if (!item.awaitingCheck) {
+            if (!stillWanted()) {
+                restoreRecord(item)
+                return DownloadDeleteResult.NotMoved
+            }
+            backend.removePartialOf(item)
+        }
         return DownloadDeleteResult.Removed
     }
 

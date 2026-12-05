@@ -203,6 +203,7 @@ internal class SurpriseMeStore(
         pickKey: String,
         dueAtEpochMs: Long,
         nowEpochMs: Long,
+        cancelEpoch: Long = 0L,
     ): SurprisePick? {
         var result: SurprisePick? = null
         val saved = mutateActive(profileId) { current ->
@@ -216,6 +217,7 @@ internal class SurpriseMeStore(
                 status = SurprisePickStatus.PendingSkip,
                 preSkipStatus = preStatus,
                 skipDueAtEpochMs = dueAtEpochMs,
+                skipCancelEpoch = cancelEpoch,
             )
             result = updatedPick
             val skippedEntry = SkippedSurpriseTitle(

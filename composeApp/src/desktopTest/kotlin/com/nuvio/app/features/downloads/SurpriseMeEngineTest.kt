@@ -7,7 +7,11 @@ import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.trakt.TraktExternalIds
 import com.nuvio.app.features.trakt.TraktHideRecommendationResult
 import com.nuvio.app.features.trakt.TraktRecommendationItem
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -54,6 +58,10 @@ class SurpriseMeEngineTest {
     private val trashedDownloadIds = mutableListOf<String>()
     private val hideCalls = mutableListOf<Pair<String, String>>()
     private var nextHideResult: TraktHideRecommendationResult = TraktHideRecommendationResult.Hidden
+    private var hideGate: CompletableDeferred<Unit>? = null
+    private var hideEntered: CompletableDeferred<Unit>? = null
+    private var disableOnPrepare = false
+    private var undoBeforeEnsure = false
     private var autoLimitBytes: Long? = null
     private var totalLimitBytes: Long? = null
     private var freeBytes: Long? = 100L * BytesPerGigabyte
@@ -110,7 +118,10 @@ class SurpriseMeEngineTest {
             downloads = { items.toList() },
             seasonDefaults = { SeasonDownloadDefaults() },
             fetchStreams = { episode, _, _ -> streamsByVideoId[episode.videoId].orEmpty() },
-            prepareStream = { stream, _ -> stream },
+            prepareStream = { stream, _ ->
+                if (disableOnPrepare) surpriseStore.setEnabled(activeProfile, false)
+                stream
+            },
             enqueuePick = { _, candidate, meta, episode, stream ->
                 val downloadId = "dl-${++idSeq}"
                 val isMovie = episode.movie != null
@@ -140,10 +151,17 @@ class SurpriseMeEngineTest {
             },
             hideOnTrakt = { _, contentType, pathId ->
                 hideCalls += contentType to pathId
+                hideEntered?.complete(Unit)
+                hideGate?.await()
                 nextHideResult
             },
-            scheduleSkipRemoval = { profileId, item, holdMs ->
-                deleteAfterWatching.scheduleSkipRemoval(profileId, item, holdMs)
+            scheduleSkipRemoval = { profileId, item, holdMs, preserveKeep, afterCancelEpoch ->
+                if (preserveKeep && undoBeforeEnsure) {
+                    undoBeforeEnsure = false
+                    val pickKey = surpriseStore.currentPicks(profileId).firstOrNull { it.downloadId == item.id }?.pickKey
+                    if (pickKey != null) engine.undoSkip(profileId, pickKey)
+                }
+                deleteAfterWatching.scheduleSkipRemoval(profileId, item, holdMs, preserveKeep, afterCancelEpoch)
             },
             cancelSkipRemoval = { profileId, downloadId ->
                 deleteAfterWatching.cancelSkipRemoval(profileId, downloadId)
@@ -162,9 +180,13 @@ class SurpriseMeEngineTest {
                 val idx = items.indexOfFirst { it.id == id }
                 if (idx >= 0) items[idx] = items[idx].copy(status = DownloadStatus.Downloading)
             },
-            deleteIncompleteDownload = { id ->
-                items.removeAll { it.id == id }
-                DownloadDeleteResult.Removed
+            deleteIncompleteDownload = { id, stillWanted ->
+                if (!stillWanted()) {
+                    DownloadDeleteResult.NotMoved
+                } else {
+                    items.removeAll { it.id == id }
+                    DownloadDeleteResult.Removed
+                }
             },
             hasAutoDownloadRule = { type, id -> autoDownloadRuleKey(type, id) in autoRules },
             isTitleWatched = { identity -> identity.allCandidateIds().any { it in watchedIdentities } },
@@ -183,6 +205,14 @@ class SurpriseMeEngineTest {
             userFreeSpaceFloorBytes = { userFloorBytes },
             destinationFreeBytes = { _, _ -> freeBytes },
             connectionHoldReason = { holdReason },
+            keepDownload = { profileId, downloadId -> deleteAfterWatching.keep(profileId, downloadId) },
+            isDownloadKept = { profileId, downloadId ->
+                autoStore.isKept(profileId, downloadId) || autoStore.hasPendingKeep(profileId, downloadId)
+            },
+            currentCancelEpoch = { autoStore.currentCancelEpoch() },
+            wasRemovalCancelledAfter = { profileId, downloadId, afterEpoch ->
+                autoStore.wasRemovalCancelledAfter(profileId, downloadId, afterEpoch)
+            },
         )
     }
 
@@ -513,5 +543,204 @@ class SurpriseMeEngineTest {
         freeBytes = 30L * BytesPerGigabyte
         engine.runCheck()
         assertEquals(listOf("movie|tt70", "movie|tt71"), surpriseStore.currentPicks(1).map { it.pickKey })
+    }
+
+    @Test
+    fun keep_or_undo_stops_a_due_skip_and_watching_protects_the_file() = runBlocking {
+        autoStore.setDeleteAfterWatchingMode(1, DeleteAfterWatchingMode.AllDownloads)
+        traktConnected = false
+        surpriseStore.setEnabled(1, true)
+        surpriseStore.setTargetCount(1, 1)
+        registerMovie("tt80", "Kept Film")
+        fallbackCandidates = listOf(
+            SurpriseCandidate(
+                SurprisePickIdentity("movie", "tt80"),
+                "Kept Film",
+                reason = SurprisePickReason(SurprisePickSource.Library),
+            ),
+        )
+        engine.runCheck()
+        val pick = surpriseStore.currentPicks(1).single()
+        val downloadId = pick.downloadId!!
+
+        assertNotNull(engine.skipPick(1, pick.pickKey))
+        deleteAfterWatching.keep(1, downloadId)
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        engine.processDueSkips(1)
+
+        assertTrue(trashedDownloadIds.isEmpty())
+        assertTrue(autoStore.isKept(1, downloadId))
+        assertTrue(autoStore.removals(1).none { it.downloadId == downloadId })
+        assertEquals(SurprisePickStatus.Kept, surpriseStore.currentPicks(1).single().status)
+        assertTrue(items.any { it.id == downloadId })
+
+        // The file finishes during the hold, so the due pass has to create the removal.
+        // Undo during that create must win, and the kept flag from before the skip stays cleared
+        // only by an explicit skip of a finished file.
+        autoStore.undoKeep(1, downloadId)
+        val downloadingIndex = items.indexOfFirst { it.id == downloadId }
+        items[downloadingIndex] = items[downloadingIndex].copy(status = DownloadStatus.Downloading)
+        assertNotNull(engine.skipPick(1, pick.pickKey))
+        assertTrue(autoStore.removals(1).none { it.downloadId == downloadId })
+        items[downloadingIndex] = items[downloadingIndex].copy(status = DownloadStatus.Completed)
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        undoBeforeEnsure = true
+        engine.processDueSkips(1)
+        assertTrue(trashedDownloadIds.isEmpty())
+        assertTrue(surpriseStore.currentPicks(1).single().status != SurprisePickStatus.PendingSkip)
+        assertTrue(items.any { it.id == downloadId })
+        assertTrue(autoStore.removals(1).none { it.downloadId == downloadId })
+
+        engine.watchPick(1, pick.pickKey)
+        assertTrue(autoStore.isKept(1, downloadId))
+        val item = items.first { it.id == downloadId }
+        finishedDownloadIds += downloadId
+        assertFalse(deleteAfterWatching.onLocalPlaybackCompleted(1, item))
+        assertTrue(autoStore.removals(1).none { it.downloadId == downloadId })
+        engine.onLocalPlaybackCompleted(1, item)
+        assertTrue(items.any { it.id == downloadId })
+        assertTrue(surpriseStore.currentPicks(1).isEmpty())
+    }
+
+    @Test
+    fun turning_the_mode_off_during_preparation_does_not_start_the_download() = runBlocking {
+        surpriseStore.setEnabled(1, true)
+        surpriseStore.setTargetCount(1, 1)
+        registerMovie("tt90", "Late Off")
+        fallbackCandidates = listOf(
+            SurpriseCandidate(
+                SurprisePickIdentity("movie", "tt90"),
+                "Late Off",
+                reason = SurprisePickReason(SurprisePickSource.Library),
+            ),
+        )
+        disableOnPrepare = true
+        engine.runCheck()
+        assertFalse(surpriseStore.isEnabled(1))
+        assertTrue(items.isEmpty())
+        assertTrue(surpriseStore.currentPicks(1).isEmpty())
+    }
+
+    @Test
+    fun a_slow_hide_does_not_block_the_next_skip_removal() = runBlocking {
+        traktConnected = true
+        surpriseStore.setEnabled(1, true)
+        surpriseStore.setTargetCount(1, 2)
+        registerMovie("tt91", "First Hide")
+        registerMovie("tt92", "Second Hide")
+        traktRecommendations = listOf(
+            TraktRecommendationItem("movie", "tt91", "First Hide", ids = TraktExternalIds(trakt = 91, imdb = "tt91")),
+            TraktRecommendationItem("movie", "tt92", "Second Hide", ids = TraktExternalIds(trakt = 92, imdb = "tt92")),
+        )
+        engine.runCheck()
+        val first = surpriseStore.currentPicks(1).first { it.pickKey == "movie|tt91" }
+        val second = surpriseStore.currentPicks(1).first { it.pickKey == "movie|tt92" }
+
+        assertNotNull(engine.skipPick(1, first.pickKey))
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        hideGate = CompletableDeferred()
+        hideEntered = CompletableDeferred()
+        val flushing = launch { engine.processDueSkips(1) }
+        withTimeout(5_000) { hideEntered!!.await() }
+        assertEquals(listOf(first.downloadId), trashedDownloadIds)
+
+        assertNotNull(engine.skipPick(1, second.pickKey))
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        val secondPass = launch { engine.processDueSkips(1) }
+        withTimeout(5_000) {
+            while (second.downloadId !in trashedDownloadIds) yield()
+        }
+        assertEquals(listOf(first.downloadId, second.downloadId), trashedDownloadIds)
+        hideGate!!.complete(Unit)
+        flushing.join()
+        secondPass.join()
+    }
+
+    @Test
+    fun a_cancelled_removal_is_not_created_again_when_the_skip_comes_due() = runBlocking {
+        traktConnected = false
+        surpriseStore.setEnabled(1, true)
+        surpriseStore.setTargetCount(1, 1)
+        registerMovie("tt93", "Undo Film")
+        fallbackCandidates = listOf(
+            SurpriseCandidate(
+                SurprisePickIdentity("movie", "tt93"),
+                "Undo Film",
+                reason = SurprisePickReason(SurprisePickSource.Library),
+            ),
+        )
+        engine.runCheck()
+        val pick = surpriseStore.currentPicks(1).single()
+        val downloadId = pick.downloadId!!
+        assertNotNull(engine.skipPick(1, pick.pickKey))
+        assertTrue(autoStore.removals(1).any { it.downloadId == downloadId })
+        assertTrue(autoStore.cancelRemovals(1, setOf(downloadId)))
+        assertEquals(SurprisePickStatus.PendingSkip, surpriseStore.currentPicks(1).single().status)
+
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        engine.processDueSkips(1)
+
+        assertTrue(trashedDownloadIds.isEmpty())
+        assertTrue(autoStore.removals(1).none { it.downloadId == downloadId })
+        assertTrue(items.any { it.id == downloadId })
+        assertTrue(surpriseStore.currentPicks(1).single().status != SurprisePickStatus.PendingSkip)
+    }
+
+    @Test
+    fun an_incomplete_skip_is_not_deleted_after_undo() = runBlocking {
+        traktConnected = false
+        surpriseStore.setEnabled(1, true)
+        surpriseStore.setTargetCount(1, 1)
+        registerMovie("tt94", "Still Downloading")
+        fallbackCandidates = listOf(
+            SurpriseCandidate(
+                SurprisePickIdentity("movie", "tt94"),
+                "Still Downloading",
+                reason = SurprisePickReason(SurprisePickSource.Library),
+            ),
+        )
+        engine.runCheck()
+        val pick = surpriseStore.currentPicks(1).single()
+        val downloadId = pick.downloadId!!
+        val index = items.indexOfFirst { it.id == downloadId }
+        items[index] = items[index].copy(status = DownloadStatus.Downloading, localFileUri = null)
+        assertNotNull(engine.skipPick(1, pick.pickKey))
+        assertEquals(DownloadStatus.Paused, items.first { it.id == downloadId }.status)
+        autoStore.cancelRemovals(1, setOf(downloadId))
+        assertEquals(SurprisePickStatus.PendingSkip, surpriseStore.currentPicks(1).single().status)
+
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        engine.processDueSkips(1)
+
+        assertTrue(items.any { it.id == downloadId })
+        assertTrue(surpriseStore.currentPicks(1).single().status != SurprisePickStatus.PendingSkip)
+    }
+
+    @Test
+    fun an_explicit_skip_still_overrides_keep() = runBlocking {
+        traktConnected = false
+        surpriseStore.setEnabled(1, true)
+        surpriseStore.setTargetCount(1, 1)
+        registerMovie("tt95", "Skip After Keep")
+        fallbackCandidates = listOf(
+            SurpriseCandidate(
+                SurprisePickIdentity("movie", "tt95"),
+                "Skip After Keep",
+                reason = SurprisePickReason(SurprisePickSource.Library),
+            ),
+        )
+        engine.runCheck()
+        val pick = surpriseStore.currentPicks(1).single()
+        val downloadId = pick.downloadId!!
+        deleteAfterWatching.keep(1, downloadId)
+        assertTrue(autoStore.isKept(1, downloadId))
+
+        assertNotNull(engine.skipPick(1, pick.pickKey))
+        assertFalse(autoStore.isKept(1, downloadId))
+        assertTrue(autoStore.removals(1).any { it.downloadId == downloadId })
+
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        engine.processDueSkips(1)
+        assertEquals(listOf(downloadId), trashedDownloadIds)
     }
 }

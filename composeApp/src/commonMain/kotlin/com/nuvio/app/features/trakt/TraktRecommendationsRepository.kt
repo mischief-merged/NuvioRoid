@@ -122,7 +122,8 @@ internal class TraktRecommendationsClient(
             log.w(error) { "Failed to hide Trakt recommendation $endpointType/$normalizedPathId" }
             return TraktHideRecommendationResult.RetryLater(maybeDelivered = true)
         }
-        if (response.status in 200..299 || response.status == 404 || response.status == 400 || response.status == 422) {
+        // 204 hides it. 404 means it is already absent. 400 and 422 are rejected requests, not a hide.
+        if (response.status in 200..299 || response.status == 404) {
             return TraktHideRecommendationResult.Hidden
         }
         val undelivered = traktUndeliveredOrNull(response)

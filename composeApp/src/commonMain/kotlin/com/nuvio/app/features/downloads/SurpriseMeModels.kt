@@ -130,6 +130,8 @@ internal data class SurprisePick(
     val status: SurprisePickStatus = SurprisePickStatus.Active,
     val preSkipStatus: SurprisePickStatus = SurprisePickStatus.Active,
     val skipDueAtEpochMs: Long? = null,
+    /** Cancel generation when Skip was pressed. A later Undo is newer than this and wins. */
+    val skipCancelEpoch: Long = 0L,
     val createdAtEpochMs: Long = 0L,
 ) {
     val pickKey: String get() = identity.pickKey

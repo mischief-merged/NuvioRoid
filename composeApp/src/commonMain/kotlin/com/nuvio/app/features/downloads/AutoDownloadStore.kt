@@ -458,6 +458,12 @@ internal class AutoDownloadStore(
         profileId, AutoDownloadRemoval(item.id, item.autoDownloadRuleKey, dueAtEpochMs), afterCancelEpoch, item,
     )
 
+    /** True when [downloadId] was cancelled after [afterEpoch]. Absent means it was not. */
+    fun wasRemovalCancelledAfter(profileId: Int, downloadId: String, afterEpoch: Long): Boolean =
+        synchronized(lock) {
+            (cancelledRemovalEpochs[profileId to downloadId] ?: 0L) > afterEpoch
+        }
+
     /** Schedules [removal], replacing an earlier one of the same download. Refused for a kept or newly unwatched download. */
     fun scheduleRemoval(
         profileId: Int,
@@ -503,20 +509,40 @@ internal class AutoDownloadStore(
         allowed
     }
 
-    /** Schedules a Surprise me skip removal regardless of delete-after-watching settings. */
+    /**
+     * Schedules a Surprise me skip removal regardless of delete-after-watching settings.
+     * An explicit skip ([preserveKeep] false) replaces Keep. A due skip ([preserveKeep] true)
+     * must not: Keep or a cancellation newer than [afterCancelEpoch] wins, and this does not
+     * clear either.
+     */
     fun scheduleSkipRemoval(
         profileId: Int,
         removal: AutoDownloadRemoval,
+        preserveKeep: Boolean = false,
+        afterCancelEpoch: Long? = null,
     ): Boolean = synchronized(lock) {
         if (!removal.isSurpriseSkip || ensureLoaded() != profileId) return false
         val key = profileId to removal.downloadId
+        if (
+            preserveKeep && (
+                hasPendingKeep(profileId, removal.downloadId) ||
+                    removal.downloadId in state.keptDownloadIds ||
+                    (afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch)
+                )
+        ) {
+            return false
+        }
         cancelledRemovalEpochs.remove(key)
         save(
             profileId,
             state.copy(
                 removals = state.removals.filterNot { it.downloadId == removal.downloadId } + removal,
-                keptDownloadIds = state.keptDownloadIds - removal.downloadId,
-                keptRemovals = state.keptRemovals.filterNot { it.downloadId == removal.downloadId },
+                keptDownloadIds = if (preserveKeep) state.keptDownloadIds else state.keptDownloadIds - removal.downloadId,
+                keptRemovals = if (preserveKeep) {
+                    state.keptRemovals
+                } else {
+                    state.keptRemovals.filterNot { it.downloadId == removal.downloadId }
+                },
             ),
         )
         true
@@ -545,16 +571,18 @@ internal class AutoDownloadStore(
     fun cancelRemovals(profileId: Int, downloadIds: Set<String>): Boolean = WatchedRemovalGuard.change {
         if (downloadIds.isEmpty() || ensureLoaded() != profileId) return@change false
         val epoch = cancelEpoch.incrementAndGet()
-        downloadIds.forEach { id ->
-            val key = profileId to id
-            cancelledRemovalEpochs.remove(key)
-            cancelledRemovalEpochs[key] = epoch
-        }
-        while (cancelledRemovalEpochs.size > MaxTrackedCancelledRemovals) {
-            val iterator = cancelledRemovalEpochs.entries.iterator()
-            if (!iterator.hasNext()) break
-            iterator.next()
-            iterator.remove()
+        synchronized(lock) {
+            downloadIds.forEach { id ->
+                val key = profileId to id
+                cancelledRemovalEpochs.remove(key)
+                cancelledRemovalEpochs[key] = epoch
+            }
+            while (cancelledRemovalEpochs.size > MaxTrackedCancelledRemovals) {
+                val iterator = cancelledRemovalEpochs.entries.iterator()
+                if (!iterator.hasNext()) break
+                iterator.next()
+                iterator.remove()
+            }
         }
         val nextRemovals = state.removals.filterNot { it.downloadId in downloadIds }
         val nextKeptRemovals = state.keptRemovals.filterNot { it.downloadId in downloadIds }

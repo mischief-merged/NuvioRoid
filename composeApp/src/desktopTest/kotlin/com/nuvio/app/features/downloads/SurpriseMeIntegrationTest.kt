@@ -41,6 +41,8 @@ class SurpriseMeIntegrationTest {
         override val supportsWatchedCleanup: Boolean = true
         val starts = mutableListOf<DownloadPlatformRequest>()
         val completions = mutableMapOf<String, (String, Long?) -> Unit>()
+        val failures = mutableMapOf<String, (String) -> Unit>()
+        val progress = mutableMapOf<String, (Long, Long?) -> Unit>()
 
         override fun loadPayload(): String? = payload
         override fun savePayload(payload: String) {
@@ -58,6 +60,8 @@ class SurpriseMeIntegrationTest {
         ): DownloadsTaskHandle {
             starts += request
             completions[request.item.id] = onSuccess
+            failures[request.item.id] = onFailure
+            progress[request.item.id] = onProgress
             return object : DownloadsTaskHandle {
                 override fun cancel() = Unit
             }
@@ -124,6 +128,7 @@ class SurpriseMeIntegrationTest {
     private val realBackend = DownloadsRepository.backend
     private val realConnectionHold = DownloadsRepository.connectionHold
     private val realLimits = DownloadsRepository.autoDownloadLimits
+    private val realFreeSpaceHold = DownloadsRepository.freeSpaceHold
     private val realOnProfileReadyForTrip = DownloadsRepository.onProfileReadyForTrip
     private val realOnBlocked = DownloadsRepository.onStorageLimitBlocked
 
@@ -150,6 +155,7 @@ class SurpriseMeIntegrationTest {
         backend = TestBackend()
         DownloadsRepository.clearLocalState()
         DownloadsRepository.backend = backend
+        DownloadsRepository.freeSpaceHold = FreeSpaceHold(loadFloorGb = { null }, saveFloorGb = { _, _ -> })
         DownloadsRepository.onProfileReadyForTrip = {}
         DownloadsRepository.onStorageLimitBlocked = {}
         DownloadsRepository.ensureLoaded()
@@ -161,6 +167,7 @@ class SurpriseMeIntegrationTest {
         DownloadsRepository.backend = realBackend
         DownloadsRepository.connectionHold = realConnectionHold
         DownloadsRepository.autoDownloadLimits = realLimits
+        DownloadsRepository.freeSpaceHold = realFreeSpaceHold
         DownloadsRepository.onProfileReadyForTrip = realOnProfileReadyForTrip
         DownloadsRepository.onStorageLimitBlocked = realOnBlocked
         tempDir.toFile().deleteRecursively()
@@ -250,13 +257,23 @@ class SurpriseMeIntegrationTest {
                 )
             },
             hideOnTrakt = { _, _, _ -> TraktHideRecommendationResult.Hidden },
-            scheduleSkipRemoval = { p, item, holdMs -> deleteAfterWatching.scheduleSkipRemoval(p, item, holdMs) },
+            scheduleSkipRemoval = { p, item, holdMs, preserveKeep, afterCancelEpoch ->
+                deleteAfterWatching.scheduleSkipRemoval(p, item, holdMs, preserveKeep, afterCancelEpoch)
+            },
             cancelSkipRemoval = { p, id -> deleteAfterWatching.cancelSkipRemoval(p, id) },
             runDueRemovals = { p -> deleteAfterWatching.runDue(p) },
             deleteScheduledNow = { p, id -> deleteAfterWatching.deleteNow(p, id) },
             autoStorageLimitBytes = { autoStore.storageLimitBytes() },
             autoDownloadBytes = { DownloadsRepository.autoDownloadBytes() },
             connectionHoldReason = { connectionHold.holdReasonFor(automatic = true) },
+            keepDownload = { profile, downloadId -> deleteAfterWatching.keep(profile, downloadId) },
+            isDownloadKept = { profile, downloadId ->
+                autoStore.isKept(profile, downloadId) || autoStore.hasPendingKeep(profile, downloadId)
+            },
+            currentCancelEpoch = { autoStore.currentCancelEpoch() },
+            wasRemovalCancelledAfter = { profile, downloadId, afterEpoch ->
+                autoStore.wasRemovalCancelledAfter(profile, downloadId, afterEpoch)
+            },
         )
 
         surpriseStore.setEnabled(profileId, true)
@@ -308,5 +325,245 @@ class SurpriseMeIntegrationTest {
         assertTrue(realFile.exists())
         assertFalse(systemTrashDir.resolve(queuedItem.fileName).exists())
         assertEquals(DownloadStatus.Completed, DownloadsRepository.uiState.value.items.single { it.id == downloadId }.status)
+    }
+
+    private class MovieRun(
+        val profileId: Int,
+        val autoStore: AutoDownloadStore,
+        val surpriseStore: SurpriseMeStore,
+        val engine: SurpriseMeEngine,
+        val deleteAfterWatching: DeleteAfterWatching,
+    )
+
+    private fun startMovie(movieId: String, title: String, bytes: Long = 1_000_000L): MovieRun {
+        val profileId = ProfileRepository.activeProfileId
+        val connectionHold = ConnectionHold()
+        DownloadsRepository.connectionHold = connectionHold
+        val autoStore = AutoDownloadStore(MemoryAutoDownloadPayloads(), nowEpochMs = { now }) { profileId }
+        autoStore.setStorageLimit(profileId, 1)
+        DownloadsRepository.autoDownloadLimits = object : AutoDownloadLimits {
+            override fun storageLimitBytes(): Long? = autoStore.storageLimitBytes()
+            override val minFreeBytes: Long = 100L
+        }
+        val surpriseStore = SurpriseMeStore(MemorySurprisePayloads()) { profileId }
+        lateinit var engine: SurpriseMeEngine
+        val deleteAfterWatching = DeleteAfterWatching(
+            store = autoStore,
+            downloads = { DownloadsRepository.uiState.value.items },
+            isWatchedToTheEnd = { false },
+            isInPlayer = { false },
+            hasLaterEpisode = { _, _ -> true },
+            removeDownload = DownloadsRepository::removeWatchedAutoDownload,
+            nowEpochMs = { now },
+            removeDownloadWithUndo = DownloadsRepository::removeWatchedAutoDownloadWithUndo,
+            usesUndoableTrash = { DownloadsRepository.usesUndoableSystemTrash },
+            onSkipCommitted = { p, item -> engine.commitSkipFromRemoval(p, item) },
+        )
+        engine = SurpriseMeEngine(
+            store = surpriseStore,
+            isTraktConnected = { false },
+            loadTraktRecommendations = { emptyList() },
+            loadFallbackCandidates = {
+                listOf(
+                    SurpriseCandidate(
+                        identity = SurprisePickIdentity("movie", movieId),
+                        title = title,
+                        reason = SurprisePickReason(SurprisePickSource.Library),
+                    ),
+                )
+            },
+            loadDetails = { _, _ ->
+                MetaDetails(id = movieId, type = "movie", name = title, releaseInfo = "2024", runtime = "100 min")
+            },
+            todayIsoDate = { "2026-12-05" },
+            nowEpochMs = { now },
+            downloads = { DownloadsRepository.uiState.value.items },
+            seasonDefaults = { SeasonDownloadDefaults() },
+            fetchStreams = { _, _, _ ->
+                listOf(
+                    StreamItem(
+                        name = "1080p",
+                        url = "https://cdn.example.com/$movieId.mp4",
+                        addonName = "Addon",
+                        addonId = "addon:1",
+                        behaviorHints = StreamBehaviorHints(videoSize = bytes),
+                    ),
+                )
+            },
+            prepareStream = { stream, _ -> stream },
+            enqueuePick = { expectedProfile, _, meta, _, stream ->
+                DownloadsRepository.enqueueSurprisePick(
+                    contentType = meta.type,
+                    videoId = meta.id,
+                    parentMetaId = meta.id,
+                    parentMetaType = meta.type,
+                    title = meta.name,
+                    logo = null,
+                    poster = null,
+                    background = null,
+                    seasonNumber = null,
+                    episodeNumber = null,
+                    episodeTitle = null,
+                    episodeThumbnail = null,
+                    stream = stream,
+                    profileId = expectedProfile,
+                )
+            },
+            hideOnTrakt = { _, _, _ -> TraktHideRecommendationResult.Hidden },
+            scheduleSkipRemoval = { p, item, holdMs, preserveKeep, afterCancelEpoch ->
+                deleteAfterWatching.scheduleSkipRemoval(p, item, holdMs, preserveKeep, afterCancelEpoch)
+            },
+            cancelSkipRemoval = { p, id -> deleteAfterWatching.cancelSkipRemoval(p, id) },
+            runDueRemovals = { p -> deleteAfterWatching.runDue(p) },
+            deleteScheduledNow = { p, id -> deleteAfterWatching.deleteNow(p, id) },
+            autoStorageLimitBytes = { autoStore.storageLimitBytes() },
+            autoDownloadBytes = { DownloadsRepository.autoDownloadBytes() },
+            connectionHoldReason = { connectionHold.holdReasonFor(automatic = true) },
+            keepDownload = { profile, downloadId -> deleteAfterWatching.keep(profile, downloadId) },
+            isDownloadKept = { profile, downloadId ->
+                autoStore.isKept(profile, downloadId) || autoStore.hasPendingKeep(profile, downloadId)
+            },
+            currentCancelEpoch = { autoStore.currentCancelEpoch() },
+            wasRemovalCancelledAfter = { profile, downloadId, afterEpoch ->
+                autoStore.wasRemovalCancelledAfter(profile, downloadId, afterEpoch)
+            },
+        )
+        surpriseStore.setEnabled(profileId, true)
+        return MovieRun(profileId, autoStore, surpriseStore, engine, deleteAfterWatching)
+    }
+
+    @Test
+    fun keep_during_the_skip_hold_leaves_the_real_file_in_place() = runBlocking {
+        val run = startMovie("tt910", "Kept On Disk")
+        run.engine.runCheck()
+        val pick = run.surpriseStore.currentPicks(run.profileId).single()
+        val downloadId = assertNotNull(pick.downloadId)
+        val item = DownloadsRepository.uiState.value.items.single { it.id == downloadId }
+        val realFile = downloadsDir.resolve(item.fileName)
+        realFile.writeText("video-bytes")
+        assertNotNull(backend.completions[downloadId]).invoke(realFile.toUri().toString(), 1_000_000L)
+        assertEquals(DownloadStatus.Completed, DownloadsRepository.uiState.value.items.single { it.id == downloadId }.status)
+
+        assertNotNull(run.engine.skipPick(run.profileId, pick.pickKey))
+        run.deleteAfterWatching.keep(run.profileId, downloadId)
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        run.engine.processDueSkips(run.profileId)
+
+        assertTrue(realFile.exists())
+        assertFalse(systemTrashDir.resolve(item.fileName).exists())
+        assertEquals(DownloadStatus.Completed, DownloadsRepository.uiState.value.items.single { it.id == downloadId }.status)
+        assertTrue(run.autoStore.isKept(run.profileId, downloadId))
+        assertEquals(SurprisePickStatus.Kept, run.surpriseStore.currentPicks(run.profileId).single().status)
+    }
+
+    @Test
+    fun a_failed_surprise_download_with_no_partial_can_be_replaced() = runBlocking {
+        val run = startMovie("tt911", "Retry Film")
+        run.engine.runCheck()
+        val firstId = assertNotNull(run.surpriseStore.currentPicks(run.profileId).single().downloadId)
+        assertEquals(DownloadStatus.Downloading, DownloadsRepository.uiState.value.items.single { it.id == firstId }.status)
+        assertNotNull(backend.failures[firstId]).invoke("HTTP 404")
+        val failed = DownloadsRepository.uiState.value.items.single { it.id == firstId }
+        assertEquals(DownloadStatus.Failed, failed.status)
+        assertEquals(0L, failed.downloadedBytes)
+        assertFalse(failed.hasTripPartial)
+
+        run.engine.runCheck()
+        assertTrue(run.surpriseStore.currentPicks(run.profileId).isEmpty())
+        assertEquals(firstId, DownloadsRepository.uiState.value.items.single().id)
+
+        now += 3_600_000L + 1L
+        run.engine.runCheck()
+        val replaced = DownloadsRepository.uiState.value.items.single()
+        assertTrue(replaced.id != firstId)
+        assertTrue(replaced.surprisePick)
+        assertEquals(DownloadStatus.Downloading, replaced.status)
+        assertEquals(replaced.id, run.surpriseStore.currentPicks(run.profileId).single().downloadId)
+    }
+
+    @Test
+    fun a_failed_surprise_download_with_a_partial_is_not_replaced() = runBlocking {
+        val bytes = 1_000_000L
+        val run = startMovie("tt912", "Partial Film", bytes)
+        run.engine.runCheck()
+        val downloadId = assertNotNull(run.surpriseStore.currentPicks(run.profileId).single().downloadId)
+        assertNotNull(backend.progress[downloadId]).invoke(1_000L, bytes)
+        assertNotNull(backend.failures[downloadId]).invoke("HTTP 404")
+        val failed = DownloadsRepository.uiState.value.items.single { it.id == downloadId }
+        assertEquals(DownloadStatus.Failed, failed.status)
+        assertEquals(1_000L, failed.downloadedBytes)
+        assertTrue(failed.hasTripPartial)
+
+        run.engine.runCheck()
+        assertEquals(downloadId, run.surpriseStore.currentPicks(run.profileId).single().downloadId)
+        assertNull(
+            DownloadsRepository.enqueueSurprisePick(
+                contentType = "movie",
+                videoId = "tt912",
+                parentMetaId = "tt912",
+                parentMetaType = "movie",
+                title = "Partial Film",
+                logo = null,
+                poster = null,
+                background = null,
+                seasonNumber = null,
+                episodeNumber = null,
+                episodeTitle = null,
+                episodeThumbnail = null,
+                stream = StreamItem(
+                    name = "1080p",
+                    url = "https://cdn.example.com/tt912.mp4",
+                    addonName = "Addon",
+                    addonId = "addon:1",
+                    behaviorHints = StreamBehaviorHints(videoSize = bytes),
+                ),
+                profileId = run.profileId,
+            ),
+        )
+        val kept = DownloadsRepository.uiState.value.items.single()
+        assertEquals(downloadId, kept.id)
+        assertEquals(1_000L, kept.downloadedBytes)
+        assertEquals(1, DownloadsRepository.uiState.value.items.size)
+    }
+
+    @Test
+    fun a_failed_download_the_user_started_is_not_replaced() = runBlocking {
+        val run = startMovie("tt913", "Manual Film")
+        val started = DownloadsRepository.enqueueFromStream(
+            contentType = "movie",
+            videoId = "tt913",
+            parentMetaId = "tt913",
+            parentMetaType = "movie",
+            title = "Manual Film",
+            logo = null,
+            poster = null,
+            background = null,
+            seasonNumber = null,
+            episodeNumber = null,
+            episodeTitle = null,
+            episodeThumbnail = null,
+            stream = StreamItem(
+                name = "1080p",
+                url = "https://cdn.example.com/tt913.mp4",
+                addonName = "Addon",
+                addonId = "addon:1",
+                behaviorHints = StreamBehaviorHints(videoSize = 1_000_000L),
+            ),
+        )
+        assertEquals(DownloadEnqueueResult.Started, started)
+        val manualId = DownloadsRepository.uiState.value.items.single().id
+        assertFalse(DownloadsRepository.uiState.value.items.single().surprisePick)
+        assertNotNull(backend.failures[manualId]).invoke("HTTP 404")
+        assertEquals(DownloadStatus.Failed, DownloadsRepository.uiState.value.items.single().status)
+
+        run.engine.runCheck()
+        now += 3_600_000L + 1L
+        run.engine.runCheck()
+
+        val only = DownloadsRepository.uiState.value.items.single()
+        assertEquals(manualId, only.id)
+        assertFalse(only.surprisePick)
+        assertEquals(DownloadStatus.Failed, only.status)
+        assertTrue(run.surpriseStore.currentPicks(run.profileId).isEmpty())
     }
 }

@@ -72,11 +72,17 @@ internal class DeleteAfterWatching(
         )
     }
 
-    /** Schedules a skipped Surprise me download for removal after [skipHoldMs]. */
+    /**
+     * Schedules a skipped Surprise me download for removal after [skipHoldMs].
+     * [preserveKeep] refuses the schedule when Keep or a cancellation newer than [afterCancelEpoch]
+     * has already won, and does not clear them.
+     */
     fun scheduleSkipRemoval(
         profileId: Int,
         item: DownloadItem,
         skipHoldMs: Long = DefaultSkipHoldMs,
+        preserveKeep: Boolean = false,
+        afterCancelEpoch: Long? = null,
     ): Boolean {
         if (item.status != DownloadStatus.Completed || item.isPlaceholder) return false
         return store.scheduleSkipRemoval(
@@ -87,15 +93,16 @@ internal class DeleteAfterWatching(
                 dueAtEpochMs = nowEpochMs() + skipHoldMs,
                 isSurpriseSkip = true,
             ),
+            preserveKeep = preserveKeep,
+            afterCancelEpoch = afterCancelEpoch,
         )
     }
 
     fun cancelSkipRemoval(profileId: Int, downloadId: String): Boolean =
         store.cancelRemovals(profileId, setOf(downloadId))
 
-    fun keep(profileId: Int, downloadId: String) {
+    fun keep(profileId: Int, downloadId: String): Boolean =
         store.keep(profileId, downloadId)
-    }
 
     fun undoKeep(profileId: Int, downloadId: String) {
         store.undoKeep(profileId, downloadId, nowEpochMs, holdMs)

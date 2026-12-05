@@ -55,13 +55,19 @@ internal class SurpriseMeEngine(
         contentType: String,
         pathId: String,
     ) -> TraktHideRecommendationResult,
-    private val scheduleSkipRemoval: (profileId: Int, item: DownloadItem, holdMs: Long) -> Boolean,
+    private val scheduleSkipRemoval: (
+        profileId: Int,
+        item: DownloadItem,
+        holdMs: Long,
+        preserveKeep: Boolean,
+        afterCancelEpoch: Long?,
+    ) -> Boolean,
     private val cancelSkipRemoval: (profileId: Int, downloadId: String) -> Boolean,
     private val runDueRemovals: (profileId: Int) -> Map<String, AutoDownloadRemovalOutcome>,
     private val deleteScheduledNow: (profileId: Int, downloadId: String) -> AutoDownloadRemovalOutcome?,
     private val pauseDownload: (downloadId: String) -> Unit = {},
     private val resumeDownload: (downloadId: String) -> Unit = {},
-    private val deleteIncompleteDownload: (downloadId: String) -> DownloadDeleteResult = { DownloadDeleteResult.Gone },
+    private val deleteIncompleteDownload: (downloadId: String, stillWanted: () -> Boolean) -> DownloadDeleteResult = { _, _ -> DownloadDeleteResult.Gone },
     private val hasAutoDownloadRule: (type: String, id: String) -> Boolean = { _, _ -> false },
     private val isTitleWatched: (SurprisePickIdentity) -> Boolean = { false },
     private val isTitleStarted: (SurprisePickIdentity) -> Boolean = { false },
@@ -75,11 +81,16 @@ internal class SurpriseMeEngine(
     private val userFreeSpaceFloorBytes: () -> Long = { 0L },
     private val destinationFreeBytes: (parentMetaId: String, isEpisode: Boolean) -> Long? = { _, _ -> null },
     private val connectionHoldReason: () -> LimitedConnectionReason? = { null },
+    private val keepDownload: (profileId: Int, downloadId: String) -> Unit = { _, _ -> },
+    private val isDownloadKept: (profileId: Int, downloadId: String) -> Boolean = { _, _ -> false },
+    private val currentCancelEpoch: () -> Long = { 0L },
+    private val wasRemovalCancelledAfter: (profileId: Int, downloadId: String, afterEpoch: Long) -> Boolean = { _, _, _ -> false },
     private val isPublicHost: (String) -> Boolean = String::hasPublicDownloadHost,
     private val skipHoldMs: Long = DeleteAfterWatching.DefaultSkipHoldMs,
     private val fullCheckIntervalMs: Long = DefaultFullCheckIntervalMs,
 ) {
     private val checkMutex = Mutex()
+    private val hideMutex = Mutex()
     private val lock = SynchronizedObject()
 
     private var stateProfileId: Int? = null
@@ -105,8 +116,10 @@ internal class SurpriseMeEngine(
     }
 
     suspend fun runCheck(ignoreWaiting: Boolean = false) {
-        checkMutex.withLock {
-            val profileId = store.profileId()
+        var profileId = store.profileId()
+        try {
+            checkMutex.withLock {
+            profileId = store.profileId()
             useProfile(profileId)
             synchronized(lock) { lastFullCheckEpochMs = nowEpochMs() }
 
@@ -261,6 +274,8 @@ internal class SurpriseMeEngine(
                     if (isAlreadyInDownloads(enrichedIdentity, downloads())) {
                         break
                     }
+                    // Preparation can suspend. The switch may have been turned off while it ran.
+                    if (store.profileId() != profileId || !store.isEnabled(profileId)) return
 
                     val downloadId = enqueuePick(profileId, enrichedCandidate, meta, episode, prepared)
                     if (downloadId != null) {
@@ -309,6 +324,10 @@ internal class SurpriseMeEngine(
                 slotsNeeded > 0 && store.currentPicks(profileId).isEmpty() -> SurpriseMeStatus.NoPicksAvailable
                 else -> SurpriseMeStatus.UpToDate
             }
+            }
+        } finally {
+            // Hides wait on the network. A skip that comes due must not wait behind them.
+            flushPendingTraktHides(profileId)
         }
     }
 
@@ -319,6 +338,7 @@ internal class SurpriseMeEngine(
         }
         store.markKept(profileId, pickKey)
         val downloadId = pick.downloadId ?: return null
+        keepDownload(profileId, downloadId)
         return downloads().firstOrNull { it.id == downloadId }
     }
 
@@ -328,15 +348,39 @@ internal class SurpriseMeEngine(
             undoSkip(profileId, pick.pickKey)
         }
         store.markKept(profileId, pick.pickKey)
+        keepDownload(profileId, downloadId)
+    }
+
+    /** Playing the file keeps it, including after the pick itself has already left the list. */
+    fun keepDownloadedFile(profileId: Int, downloadId: String) {
+        onLocalFileOpened(profileId, downloadId)
+        keepDownload(profileId, downloadId)
+    }
+
+    /** Keep on the download row cancels a pending skip. It does not schedule the file for removal. */
+    fun onDownloadKept(profileId: Int, downloadId: String) {
+        val pick = store.currentPicks(profileId).firstOrNull { it.downloadId == downloadId } ?: return
+        if (pick.status == SurprisePickStatus.PendingSkip) {
+            store.undoPendingSkip(profileId, pick.pickKey)
+        }
+        store.markKept(profileId, pick.pickKey)
+        cancelSkipRemoval(profileId, downloadId)
     }
 
     fun skipPick(profileId: Int, pickKey: String): SurprisePick? {
+        val cancelEpoch = currentCancelEpoch()
         val now = nowEpochMs()
         val dueAt = now + skipHoldMs
-        val pending = store.markPendingSkip(profileId, pickKey, dueAtEpochMs = dueAt, nowEpochMs = now) ?: return null
+        val pending = store.markPendingSkip(
+            profileId,
+            pickKey,
+            dueAtEpochMs = dueAt,
+            nowEpochMs = now,
+            cancelEpoch = cancelEpoch,
+        ) ?: return null
         val item = pending.downloadId?.let { id -> downloads().firstOrNull { it.id == id } }
         if (item != null && item.status == DownloadStatus.Completed && !item.isPlaceholder) {
-            scheduleSkipRemoval(profileId, item, skipHoldMs)
+            scheduleSkipRemoval(profileId, item, skipHoldMs, false, null)
         } else if (item != null && item.status == DownloadStatus.Downloading) {
             pauseDownload(item.id)
         }
@@ -358,34 +402,51 @@ internal class SurpriseMeEngine(
     }
 
     suspend fun deleteSkippedNow(profileId: Int, pickKey: String): Boolean {
+        val removed = checkMutex.withLock {
+            deleteSkippedNowLocked(profileId, pickKey)
+        }
+        flushPendingTraktHides(profileId)
+        return removed
+    }
+
+    private fun deleteSkippedNowLocked(profileId: Int, pickKey: String): Boolean {
         val current = store.currentPicks(profileId).firstOrNull { it.pickKey == pickKey } ?: return false
         if (current.status != SurprisePickStatus.PendingSkip) {
             skipPick(profileId, pickKey)
         }
-        val item = current.downloadId?.let { id -> downloads().firstOrNull { it.id == id } }
+        val pending = livePendingSkip(profileId, pickKey) ?: return false
+        val item = pending.downloadId?.let { id -> downloads().firstOrNull { it.id == id } }
+        val epoch = pending.skipCancelEpoch
+        if (item != null && skipWasWithdrawn(profileId, pickKey, item.id, epoch)) return false
         if (item != null && item.status == DownloadStatus.Completed && !item.isPlaceholder) {
             var outcome = deleteScheduledNow(profileId, item.id)
             if (outcome == null) {
-                scheduleSkipRemoval(profileId, item, 0L)
+                if (skipWasWithdrawn(profileId, pickKey, item.id, epoch)) return false
+                val scheduled = scheduleSkipRemoval(profileId, item, 0L, true, epoch)
+                if (!scheduled || skipWasWithdrawn(profileId, pickKey, item.id, epoch)) {
+                    if (scheduled) cancelSkipRemoval(profileId, item.id)
+                    return false
+                }
                 outcome = deleteScheduledNow(profileId, item.id)
             }
-            flushPendingTraktHides(profileId)
             return outcome == AutoDownloadRemovalOutcome.Removed
         }
         if (item != null) {
-            val result = deleteIncompleteDownload(item.id)
+            val result = deleteIncompleteDownload(item.id) {
+                skipStillWanted(profileId, pickKey, item.id, epoch)
+            }
             if (result != DownloadDeleteResult.Removed && result != DownloadDeleteResult.Gone) return false
         }
+        if (livePendingSkip(profileId, pickKey) == null) return false
         val now = nowEpochMs()
         store.commitSkip(
             profileId = profileId,
-            pickKey = current.pickKey,
-            identity = current.identity,
-            title = current.title,
+            pickKey = pending.pickKey,
+            identity = pending.identity,
+            title = pending.title,
             nowEpochMs = now,
             queueTraktHide = isTraktConnected(profileId),
         )
-        flushPendingTraktHides(profileId)
         return true
     }
 
@@ -393,6 +454,7 @@ internal class SurpriseMeEngine(
         checkMutex.withLock {
             processDueSkipsLocked(profileId)
         }
+        flushPendingTraktHides(profileId)
     }
 
     private suspend fun processDueSkipsLocked(profileId: Int) {
@@ -402,27 +464,79 @@ internal class SurpriseMeEngine(
             it.status == SurprisePickStatus.PendingSkip && (it.skipDueAtEpochMs ?: 0L) <= now
         }
         for (pick in duePicks) {
-            val item = pick.downloadId?.let { id -> downloads().firstOrNull { it.id == id } }
+            val current = livePendingSkip(profileId, pick.pickKey) ?: continue
+            val item = current.downloadId?.let { id -> downloads().firstOrNull { it.id == id } }
             if (item != null && item.status == DownloadStatus.Completed && !item.isPlaceholder) {
-                // Ensure a scheduled removal exists (e.g. if download finished during the short delay).
-                scheduleSkipRemoval(profileId, item, 0L)
+                // The download may have finished during the short delay. Recreate the removal only
+                // when Keep and Undo have not already won. The epoch is the one from Skip, so an
+                // Undo that already happened is still newer and is not cleared.
+                val epoch = current.skipCancelEpoch
+                if (skipWasWithdrawn(profileId, pick.pickKey, item.id, epoch)) continue
+                val scheduled = scheduleSkipRemoval(profileId, item, 0L, true, epoch)
+                if (!scheduled || skipWasWithdrawn(profileId, pick.pickKey, item.id, epoch)) {
+                    if (scheduled) cancelSkipRemoval(profileId, item.id)
+                    continue
+                }
                 runDueRemovals(profileId)
+                skipWasWithdrawn(profileId, pick.pickKey, item.id, epoch)
                 continue
             }
             if (item != null) {
-                val result = deleteIncompleteDownload(item.id)
+                val epoch = current.skipCancelEpoch
+                if (skipWasWithdrawn(profileId, pick.pickKey, item.id, epoch)) continue
+                val result = deleteIncompleteDownload(item.id) {
+                    skipStillWanted(profileId, pick.pickKey, item.id, epoch)
+                }
                 if (result != DownloadDeleteResult.Removed && result != DownloadDeleteResult.Gone) continue
             }
+            val still = livePendingSkip(profileId, pick.pickKey) ?: continue
             store.commitSkip(
                 profileId = profileId,
-                pickKey = pick.pickKey,
-                identity = pick.identity,
-                title = pick.title,
+                pickKey = still.pickKey,
+                identity = still.identity,
+                title = still.title,
                 nowEpochMs = now,
                 queueTraktHide = isTraktConnected(profileId),
             )
         }
-        flushPendingTraktHides(profileId)
+    }
+
+    /**
+     * The skip is still what the user wants. Keep or Undo drops it. A kept download is remembered
+     * on the pick so a later pass does not schedule the removal again.
+     */
+    private fun livePendingSkip(profileId: Int, pickKey: String): SurprisePick? {
+        val pick = store.currentPicks(profileId).firstOrNull { it.pickKey == pickKey } ?: return null
+        if (pick.status != SurprisePickStatus.PendingSkip) return null
+        val downloadId = pick.downloadId
+        if (downloadId != null && isDownloadKept(profileId, downloadId)) {
+            store.undoPendingSkip(profileId, pickKey)
+            store.markKept(profileId, pickKey)
+            cancelSkipRemoval(profileId, downloadId)
+            return null
+        }
+        return store.currentPicks(profileId).firstOrNull {
+            it.pickKey == pickKey && it.status == SurprisePickStatus.PendingSkip
+        }
+    }
+
+    /**
+     * Keep or Undo has already won. A kept download is remembered on the pick. A cancellation
+     * newer than the Skip drops the pending skip so a later pass does not schedule it again.
+     */
+    private fun skipWasWithdrawn(profileId: Int, pickKey: String, downloadId: String, epoch: Long): Boolean {
+        if (livePendingSkip(profileId, pickKey) == null) return true
+        if (!wasRemovalCancelledAfter(profileId, downloadId, epoch)) return false
+        store.undoPendingSkip(profileId, pickKey)
+        cancelSkipRemoval(profileId, downloadId)
+        return true
+    }
+
+    private fun skipStillWanted(profileId: Int, pickKey: String, downloadId: String, capturedEpoch: Long): Boolean {
+        val pick = store.currentPicks(profileId).firstOrNull { it.pickKey == pickKey }
+        return pick?.status == SurprisePickStatus.PendingSkip &&
+            !isDownloadKept(profileId, downloadId) &&
+            !wasRemovalCancelledAfter(profileId, downloadId, capturedEpoch)
     }
 
     fun commitSkipFromRemoval(profileId: Int, item: DownloadItem) {
@@ -487,6 +601,12 @@ internal class SurpriseMeEngine(
     }
 
     suspend fun flushPendingTraktHides(profileId: Int = store.profileId()) {
+        hideMutex.withLock {
+            flushPendingTraktHidesLocked(profileId)
+        }
+    }
+
+    private suspend fun flushPendingTraktHidesLocked(profileId: Int) {
         if (!isTraktConnected(profileId)) return
         val now = nowEpochMs()
         val due = store.pendingTraktHides(profileId).filter { it.nextAttemptEpochMs <= now }
@@ -527,8 +647,15 @@ internal class SurpriseMeEngine(
                 continue
             }
             if (item.status == DownloadStatus.Failed || item.isPlaceholder) {
-                recordRetry(pick.pickKey, now)
-                store.removePick(profileId, pick.pickKey)
+                val canReplace = item.status == DownloadStatus.Failed &&
+                    item.surprisePick &&
+                    !item.hasTripPartial &&
+                    item.localFileUri == null
+                // A partial stays with its pick. Replacing it would drop bytes the user already has.
+                if (canReplace || item.isPlaceholder) {
+                    recordRetry(pick.pickKey, now)
+                    store.removePick(profileId, pick.pickKey)
+                }
                 continue
             }
             if (item.status == DownloadStatus.Completed && isDownloadFinished(item)) {

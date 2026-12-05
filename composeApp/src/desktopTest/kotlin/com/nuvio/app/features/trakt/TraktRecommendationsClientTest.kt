@@ -51,7 +51,7 @@ class TraktRecommendationsClientTest {
                                 "released": "2016-11-11",
                                 "runtime": 116,
                                 "genres": ["science-fiction", "drama"],
-                                "favorited_by": [{"user": {"username": "alex"}}]
+                                "favorited_by": [{"user": {"username": "viewer"}}]
                               }
                             ]
                         """.trimIndent(),
@@ -82,7 +82,7 @@ class TraktRecommendationsClientTest {
         assertEquals("movie", items[0].contentType)
         assertEquals("tt2543164", items[0].contentId)
         assertEquals(101, items[0].ids.trakt)
-        assertEquals(listOf("alex"), items[0].favoritedBy)
+        assertEquals(listOf("viewer"), items[0].favoritedBy)
         assertEquals("series", items[1].contentType)
         assertEquals("tt11280740", items[1].contentId)
         assertEquals(202, items[1].ids.trakt)
@@ -143,6 +143,17 @@ class TraktRecommendationsClientTest {
             client.hideRecommendation(profileId = 1, contentType = "movie", pathId = "101"),
         )
         assertEquals(45_000L, rateLimited.retryAfterMs)
+
+        nextStatus = 400
+        nextHeaders = emptyMap()
+        assertIs<TraktHideRecommendationResult.RetryLater>(
+            client.hideRecommendation(profileId = 1, contentType = "movie", pathId = "101"),
+        )
+
+        nextStatus = 422
+        assertIs<TraktHideRecommendationResult.RetryLater>(
+            client.hideRecommendation(profileId = 1, contentType = "series", pathId = "202"),
+        )
 
         nextStatus = 500
         nextHeaders = emptyMap()

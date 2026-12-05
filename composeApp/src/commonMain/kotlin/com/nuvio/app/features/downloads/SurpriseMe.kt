@@ -83,8 +83,14 @@ internal object SurpriseMe : SurpriseMeController {
         hideOnTrakt = { profileId, contentType, pathId ->
             TraktRecommendationsRepository.hideRecommendation(profileId, contentType, pathId)
         },
-        scheduleSkipRemoval = { profileId, item, holdMs ->
-            AutoDownloads.scheduleSurpriseSkipRemoval(profileId, item, holdMs)
+        scheduleSkipRemoval = { profileId, item, holdMs, preserveKeep, afterCancelEpoch ->
+            AutoDownloads.scheduleSurpriseSkipRemoval(
+                profileId,
+                item,
+                holdMs,
+                preserveKeep,
+                afterCancelEpoch,
+            )
         },
         cancelSkipRemoval = { profileId, downloadId ->
             AutoDownloads.cancelSurpriseSkipRemoval(profileId, downloadId)
@@ -97,7 +103,9 @@ internal object SurpriseMe : SurpriseMeController {
         },
         pauseDownload = DownloadsRepository::pauseDownload,
         resumeDownload = DownloadsRepository::resumeDownload,
-        deleteIncompleteDownload = DownloadsRepository::deleteDownload,
+        deleteIncompleteDownload = { downloadId, stillWanted ->
+            DownloadsRepository.deleteDownload(downloadId, stillWanted)
+        },
         hasAutoDownloadRule = { type, id ->
             val key = autoDownloadRuleKey(type, id)
             AutoDownloads.rules.value.any { it.key == key }
@@ -121,6 +129,16 @@ internal object SurpriseMe : SurpriseMeController {
             free ?: FreeSpaceFloors.hold.state.value.locationFreeBytes[normalizeFloorLocationId(locationId)]
         },
         connectionHoldReason = { LimitedConnections.hold.holdReasonFor(automatic = true) },
+        keepDownload = { profileId, downloadId ->
+            AutoDownloads.rememberKeep(profileId, downloadId)
+        },
+        isDownloadKept = { profileId, downloadId ->
+            AutoDownloads.isDownloadKept(profileId, downloadId)
+        },
+        currentCancelEpoch = { AutoDownloads.removalCancelEpoch() },
+        wasRemovalCancelledAfter = { profileId, downloadId, afterEpoch ->
+            AutoDownloads.wasRemovalCancelledAfter(profileId, downloadId, afterEpoch)
+        },
     )
 
     val isAvailable: Boolean get() = isDesktop && AppFeaturePolicy.downloadsEnabled
@@ -251,6 +269,14 @@ internal object SurpriseMe : SurpriseMeController {
         scope.launch {
             runCatching { store.setAutoDownloadOffer(profileId, null) }
         }
+    }
+
+    fun keepDownloadedFile(profileId: Int, downloadId: String) {
+        runCatching { engine.keepDownloadedFile(profileId, downloadId) }
+    }
+
+    fun onDownloadKept(profileId: Int, downloadId: String) {
+        runCatching { engine.onDownloadKept(profileId, downloadId) }
     }
 
     fun onLocalFileOpened(localFileUri: String) {

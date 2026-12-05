@@ -477,7 +477,10 @@ internal object AutoDownloads : AutoDownloadController {
     }
 
     override fun keepDownload(profileId: Int, downloadId: String) {
-        launchTrackedAction { runCatching { deleteAfterWatching.keep(profileId, downloadId) } }
+        launchTrackedAction {
+            val kept = runCatching { deleteAfterWatching.keep(profileId, downloadId) }.getOrDefault(false)
+            if (kept) runCatching { SurpriseMe.onDownloadKept(profileId, downloadId) }
+        }
     }
 
     override fun deleteDownloadNow(profileId: Int, downloadId: String) {
@@ -595,6 +598,9 @@ internal object AutoDownloads : AutoDownloadController {
         val completionEpoch = store.currentCancelEpoch()
         launchTrackedAction {
             val item = DownloadsRepository.findCompletedDownloadByLocalFile(localFileUri) ?: return@launchTrackedAction
+            if (item.surprisePick) {
+                runCatching { SurpriseMe.keepDownloadedFile(profileId, item.id) }
+            }
             val scheduled = runCatching {
                 deleteAfterWatching.onLocalPlaybackCompleted(profileId, item, completionEpoch)
             }.getOrDefault(false)
@@ -614,7 +620,27 @@ internal object AutoDownloads : AutoDownloadController {
         profileId: Int,
         item: DownloadItem,
         holdMs: Long = DeleteAfterWatching.DefaultSkipHoldMs,
-    ): Boolean = deleteAfterWatching.scheduleSkipRemoval(profileId, item, holdMs)
+        preserveKeep: Boolean = false,
+        afterCancelEpoch: Long? = null,
+    ): Boolean = deleteAfterWatching.scheduleSkipRemoval(
+        profileId,
+        item,
+        holdMs,
+        preserveKeep,
+        afterCancelEpoch,
+    )
+
+    /** Marks [downloadId] kept so delete-after-watching and make-room leave the file alone. */
+    internal fun rememberKeep(profileId: Int, downloadId: String): Boolean =
+        deleteAfterWatching.keep(profileId, downloadId)
+
+    internal fun isDownloadKept(profileId: Int, downloadId: String): Boolean =
+        store.isKept(profileId, downloadId) || store.hasPendingKeep(profileId, downloadId)
+
+    internal fun removalCancelEpoch(): Long = store.currentCancelEpoch()
+
+    internal fun wasRemovalCancelledAfter(profileId: Int, downloadId: String, afterEpoch: Long): Boolean =
+        store.wasRemovalCancelledAfter(profileId, downloadId, afterEpoch)
 
     internal fun cancelSurpriseSkipRemoval(profileId: Int, downloadId: String): Boolean =
         deleteAfterWatching.cancelSkipRemoval(profileId, downloadId)
