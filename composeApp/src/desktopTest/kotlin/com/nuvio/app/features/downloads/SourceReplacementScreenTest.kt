@@ -147,7 +147,6 @@ class SourceReplacementScreenTest {
         assertEquals(false, item.stopIfFarTooLarge)
         assertEquals(false, item.rejectedAsTooLarge)
     }
-    }
 
     @Test
     fun a_retained_failed_file_with_a_good_copy_does_not_promise_another_search() {

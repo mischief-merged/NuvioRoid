@@ -26,6 +26,7 @@ import kotlin.test.assertTrue
 class OversizeDownloadsTest {
     private class FakeBackend : DownloadsBackend {
         var payload: String? = null
+        val files = mutableMapOf<String, DownloadedFileFacts>()
         val started = CopyOnWriteArrayList<String>()
         val cancelled = CopyOnWriteArrayList<String>()
         val partialsRemoved = CopyOnWriteArrayList<String>()
@@ -55,7 +56,8 @@ class OversizeDownloadsTest {
             return true
         }
         override fun resolveLocalFileUri(localFileUri: String?, destinationFileName: String): String? = null
-        override fun inspectFile(localFileUri: String): DownloadedFileFacts = DownloadedFileFacts(exists = false)
+        override fun inspectFile(localFileUri: String): DownloadedFileFacts =
+            files[localFileUri] ?: DownloadedFileFacts(exists = false)
         override fun trashFile(localFileUri: String): Boolean = true
     }
 
@@ -162,8 +164,11 @@ class OversizeDownloadsTest {
         enqueue(stream("https://example.com/quarter.mkv"))
         assertEquals(DownloadStatus.Downloading, only().status)
         assertEquals(exactlyAQuarterOver, only().totalBytes)
+        assertEquals(emptyList(), backend.cancelled)
 
+        // Clearing the list stops the transfer that was left running. That stop is not the size check.
         DownloadsRepository.clearLocalState()
+        backend.cancelled.clear()
         backend.payload = null
         backend.onStart = { _, progress, _ -> progress(0L, asGib) }
         enqueue(stream("https://example.com/gib.mkv"))
@@ -192,7 +197,12 @@ class OversizeDownloadsTest {
                 progress(0L, huge)
             } else {
                 progress(0L, listed)
-                success("file:/downloads/film.mkv", listed)
+                val film = "file:/downloads/film.mkv"
+                // A file the size check let through still has to be a video of that size, or the finish check fails it.
+                backend.files[film] = DownloadedFileFacts(
+                    exists = true, sizeBytes = listed, isVideoContainer = true, durationMs = 120L * 60L * 1000L,
+                )
+                success(film, listed)
             }
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -210,8 +220,9 @@ class OversizeDownloadsTest {
                 downloads = DownloadsRepository.uiState,
                 fetchStreams = {
                     listOf(
-                        stream("https://example.com/huge.mkv"),
-                        stream("https://example.com/fits.mkv"),
+                        // Different listings: the same label and description are one source.
+                        stream("https://example.com/huge.mkv", description = "$claim\nfirst listing"),
+                        stream("https://example.com/fits.mkv", description = "$claim\nsecond listing"),
                     )
                 },
                 prepareStream = { candidate, _ -> candidate },
@@ -250,8 +261,8 @@ class OversizeDownloadsTest {
                 downloads = DownloadsRepository.uiState,
                 fetchStreams = {
                     listOf(
-                        stream("https://example.com/first.mkv"),
-                        stream("https://example.com/second.mkv"),
+                        stream("https://example.com/first.mkv", description = "$claim\nfirst listing"),
+                        stream("https://example.com/second.mkv", description = "$claim\nsecond listing"),
                     )
                 },
                 prepareStream = { candidate, _ -> candidate },

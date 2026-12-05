@@ -771,6 +771,14 @@ internal actual object DownloadsPlatformDownloader {
         }
         onIdentityObserved(SourceFileIdentity(totalBytes = totalBytes, eTag = opened.eTag, lastModified = opened.lastModified))
         onJoinVerified()
+        // The partial exists before the announced size is reported, so a rejection can move it to the
+        // Trash. Nothing of the body is written yet. A download that is not checked for size is unchanged.
+        var createdBeforeReport = false
+        if (request.item.stopIfFarTooLarge && !java.nio.file.Files.exists(tempFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            openPartial(tempFile.toPath(), append = false).close()
+            partial.created(tempFile.toPath())
+            createdBeforeReport = partial.key != null
+        }
         onProgress(downloadedBytes, totalBytes)
         val expectedDigest = if (statusCode == 200 && !appendToTemp) {
             expectedBodyDigest { name -> response.header(name) }
@@ -811,7 +819,9 @@ internal actual object DownloadsPlatformDownloader {
                 // Counted as a running transfer only while the body is read; the finally below ends it.
                 val trafficToken = traffic.begin(endpointOf(request.sourceUrl))
                 try {
-                    openPartial(tempFile.toPath(), appendToTemp).also { if (!appendToTemp) partial.created(tempFile.toPath()) }.use { output ->
+                    openPartial(tempFile.toPath(), appendToTemp || createdBeforeReport).also {
+                        if (!appendToTemp && !createdBeforeReport) partial.created(tempFile.toPath())
+                    }.use { output ->
                         val buffer = ByteArray(ReadBufferBytes)
                         var nextLimitCheckAtBytes = downloadedBytes + LimitCheckIntervalBytes
                         while (true) {

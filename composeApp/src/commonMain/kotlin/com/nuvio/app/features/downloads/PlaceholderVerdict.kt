@@ -34,9 +34,9 @@ import com.nuvio.app.features.player.looksLikePlaceholder
  */
 
 /**
- * How far an announced total may sit above a stated size, or a file above a stated size, before the
- * two are taken to be different. A quarter covers container overhead, a size rounded to 0.1 GB, and
- * the gap between decimal GB and binary GiB (about 7%). An exact multiple does not count: the
+ * How far an announced total may sit above a stated size, or above the saved bitrate limit, before
+ * the transfer is stopped. A quarter covers container overhead, a size rounded to 0.1 GB, and the
+ * gap between decimal GB and binary GiB (about 7%). An exact multiple does not count: the
  * comparison is strict.
  */
 internal const val OversizeTolerance = 1.25
@@ -92,7 +92,7 @@ internal sealed interface PlaceholderReason {
     /** The file runs [durationMs], and its source said the debrid service did not have the file yet. */
     data class NotCachedClip(val durationMs: Long) : PlaceholderReason
 
-    /** [fileBytes] arrived and the source claimed [claimedBytes], and the arrival is a different, larger file. */
+    /** [fileBytes] arrived where the source claimed [claimedBytes], and the arrival is far above that claim. */
     data class SizeAboveClaim(val fileBytes: Long, val claimedBytes: Long) : PlaceholderReason
 
     /** [fileBytes] is far above [maxBitrateMbps] over a title that runs [runtimeMinutes]. */
@@ -140,18 +140,11 @@ internal fun isAbsurdlySmallForRuntime(bytes: Long?, runtimeMinutes: Int?): Bool
 internal fun announcedSizeIsFarBelowClaim(announcedBytes: Long?, claimedBytes: Long?): Boolean =
     announcedBytes != null && announcedBytes > 0L && isFarBelowClaim(announcedBytes, claimedBytes)
 
-/** Whether [announcedBytes] is a different, larger file than [claimedBytes]. False when either is unknown. */
+/** Whether [announcedBytes] is far above the size the source stated. False when either is unknown. */
 internal fun announcedSizeIsFarAboveClaim(announcedBytes: Long?, claimedBytes: Long?): Boolean {
     val announced = announcedBytes?.takeIf { it > 0L } ?: return false
     val claim = claimedBytes?.takeIf { it > 0L } ?: return false
     return announced.toDouble() > claim.toDouble() * OversizeTolerance
-}
-
-/** Whether [fileBytes] could be the file [claimedBytes] describes, overhead and rounding included. */
-internal fun sizeFitsClaim(fileBytes: Long, claimedBytes: Long): Boolean {
-    if (fileBytes <= 0L || claimedBytes <= 0L) return false
-    val ratio = fileBytes.toDouble() / claimedBytes.toDouble()
-    return ratio <= OversizeTolerance && ratio >= 1.0 / OversizeTolerance
 }
 
 /**

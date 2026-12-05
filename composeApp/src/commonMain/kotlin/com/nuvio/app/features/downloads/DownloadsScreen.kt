@@ -1725,7 +1725,10 @@ internal fun statusText(
     }
 
     val line = when (status.phase) {
-        DownloadPhase.Failed -> stringResource(Res.string.downloads_status_failed_reason, failureReasonText(item))
+        // The stored sentence already says what arrived and what was chosen. "Failed:" in front of it
+        // repeats the point, and the row's next step is the size line, not a generic failure.
+        DownloadPhase.Failed -> item.errorMessage?.takeIf { item.rejectedAsTooLarge && it.isNotBlank() }
+            ?: stringResource(Res.string.downloads_status_failed_reason, failureReasonText(item))
         DownloadPhase.NotTheRealVideo -> placeholderRowReason(item)
         else -> if (status.phase.showsSize) {
             stringResource(status.phase.message, size)
@@ -1870,19 +1873,38 @@ private fun SourceSearchDetails(
             text = when (state) {
                 is SourceSearchRowState.Trying -> stringResource(Res.string.downloads_source_search_trying, state.attempt, state.of)
                 SourceSearchRowState.Waiting -> stringResource(Res.string.downloads_source_search_waiting)
-                SourceSearchRowState.NoneFound -> stringResource(Res.string.downloads_source_search_none_found)
+                SourceSearchRowState.NoneFound -> stringResource(
+                    if (item.rejectedAsTooLarge) {
+                        Res.string.downloads_source_search_none_fit
+                    } else {
+                        Res.string.downloads_source_search_none_found
+                    },
+                )
             },
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (state == SourceSearchRowState.NoneFound && onChooseAnotherSource != null) {
-            val pickDescription = stringResource(Res.string.downloads_pick_source_myself_description, name)
-            TextButton(
-                modifier = Modifier.semantics { contentDescription = pickDescription },
-                onClick = { onChooseAnotherSource(item) },
-            ) {
-                Text(text = stringResource(Res.string.downloads_pick_source_myself), style = MaterialTheme.typography.labelLarge)
+        if (state == SourceSearchRowState.NoneFound && (item.rejectedAsTooLarge || onChooseAnotherSource != null)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (item.rejectedAsTooLarge) {
+                    val anywayDescription = stringResource(Res.string.downloads_oversized_download_anyway_description, name)
+                    TextButton(
+                        modifier = Modifier.semantics { contentDescription = anywayDescription },
+                        onClick = { DownloadsRepository.acceptOversizedDownload(item.id) },
+                    ) {
+                        Text(text = stringResource(Res.string.downloads_held_download_anyway), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                if (onChooseAnotherSource != null) {
+                    val pickDescription = stringResource(Res.string.downloads_pick_source_myself_description, name)
+                    TextButton(
+                        modifier = Modifier.semantics { contentDescription = pickDescription },
+                        onClick = { onChooseAnotherSource(item) },
+                    ) {
+                        Text(text = stringResource(Res.string.downloads_pick_source_myself), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }

@@ -128,6 +128,9 @@ internal object SeasonBatchDownloads {
             episodeThumbnail = episode.thumbnail,
             stream = stream,
             autoDownloadRuleKey = request.autoDownloadRuleKey,
+            stopIfFarTooLarge = true,
+            maxBitrateMbps = request.maxBitrateMbps,
+            knownRuntimeMinutes = episode.runtimeMinutes,
         )
         // A single movie has no summary worth waiting for: the user is told as soon as it is queued.
         val queued = result == DownloadEnqueueResult.Started || result == DownloadEnqueueResult.Replaced

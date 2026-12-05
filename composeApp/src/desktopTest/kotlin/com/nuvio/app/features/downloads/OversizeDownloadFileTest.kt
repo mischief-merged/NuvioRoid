@@ -5,6 +5,9 @@ import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.exists
 import kotlin.io.path.isRegularFile
@@ -13,11 +16,12 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
  * The real downloader, against a loopback server, stops a file announced far above the source
- * before more than a small amount is written. Anything that was written goes to the Trash.
+ * before more than a small amount is written. The partial is moved to the Trash, not deleted.
  */
 class OversizeDownloadFileTest : com.nuvio.app.core.network.TrustedLocalServerTest() {
     private lateinit var world: FolderWorld
@@ -52,23 +56,29 @@ class OversizeDownloadFileTest : com.nuvio.app.core.network.TrustedLocalServerTe
     }
 
     @Test
-    fun a_file_announced_far_above_the_source_is_stopped_and_no_partial_is_left_behind() {
+    fun a_file_announced_far_above_the_source_is_stopped_and_the_partial_goes_to_the_trash() {
         val written = AtomicLong()
+        val offerFinished = AtomicBoolean(false)
+        val aborted = CountDownLatch(1)
+        val closed = CountDownLatch(1)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/film.mkv") { exchange ->
             exchange.sendResponseHeaders(200, 31_600_000_000L)
             try {
                 exchange.responseBody.use { out ->
                     val buf = ByteArray(64 * 1024)
-                    var sent = 0
-                    while (sent < 1024 * 1024) {
+                    var sent = 0L
+                    val offer = 64L * 1024 * 1024
+                    while (sent < offer) {
                         out.write(buf)
                         sent += buf.size
                         written.addAndGet(buf.size.toLong())
                     }
+                    offerFinished.set(true)
                 }
             } catch (_: Exception) {
-                exchange.close()
+                aborted.countDown()
+                runCatching { exchange.close() }
             }
         }
         server.start()
@@ -85,7 +95,16 @@ class OversizeDownloadFileTest : com.nuvio.app.core.network.TrustedLocalServerTe
                 onSuccess: (String, Long?) -> Unit,
                 onFailure: (String) -> Unit,
                 onPaused: () -> Unit,
-            ) = DownloadsPlatformDownloader.start(request, onProgress, onSuccess, onFailure, onPaused)
+            ) = DownloadsPlatformDownloader.start(
+                request.copy(onFinished = {
+                    request.onFinished()
+                    closed.countDown()
+                }),
+                onProgress,
+                onSuccess,
+                onFailure,
+                onPaused,
+            )
             override fun removeFile(localFileUri: String?) = DownloadsPlatformDownloader.removeFile(localFileUri)
             override fun removePartialFile(destinationFileName: String) =
                 DownloadsPlatformDownloader.removePartialFile(destinationFileName)
@@ -109,20 +128,19 @@ class OversizeDownloadFileTest : com.nuvio.app.core.network.TrustedLocalServerTe
             stopIfFarTooLarge = true,
         )
 
-        val deadline = System.currentTimeMillis() + 20_000L
-        while (System.currentTimeMillis() < deadline) {
-            val item = DownloadsRepository.uiState.value.items.firstOrNull { it.videoId == "tt160" }
-            if (item?.status == DownloadStatus.Failed) break
-            Thread.sleep(25)
-        }
+        assertTrue(aborted.await(20, TimeUnit.SECONDS), "the server kept sending")
+        assertTrue(closed.await(20, TimeUnit.SECONDS), "the transfer did not finish closing")
         val item = DownloadsRepository.uiState.value.items.first { it.videoId == "tt160" }
         assertEquals(DownloadStatus.Failed, item.status, item.errorMessage)
         assertEquals(DownloadFailureKind.BadFile, item.failureKind)
         assertTrue(item.rejectedAsTooLarge)
-        Thread.sleep(200)
         assertTrue(written.get() < 8L * 1024 * 1024, "downloaded ${written.get()} bytes")
+        assertFalse(offerFinished.get(), "the server finished offering the file")
         val leftBehind = regularFiles(world.appFolder) + regularFiles(world.root.resolve("Volumes"))
         assertEquals(emptyList(), leftBehind.map { it.toString() }, "a partial file was left in the download folder")
+        val moved = world.trash.sent.map { it.first.fileName.toString() }
+        assertTrue(moved.any { it.endsWith(".part") }, "the partial was not moved to the Trash: $moved")
+        assertTrue(world.trash.files().isNotEmpty(), "the Trash has no file")
     }
 
     private fun regularFiles(dir: Path): List<Path> {
