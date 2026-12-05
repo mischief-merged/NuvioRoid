@@ -64,6 +64,7 @@ internal enum class DeletedDownloadReason {
     AfterWatching,
     CleanedUp,
     MadeRoom,
+    Skipped,
 }
 
 /** A watched download that was moved to the Trash. Kept for [AutoDownloadStore.RecentlyDeletedMs] so that the user can see it and undo while still in the Trash. */
@@ -82,7 +83,7 @@ internal data class AutoDownloadDeleted(
         get() = restorableItem != null && trashed?.canRestore == true
 }
 
-/** A watched download that is removed once [dueAtEpochMs] has passed. */
+/** A watched download that is removed once [dueAtEpochMs] has passed, or a skipped Surprise me pick. */
 @Serializable
 internal data class AutoDownloadRemoval(
     val downloadId: String,
@@ -90,6 +91,7 @@ internal data class AutoDownloadRemoval(
     val dueAtEpochMs: Long,
     /** This completion retired a random pick, so it need not wait for a later released episode. */
     val randomRewatch: Boolean = false,
+    val isSurpriseSkip: Boolean = false,
 )
 
 internal data class ScheduledAutoDownloadRemoval(
@@ -183,6 +185,13 @@ internal class AutoDownloadStore(
     fun allowsRemoval(profileId: Int, ruleKey: String?): Boolean = synchronized(lock) {
         ensureLoaded() == profileId && state.allowsRemoval(ruleKey)
     }
+
+    fun allowsRemoval(profileId: Int, removal: AutoDownloadRemoval): Boolean = synchronized(lock) {
+        ensureLoaded() == profileId && state.allowsRemoval(removal)
+    }
+
+    private fun StoredAutoDownloads.allowsRemoval(removal: AutoDownloadRemoval): Boolean =
+        removal.isSurpriseSkip || allowsRemoval(removal.ruleKey)
 
     private fun StoredAutoDownloads.allowsRemoval(ruleKey: String?): Boolean =
         deleteAfterWatchingMode != DeleteAfterWatchingMode.Off &&
@@ -492,6 +501,25 @@ internal class AutoDownloadStore(
         if (updated != state) save(profileId, updated)
         if (allowed) cancelledRemovalEpochs.remove(key)
         allowed
+    }
+
+    /** Schedules a Surprise me skip removal regardless of delete-after-watching settings. */
+    fun scheduleSkipRemoval(
+        profileId: Int,
+        removal: AutoDownloadRemoval,
+    ): Boolean = synchronized(lock) {
+        if (!removal.isSurpriseSkip || ensureLoaded() != profileId) return false
+        val key = profileId to removal.downloadId
+        cancelledRemovalEpochs.remove(key)
+        save(
+            profileId,
+            state.copy(
+                removals = state.removals.filterNot { it.downloadId == removal.downloadId } + removal,
+                keptDownloadIds = state.keptDownloadIds - removal.downloadId,
+                keptRemovals = state.keptRemovals.filterNot { it.downloadId == removal.downloadId },
+            ),
+        )
+        true
     }
 
     /** Drops [removal] if it is still the one scheduled for its download. */
@@ -918,12 +946,13 @@ internal class AutoDownloadStore(
             storageLimitGb = if (storageLimitGb in storageLimitOptionsGb) storageLimitGb else DefaultStorageLimitGb,
             totalStorageLimitGb = if (totalStorageLimitGb in totalStorageLimitOptionsGb) totalStorageLimitGb else null,
             // Changing the setting or a rule drops removals immediately, including before they are due.
+            // A Surprise me skip stays even when delete-after-watching would drop a normal removal.
             removals = removals
                 .distinctBy { it.downloadId }
-                .filter { it.downloadId !in keptDownloadIds && allowsRemoval(it.ruleKey) },
+                .filter { it.downloadId !in keptDownloadIds && allowsRemoval(it) },
             keptRemovals = keptRemovals
                 .distinctBy { it.downloadId }
-                .filter { it.downloadId in keptDownloadIds && allowsRemoval(it.ruleKey) },
+                .filter { it.downloadId in keptDownloadIds && allowsRemoval(it) },
         )
     }
 

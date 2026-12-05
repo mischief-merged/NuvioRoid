@@ -71,7 +71,7 @@ internal fun AutoDownloadSection(
     var ruleToEdit by remember { mutableStateOf<Pair<Int, String>?>(null) }
     // The episode "Delete now" asks about, with the profile it was pressed for, until it is answered.
     var deletionToConfirm by remember { mutableStateOf<Pair<Int, DownloadItem>?>(null) }
-    val pending = removals.mapNotNull { removal ->
+    val pending = removals.filterNot { it.isSurpriseSkip }.mapNotNull { removal ->
         downloadsState.items.firstOrNull { it.id == removal.downloadId }?.let { removal to it }
     }
 
@@ -213,6 +213,11 @@ internal fun AutoDownloadSection(
                         stringResource(Res.string.downloads_recent_made_room_today)
                     } else {
                         pluralStringResource(Res.plurals.downloads_recent_made_room_days_ago, days, days)
+                    }
+                    DeletedDownloadReason.Skipped -> if (days < 1) {
+                        stringResource(Res.string.downloads_recent_skipped_today)
+                    } else {
+                        pluralStringResource(Res.plurals.downloads_recent_skipped_days_ago, days, days)
                     }
                 }
                 val entryLabel = entry.restorableItem?.nameForLabels()

@@ -770,6 +770,7 @@ object DownloadsRepository {
         /** The user picked this source for a title that has a finished download: it replaces that download's file. */
         userChoseReplacement: Boolean = false,
         tripFill: Boolean = false,
+        surprisePick: Boolean = false,
         expectedProfileId: Int? = null,
         onlyIfAbsent: Boolean = false,
         allowedExistingIds: Set<String> = emptySet(),
@@ -797,6 +798,7 @@ object DownloadsRepository {
                 autoDownloadRuleKey = autoDownloadRuleKey,
                 userChoseReplacement = userChoseReplacement,
                 tripFill = tripFill,
+                surprisePick = surprisePick,
                 expectedProfileId = expectedProfileId,
                 onlyIfAbsent = onlyIfAbsent,
                 allowedExistingIds = allowedExistingIds,
@@ -824,6 +826,7 @@ object DownloadsRepository {
         autoDownloadRuleKey: String? = null,
         userChoseReplacement: Boolean = false,
         tripFill: Boolean = false,
+        surprisePick: Boolean = false,
         expectedProfileId: Int? = null,
         onlyIfAbsent: Boolean = false,
         allowedExistingIds: Set<String> = emptySet(),
@@ -846,7 +849,7 @@ object DownloadsRepository {
         }
         // Nobody looks at the address of a download that starts by itself, so it may only go to a
         // public host.
-        if (autoDownloadRuleKey != null && !sourceUrl.hasPublicDownloadHost()) {
+        if ((autoDownloadRuleKey != null || surprisePick) && !sourceUrl.hasPublicDownloadHost()) {
             return DownloadEnqueueResult.UnsupportedFormat
         }
 
@@ -935,6 +938,7 @@ object DownloadsRepository {
             expectedVideoHash = stream.behaviorHints.videoHash.asVideoHash(),
             autoDownloadRuleKey = autoDownloadRuleKey,
             tripFill = tripFill,
+            surprisePick = surprisePick,
             triedSources = history.triedSources,
             autoSourceAttempts = history.autoSourceAttempts,
             sourceInfoHash = (stream.p2pInfoHash ?: stream.clientResolve?.infoHash)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
@@ -1021,6 +1025,59 @@ object DownloadsRepository {
         val locationId = backend.placementFor(_uiState.value.items, parentMetaId, true)
         val location = state.location(locationId)
         return TripDestination(location?.volumeKey ?: locationId.orEmpty(), location?.freeBytes)
+    }
+
+    internal fun surpriseDestination(parentMetaId: String, isEpisode: Boolean): Pair<String?, Long?> {
+        val state = DownloadFolders.controller.state.value
+        val locationId = backend.placementFor(_uiState.value.items, parentMetaId, isEpisode)
+        val location = state.location(locationId)
+        return locationId to location?.freeBytes
+    }
+
+    internal fun enqueueSurprisePick(
+        contentType: String,
+        videoId: String,
+        parentMetaId: String,
+        parentMetaType: String,
+        title: String,
+        logo: String?,
+        poster: String?,
+        background: String?,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        episodeTitle: String?,
+        episodeThumbnail: String?,
+        stream: StreamItem,
+        profileId: Int,
+    ): String? {
+        ensureLoaded()
+        return synchronized(stateLock) {
+            val result = enqueueFromStreamLocked(
+                contentType = contentType,
+                videoId = videoId,
+                parentMetaId = parentMetaId,
+                parentMetaType = parentMetaType,
+                title = title,
+                logo = logo,
+                poster = poster,
+                background = background,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                episodeTitle = episodeTitle,
+                episodeThumbnail = episodeThumbnail,
+                stream = stream,
+                surprisePick = true,
+                expectedProfileId = profileId,
+                onlyIfAbsent = true,
+            )
+            if (result != DownloadEnqueueResult.Started && result != DownloadEnqueueResult.Replaced) {
+                return@synchronized null
+            }
+            val logicalKey = buildLogicalKey(parentMetaId, seasonNumber, episodeNumber)
+            _uiState.value.items.firstOrNull {
+                it.surprisePick && it.logicalContentKey == logicalKey
+            }?.id
+        }
     }
 
     /**
@@ -1911,7 +1968,7 @@ object DownloadsRepository {
 
     /** Why this download waits for the connection now: some reasons hold automatic downloads only. */
     private fun DownloadItem.connectionHoldReason(): LimitedConnectionReason? =
-        connectionHold.holdReasonFor(automatic = autoDownloadRuleKey != null)
+        connectionHold.holdReasonFor(automatic = autoDownloadRuleKey != null || surprisePick)
 
     private fun DownloadItem.waitingForConnection(): DownloadItem =
         if (status != DownloadStatus.Downloading) {
@@ -3000,7 +3057,7 @@ object DownloadsRepository {
     internal fun autoDownloadBytes(exceptDownloadId: String? = null): Long =
         _uiState.value.items
             // Locations that are away are not counted; nothing is ever deleted to make room because of them.
-            .filter { it.autoDownloadRuleKey != null || it.tripFill }
+            .filter { it.autoDownloadRuleKey != null || it.tripFill || it.surprisePick }
             .sumOf { item ->
                 val retained = item.connectedSupersededBytes()
                 if (item.id == exceptDownloadId || !backend.isConnected(item)) {
@@ -3117,7 +3174,7 @@ object DownloadsRepository {
                         val required = candidate.knownRequiredBytes()
                         if (usedAll >= totalLimit || usedAll + required > totalLimit) continue
                     }
-                    if (candidate.autoDownloadRuleKey != null || candidate.tripFill) {
+                    if (candidate.autoDownloadRuleKey != null || candidate.tripFill || candidate.surprisePick) {
                         val autoLimit = autoDownloadLimits.storageLimitBytes()
                         if (autoLimit != null) {
                             val usedAuto = autoDownloadBytes(exceptDownloadId = candidate.id)
@@ -3154,7 +3211,7 @@ object DownloadsRepository {
         )
 
     private fun transferLimits(item: DownloadItem, transfer: ActiveTransfer): DownloadTransferLimits? {
-        val isAutoOrTrip = item.autoDownloadRuleKey != null || item.tripFill
+        val isAutoOrTrip = item.autoDownloadRuleKey != null || item.tripFill || item.surprisePick
         val limits = autoDownloadLimits
         val finishing = finishingSteps
         val userFloor = effectiveUserFreeSpaceFloorBytes()
