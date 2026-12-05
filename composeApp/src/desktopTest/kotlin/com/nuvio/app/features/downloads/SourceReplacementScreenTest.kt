@@ -18,6 +18,7 @@ import nuvio.composeapp.generated.resources.downloads_delete_description
 import nuvio.composeapp.generated.resources.downloads_oversized_download_anyway_description
 import nuvio.composeapp.generated.resources.downloads_source_search_none_fit
 import nuvio.composeapp.generated.resources.downloads_source_search_none_found
+import nuvio.composeapp.generated.resources.downloads_status_auto
 import nuvio.composeapp.generated.resources.downloads_source_search_trying
 import nuvio.composeapp.generated.resources.downloads_source_search_waiting
 import nuvio.composeapp.generated.resources.downloads_try_source_again
@@ -144,6 +145,30 @@ class SourceReplacementScreenTest {
         compose.waitForIdle()
         val item = DownloadsRepository.uiState.value.items.single()
         assertEquals(DownloadStatus.Downloading, item.status)
+        assertEquals(false, item.stopIfFarTooLarge)
+        assertEquals(false, item.rejectedAsTooLarge)
+    }
+
+    @Test
+    fun an_automatic_rule_download_that_is_too_large_offers_download_anyway() {
+        val tooLarge = "Too large: 31.6 GB arrived, the source said 8.5 GB"
+        show(
+            """{"id":"f","contentType":"movie","parentMetaType":"movie","videoId":"tt1","parentMetaId":"tt1","title":"Disclosure Day",""" +
+                """"streamTitle":"1080p","providerName":"Addon","sourceUrl":"https://example.com/f.mkv","fileName":"f.mkv",""" +
+                """"status":"Failed","failureKind":"BadFile","errorMessage":"$tooLarge","createdAtEpochMs":1,"updatedAtEpochMs":1,""" +
+                """"autoDownloadRuleKey":"movie|tt1","rejectedAsTooLarge":true,"stopIfFarTooLarge":true,"noWorkingSourceFound":true}""",
+        )
+
+        compose.onNodeWithText(text(Res.string.downloads_status_auto) + " • " + tooLarge).assertIsDisplayed()
+        compose.onNodeWithText(text(Res.string.downloads_source_search_none_fit)).assertIsDisplayed()
+        compose.onNodeWithText(text(Res.string.downloads_try_source_again)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(
+            text(Res.string.downloads_oversized_download_anyway_description, "Disclosure Day"),
+        ).performClick()
+        compose.waitForIdle()
+        val item = DownloadsRepository.uiState.value.items.single()
+        assertEquals(DownloadStatus.Downloading, item.status)
+        assertEquals("movie|tt1", item.autoDownloadRuleKey)
         assertEquals(false, item.stopIfFarTooLarge)
         assertEquals(false, item.rejectedAsTooLarge)
     }

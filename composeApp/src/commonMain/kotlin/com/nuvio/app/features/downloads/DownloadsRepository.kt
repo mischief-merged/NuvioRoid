@@ -185,11 +185,11 @@ object DownloadsRepository {
     // is no longer in this map, so whatever it reports afterwards is ignored.
     private val activeTransfers = mutableMapOf<String, ActiveTransfer>()
     /**
-     * Downloads whose announced size was rejected and whose partial still has to be moved to the Trash.
-     * The move is tried as soon as the size is known, and again after the writer has closed the file.
-     * Touched only under [stateLock].
+     * The partial that an announced-size rejection still has to move to the Trash, copied when the
+     * transfer was given up. A later restart uses a different partial, so this copy stays the rejected
+     * file. Touched only under [stateLock]. The move itself never runs under that lock.
      */
-    private val partialsPendingTrash = mutableSetOf<String>()
+    private val partialsPendingTrash = mutableMapOf<String, DownloadItem>()
     // Kept separately: a failed record write must survive a pause, a failed delete or a profile change.
     private val pendingFinishedRecords = mutableMapOf<String, ActiveTransfer>()
     internal val rateTracker = DownloadRateTracker()
@@ -1280,14 +1280,31 @@ object DownloadsRepository {
 
     /**
      * The user chose to fetch a source the size check stopped. The same source starts again, and a
-     * large announced total does not stop it this time. The row already shows that size.
+     * large announced total does not stop it this time. The row already shows that size. The restart
+     * writes a new partial: a trash of the rejected file may already have copied the old name.
      */
     fun acceptOversizedDownload(downloadId: String) {
         ensureLoaded()
         synchronized(stateLock) {
             val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
             if (item.status != DownloadStatus.Failed || !item.rejectedAsTooLarge) return
-            partialsPendingTrash.remove(downloadId)
+            val rejectedKey = item.partialFileKey?.takeIf { it.isNotBlank() }
+            val keptRejected = rejectedKey?.let { key ->
+                KeptPartialFile(
+                    fileName = item.activePartialFileName,
+                    partialFileKey = key,
+                    locationId = item.locationId,
+                    bytes = item.downloadedBytes.coerceAtLeast(0L),
+                )
+            }
+            val superseded = if (
+                keptRejected != null &&
+                item.supersededPartials.none { it.partialFileKey == keptRejected.partialFileKey }
+            ) {
+                item.supersededPartials + keptRejected
+            } else {
+                item.supersededPartials
+            }
             val reset = item.copy(
                 status = DownloadStatus.Downloading,
                 errorMessage = null,
@@ -1300,12 +1317,39 @@ object DownloadsRepository {
                 stopIfFarTooLarge = false,
                 rejectedAsTooLarge = false,
                 noWorkingSourceFound = false,
+                partialFileName = item.partialNameForAnotherAttempt(),
+                partialFileKey = null,
+                downloadedBytes = 0L,
+                sourceETag = null,
+                sourceLastModified = null,
+                pendingLinkVerification = false,
+                supersededPartials = superseded,
                 updatedAtEpochMs = DownloadsClock.nowEpochMs(),
             )
             replaceItem(reset)
             persist()
             startDownload(reset)
         }
+    }
+
+    /** A partial name this download is not already using, so a restart does not resume the rejected file. */
+    private fun DownloadItem.partialNameForAnotherAttempt(): String {
+        val destination = fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "download" }
+        val dot = destination.lastIndexOf('.')
+        val base = if (dot > 0) destination.substring(0, dot) else destination
+        val extension = if (dot > 0) destination.substring(dot) else ""
+        val taken = buildSet {
+            add(activePartialFileName)
+            add("$destination.part")
+            partialFileName?.takeIf { it.isNotBlank() }?.let { add(it) }
+            supersededPartials.forEach { add(it.fileName) }
+        }
+        for (n in 2..999) {
+            val candidate = "$base ($n)$extension.part"
+            if (candidate !in taken) return candidate
+        }
+        val fallback = "$base ($id)$extension.part"
+        return if (fallback !in taken) fallback else "$fallback.part"
     }
 
     /**
@@ -2101,8 +2145,7 @@ object DownloadsRepository {
                 ifCurrent(item.id, transfer) {
                     val currentItem = _uiState.value.items.firstOrNull { it.id == item.id } ?: item
                     if (failIfAnnouncedSizeRejectsSource(currentItem, totalBytes)) {
-                        trashAnnouncedPartial = _uiState.value.items.firstOrNull { it.id == item.id }
-                            ?.takeIf { it.id in partialsPendingTrash }
+                        trashAnnouncedPartial = partialsPendingTrash[item.id]
                         return@ifCurrent
                     }
                     val now = DownloadsClock.nowEpochMs()
@@ -2622,7 +2665,9 @@ object DownloadsRepository {
         }
         val tooLarge = reason is PlaceholderReason.SizeAboveClaim || reason is PlaceholderReason.AboveBitrateLimit
         removeTransfer(item.id)?.cancel()
-        if (!item.tripFill) partialsPendingTrash.add(item.id)
+        // Copied now, while this partial is still the one the transfer created. A restart must not
+        // replace this copy with the file it goes on to write.
+        if (!item.tripFill) partialsPendingTrash[item.id] = item
         mutateItem(item.id) { current ->
             if (current.status != DownloadStatus.Downloading) {
                 current
@@ -2641,22 +2686,37 @@ object DownloadsRepository {
     }
 
     /**
-     * Moves the partial of an announced-size rejection after the writer has closed it. Does nothing
-     * when the download was started again, or was not rejected. Never holds the state lock across the move.
+     * Moves the partial copied when the announced size was rejected. A restart that is already writing
+     * that same partial is left alone. Never holds the state lock across the move.
      */
     private fun retryTrashOfAnnouncedRejection(downloadId: String) {
         val snapshot = synchronized(stateLock) {
-            if (downloadId !in partialsPendingTrash) return
+            val pending = partialsPendingTrash[downloadId] ?: return
             val current = _uiState.value.items.firstOrNull { it.id == downloadId }
-            if (current == null || current.tripFill || current.status != DownloadStatus.Failed) {
+            if (current?.tripFill == true) {
                 partialsPendingTrash.remove(downloadId)
                 return
             }
-            current
+            // The live transfer resumed this file. Moving it would take the bytes it is writing.
+            if (current != null && current.usesPartial(pending) && current.status != DownloadStatus.Failed) {
+                partialsPendingTrash.remove(downloadId)
+                return
+            }
+            pending
         }
-        backend.removeActivePartialOf(snapshot)
-        synchronized(stateLock) { partialsPendingTrash.remove(downloadId) }
+        val moved = backend.removeActivePartialOf(snapshot)
+        if (!moved) return
+        synchronized(stateLock) {
+            val pending = partialsPendingTrash[downloadId] ?: return
+            if (pending.usesPartial(snapshot)) partialsPendingTrash.remove(downloadId)
+        }
     }
+
+    /** True when both records name the same partial file in the same place. */
+    private fun DownloadItem.usesPartial(other: DownloadItem): Boolean =
+        activePartialFileName == other.activePartialFileName &&
+            partialFileKey == other.partialFileKey &&
+            locationId == other.locationId
 
     /** The running time of the title of [item] in minutes, from details that are already loaded. Null when not known. */
     private fun runtimeMinutesOf(item: DownloadItem): Int? = runtimeMinutesOfDownload(item)

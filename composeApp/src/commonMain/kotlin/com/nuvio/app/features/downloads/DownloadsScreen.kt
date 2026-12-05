@@ -1887,15 +1887,7 @@ private fun SourceSearchDetails(
         )
         if (state == SourceSearchRowState.NoneFound && (item.rejectedAsTooLarge || onChooseAnotherSource != null)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (item.rejectedAsTooLarge) {
-                    val anywayDescription = stringResource(Res.string.downloads_oversized_download_anyway_description, name)
-                    TextButton(
-                        modifier = Modifier.semantics { contentDescription = anywayDescription },
-                        onClick = { DownloadsRepository.acceptOversizedDownload(item.id) },
-                    ) {
-                        Text(text = stringResource(Res.string.downloads_held_download_anyway), style = MaterialTheme.typography.labelLarge)
-                    }
-                }
+                if (item.rejectedAsTooLarge) DownloadAnywayButton(item)
                 if (onChooseAnotherSource != null) {
                     val pickDescription = stringResource(Res.string.downloads_pick_source_myself_description, name)
                     TextButton(
@@ -1920,7 +1912,11 @@ private fun FailureDetails(
     val name = item.nameForLabels()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = stringResource(failureNextStepMessage(item)),
+            text = if (item.rejectedAsTooLarge) {
+                stringResource(Res.string.downloads_source_search_none_fit)
+            } else {
+                stringResource(failureNextStepMessage(item))
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1935,22 +1931,39 @@ private fun FailureDetails(
                     Text(text = chooseText, style = MaterialTheme.typography.labelLarge)
                 }
             }
-            // A bad source is not fetched again without saying so: the button names what it does.
-            val retryText = stringResource(
-                if (item.needsAnotherSource) Res.string.downloads_try_source_again else Res.string.action_retry,
-            )
-            val retryDescription = if (item.needsAnotherSource) {
-                stringResource(Res.string.downloads_try_source_again_description, name)
+            if (item.rejectedAsTooLarge) {
+                // Trying the same source again would only reject it. The user can fetch it on purpose.
+                DownloadAnywayButton(item)
             } else {
-                stringResource(Res.string.downloads_retry_description, name)
-            }
-            TextButton(
-                modifier = Modifier.semantics { contentDescription = retryDescription },
-                onClick = onRetry,
-            ) {
-                Text(text = retryText, style = MaterialTheme.typography.labelLarge)
+                // A bad source is not fetched again without saying so: the button names what it does.
+                val retryText = stringResource(
+                    if (item.needsAnotherSource) Res.string.downloads_try_source_again else Res.string.action_retry,
+                )
+                val retryDescription = if (item.needsAnotherSource) {
+                    stringResource(Res.string.downloads_try_source_again_description, name)
+                } else {
+                    stringResource(Res.string.downloads_retry_description, name)
+                }
+                TextButton(
+                    modifier = Modifier.semantics { contentDescription = retryDescription },
+                    onClick = onRetry,
+                ) {
+                    Text(text = retryText, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
+    }
+}
+
+/** Fetches a source the size check stopped, with that check turned off for this try. */
+@Composable
+private fun DownloadAnywayButton(item: DownloadItem) {
+    val anywayDescription = stringResource(Res.string.downloads_oversized_download_anyway_description, item.nameForLabels())
+    TextButton(
+        modifier = Modifier.semantics { contentDescription = anywayDescription },
+        onClick = { DownloadsRepository.acceptOversizedDownload(item.id) },
+    ) {
+        Text(text = stringResource(Res.string.downloads_held_download_anyway), style = MaterialTheme.typography.labelLarge)
     }
 }
 

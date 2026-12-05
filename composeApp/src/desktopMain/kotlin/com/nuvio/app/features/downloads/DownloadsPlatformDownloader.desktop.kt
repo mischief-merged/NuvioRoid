@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.awaitCancellation
@@ -755,20 +756,7 @@ internal actual object DownloadsPlatformDownloader {
         var downloadedBytes = startingBytes
         val traffic = DownloadTraffic.app
         val reporter = ThrottledProgress(progressIntervalMs, System::nanoTime) { bytes -> onProgress(bytes, totalBytes) }
-        val free = freeBytesFor(request.item)
-        // Checked before anything of the body is written: a file that is announced as too large for
-        // the storage limits or free-space floor waits instead of failing.
         val limits = request.limits
-        limits?.stopBeforeBody(downloadedBytes, totalBytes, free)?.let { reason ->
-            opened.close()
-            throw TransferStoppedByLimit(reason)
-        }
-        // Checked before anything of the body is written, for every download: a file announced as
-        // larger than the room on the disk fails with a plain message instead of a system error.
-        if (totalBytes != null && free != null && totalBytes - startingBytes > free) {
-            opened.close()
-            error(runBlocking { getString(Res.string.downloads_error_not_enough_space) })
-        }
         onIdentityObserved(SourceFileIdentity(totalBytes = totalBytes, eTag = opened.eTag, lastModified = opened.lastModified))
         onJoinVerified()
         // The partial exists before the announced size is reported, so a rejection can move it to the
@@ -779,7 +767,26 @@ internal actual object DownloadsPlatformDownloader {
             partial.created(tempFile.toPath())
             createdBeforeReport = partial.key != null
         }
+        // Judged before a storage hold. A file far above the chosen source fails, and the next source
+        // is tried, instead of waiting for room that file was not going to use.
         onProgress(downloadedBytes, totalBytes)
+        if (!currentCoroutineContext().isActive) {
+            opened.close()
+            currentCoroutineContext().ensureActive()
+        }
+        val free = freeBytesFor(request.item)
+        // Checked before anything of the body is written: a file that is announced as too large for
+        // the storage limits or free-space floor waits instead of failing.
+        limits?.stopBeforeBody(downloadedBytes, totalBytes, free)?.let { reason ->
+            opened.close()
+            throw TransferStoppedByLimit(reason)
+        }
+        // Checked before anything of the body is written, for every download: a file announced as
+        // larger than the room on the disk fails with a plain message instead of a system error.
+        if (totalBytes != null && free != null && totalBytes - startingBytes > free) {
+            opened.close()
+            error(runBlocking { getString(Res.string.downloads_error_not_enough_space) })
+        }
         val expectedDigest = if (statusCode == 200 && !appendToTemp) {
             expectedBodyDigest { name -> response.header(name) }
         } else {
