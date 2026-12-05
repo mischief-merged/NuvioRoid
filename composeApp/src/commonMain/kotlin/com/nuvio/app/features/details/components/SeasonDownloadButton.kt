@@ -50,9 +50,16 @@ import com.nuvio.app.features.debrid.DebridStreamLanguage
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloads
+import com.nuvio.app.features.downloads.DownloadItem
+import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.downloads.KeepDownloadingLatestReleased
 import com.nuvio.app.features.downloads.autoDownloadRuleKey
 import com.nuvio.app.features.downloads.BatchQuality
+import com.nuvio.app.features.downloads.isStillAiring
 import com.nuvio.app.features.downloads.SeasonBatchDownloads
+import com.nuvio.app.features.downloads.shouldOfferKeepDownloading
+import com.nuvio.app.features.downloads.shouldShowNewEpisodesHint
+import com.nuvio.app.features.downloads.showHasDownloads
 import com.nuvio.app.features.downloads.SeasonBatchProgress
 import com.nuvio.app.features.downloads.SeasonBatchRequest
 import com.nuvio.app.features.downloads.SeasonBatchStart
@@ -65,6 +72,7 @@ import com.nuvio.app.features.settings.LanguageSelectionDialog
 import com.nuvio.app.features.settings.LanguageSelectionOption
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import com.nuvio.app.isDesktop
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
@@ -74,7 +82,8 @@ import org.jetbrains.compose.resources.stringResource
  *
  * "Download season" asks once for quality, maximum bitrate and audio language, starting from the
  * last saved choices, then adds every released episode of the season to the normal downloads queue.
- * "Auto-download" opens the show's automatic-download rule.
+ * On a show that is still airing, and that has no automatic-download rule and has not already said
+ * no, that same step offers to keep downloading new episodes. "Auto-download" opens the show's rule.
  *
  * The control always opens the menu and itself shows what is going on: for a show with an
  * automatic-download rule its label and its state description say that the rule is on, and while
@@ -95,6 +104,8 @@ internal fun SeasonDownloadButton(
     running: StateFlow<Map<String, SeasonBatchProgress>> = SeasonBatchDownloads.running,
     cancelBatch: (parentMetaId: String, seasonNumber: Int) -> Unit = SeasonBatchDownloads::cancel,
     autoDownloads: AutoDownloadController = AutoDownloads,
+    /** The show's downloads. Null reads the app's download list. */
+    showDownloads: StateFlow<List<DownloadItem>>? = null,
 ) {
     if (!isDesktop || !AppFeaturePolicy.downloadsEnabled || meta.type != "series") return
 
@@ -111,7 +122,25 @@ internal fun SeasonDownloadButton(
     }
     val dialogTitle = stringResource(Res.string.downloads_season_dialog_title, seasonLabel)
     val autoDownloadRules by autoDownloads.rules.collectAsState()
-    val autoDownloadRule = autoDownloadRules.firstOrNull { it.key == autoDownloadRuleKey(meta.type, meta.id) }
+    val ruleKey = autoDownloadRuleKey(meta.type, meta.id)
+    val autoDownloadRule = autoDownloadRules.firstOrNull { it.key == ruleKey }
+    val declinedKeepDownloading by autoDownloads.declinedKeepDownloading.collectAsState()
+    val emptyDownloads = remember { MutableStateFlow(emptyList<DownloadItem>()) }
+    val providedSnapshot by (showDownloads ?: emptyDownloads).collectAsState()
+    val repositorySnapshot by DownloadsRepository.uiState.collectAsState()
+    val downloadItems = if (showDownloads != null) providedSnapshot else repositorySnapshot.items
+    val stillAiring = meta.isStillAiring()
+    val offerKeepDownloading = shouldOfferKeepDownloading(
+        stillAiring = stillAiring,
+        hasRule = autoDownloadRule != null,
+        declined = ruleKey in declinedKeepDownloading,
+    )
+    val showNewEpisodesHint = shouldShowNewEpisodesHint(
+        stillAiring = stillAiring,
+        hasDownloads = showHasDownloads(downloadItems, meta.id),
+        hasRule = autoDownloadRule != null,
+    )
+    var keepNewEpisodes by remember { mutableStateOf(false) }
     val autoDownloadLabel = stringResource(
         if (autoDownloadRule != null) Res.string.downloads_auto_button_on else Res.string.downloads_auto_button,
     )
@@ -138,54 +167,68 @@ internal fun SeasonDownloadButton(
     val nothingToDownloadText = stringResource(Res.string.downloads_season_nothing)
     val alreadyRunningText = stringResource(Res.string.downloads_season_already_running)
 
-    Box(modifier = modifier) {
-        TextButton(
-            modifier = Modifier.semantics {
-                contentDescription = buttonLabel
-                stateDescription = buttonState
-            },
-            onClick = { menuOpen = true },
-            contentPadding = PaddingValues(horizontal = NuvioTokens.Space.s12, vertical = NuvioTokens.Space.s6),
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
-                verticalAlignment = Alignment.CenterVertically,
+    Column(modifier = modifier) {
+        Box {
+            TextButton(
+                modifier = Modifier.semantics {
+                    contentDescription = buttonLabel
+                    stateDescription = buttonState
+                },
+                onClick = { menuOpen = true },
+                contentPadding = PaddingValues(horizontal = NuvioTokens.Space.s12, vertical = NuvioTokens.Space.s6),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Download,
-                    contentDescription = null,
-                    modifier = Modifier.size(tokens.icons.sm),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(tokens.icons.sm),
+                    )
+                    Text(text = buttonLabel, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Menu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                MenuItem(
+                    text = seasonActionLabel,
+                    modifier = Modifier.semantics {
+                        role = Role.Button
+                        contentDescription = stopLabel ?: dialogTitle
+                    },
+                    onClick = {
+                        menuOpen = false
+                        if (progress != null) {
+                            cancelBatch(meta.id, seasonNumber)
+                        } else {
+                            keepNewEpisodes = false
+                            openChoices = SeasonDownloadChoices(profileId)
+                        }
+                    },
                 )
-                Text(text = buttonLabel, style = MaterialTheme.typography.labelLarge)
+                MenuItem(
+                    text = autoDownloadLabel,
+                    modifier = Modifier.semantics {
+                        role = Role.Button
+                        contentDescription = autoDownloadLabel
+                    },
+                    onClick = {
+                        menuOpen = false
+                        autoDownloadDialogProfileId = profileId
+                    },
+                )
             }
         }
-        Menu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            MenuItem(
-                text = seasonActionLabel,
-                modifier = Modifier.semantics {
-                    role = Role.Button
-                    contentDescription = stopLabel ?: dialogTitle
-                },
-                onClick = {
-                    menuOpen = false
-                    if (progress != null) {
-                        cancelBatch(meta.id, seasonNumber)
-                    } else {
-                        openChoices = SeasonDownloadChoices(profileId)
-                    }
-                },
-            )
-            MenuItem(
-                text = autoDownloadLabel,
-                modifier = Modifier.semantics {
-                    role = Role.Button
-                    contentDescription = autoDownloadLabel
-                },
-                onClick = {
-                    menuOpen = false
-                    autoDownloadDialogProfileId = profileId
-                },
-            )
+        if (showNewEpisodesHint) {
+            NewEpisodesNotAutomatic(onTurnOn = {
+                autoDownloads.saveMix(
+                    profileId = profileId,
+                    meta = meta,
+                    mix = KeepDownloadingLatestReleased,
+                    deleteAfterWatching = false,
+                    shuffle = false,
+                )
+            })
         }
     }
 
@@ -207,7 +250,13 @@ internal fun SeasonDownloadButton(
             confirmLabel = stringResource(Res.string.downloads_season_button),
             onDismiss = { openChoices = null },
             onConfirm = { confirmed ->
+                val asked = offerKeepDownloading
+                val keep = keepNewEpisodes
+                val dialogProfileId = choices.profileId
                 openChoices = null
+                // The season batch is registered before the rule is saved. The rule's check then
+                // finds this season already running and waits, instead of queueing the latest
+                // episodes on their own and leaving the rest of the season unasked.
                 val result = startBatch(
                     SeasonBatchRequest(
                         contentType = meta.type,
@@ -224,6 +273,19 @@ internal fun SeasonDownloadButton(
                         audioLanguage = confirmed.audioLanguage,
                     ),
                 )
+                if (asked) {
+                    if (keep) {
+                        autoDownloads.saveMix(
+                            profileId = dialogProfileId,
+                            meta = meta,
+                            mix = KeepDownloadingLatestReleased,
+                            deleteAfterWatching = false,
+                            shuffle = false,
+                        )
+                    } else {
+                        autoDownloads.declineKeepDownloading(dialogProfileId, ruleKey)
+                    }
+                }
                 NuvioToastController.show(
                     when (result) {
                         SeasonBatchStart.Started -> startedText
@@ -232,7 +294,56 @@ internal fun SeasonDownloadButton(
                     },
                 )
             },
+            content = {
+                if (offerKeepDownloading) {
+                    KeepDownloadingNewEpisodesOption(
+                        selected = keepNewEpisodes,
+                        onClick = { keepNewEpisodes = !keepNewEpisodes },
+                    )
+                }
+            },
         )
+    }
+}
+
+/** The offer on the season-download step. Off unless the user turns it on. */
+@Composable
+private fun KeepDownloadingNewEpisodesOption(selected: Boolean, onClick: () -> Unit) {
+    val label = stringResource(Res.string.downloads_season_keep_new)
+    DialogOption(
+        text = label,
+        description = stringResource(Res.string.downloads_season_keep_new_description),
+        selected = selected,
+        role = Role.Checkbox,
+        modifier = Modifier.semantics {
+            contentDescription = label
+            toggleableState = ToggleableState(selected)
+        },
+        onClick = onClick,
+    )
+}
+
+/** Shown on a show that has downloads and no rule, so new episodes can be turned on without another season download. */
+@Composable
+private fun NewEpisodesNotAutomatic(onTurnOn: () -> Unit) {
+    val tokens = MaterialTheme.nuvio
+    val turnOn = stringResource(Res.string.downloads_auto_turn_on)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(Res.string.downloads_season_not_automatic),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.colors.textMuted,
+        )
+        TextButton(
+            onClick = onTurnOn,
+            modifier = Modifier.semantics { contentDescription = turnOn },
+        ) {
+            Text(text = turnOn, style = MaterialTheme.typography.labelLarge)
+        }
     }
 }
 

@@ -52,6 +52,11 @@ private data class StoredAutoDownloads(
     val keptRemovals: List<AutoDownloadRemoval> = emptyList(),
     /** Episodes removed after watching, newest last. Older than a week is dropped when one is added. */
     val recentlyDeleted: List<AutoDownloadDeleted> = emptyList(),
+    /**
+     * Shows for which the season download was confirmed without keeping new episodes, by rule key.
+     * Absent from older saves, which load as none. A show that has a rule is not kept here.
+     */
+    val declinedKeepDownloading: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -188,6 +193,8 @@ internal class AutoDownloadStore(
 
     private val _recentlyDeleted = MutableStateFlow<List<AutoDownloadDeleted>>(emptyList())
 
+    private val _declinedKeepDownloading = MutableStateFlow<Set<String>>(emptySet())
+
     /** The rules of the profile that was active at the last read or change. */
     val rules: StateFlow<List<AutoDownloadRule>> = _rules.asStateFlow()
 
@@ -196,6 +203,9 @@ internal class AutoDownloadStore(
 
     /** The episodes of that profile that were removed after watching, oldest first. */
     val recentlyDeleted: StateFlow<List<AutoDownloadDeleted>> = _recentlyDeleted.asStateFlow()
+
+    /** Shows of that profile that were told not to keep downloading new episodes, by rule key. */
+    val declinedKeepDownloading: StateFlow<Set<String>> = _declinedKeepDownloading.asStateFlow()
 
     /** Notes that [entry] was removed. Non-undoable history older than a week is dropped; pending Trash undo entries stay until resolved. False when [profileId] is not the active profile. */
     fun recordDeleted(profileId: Int, entry: AutoDownloadDeleted): Boolean = synchronized(lock) {
@@ -744,6 +754,20 @@ internal class AutoDownloadStore(
         state.rules
     }
 
+    /**
+     * Remembers that [profileId] confirmed a season download of [ruleKey] without keeping new episodes.
+     * A second call changes nothing. A show that already has a rule is left as it is: the rule is the
+     * later choice. False when [profileId] is no longer active, or the key is blank, and nothing is written.
+     */
+    fun declineKeepDownloading(profileId: Int, ruleKey: String): Boolean = synchronized(lock) {
+        if (ensureLoaded() != profileId) return false
+        val key = ruleKey.trim()
+        if (key.isEmpty()) return false
+        if (state.rules.any { it.key == key } || key in state.declinedKeepDownloading) return true
+        save(profileId, state.copy(declinedKeepDownloading = state.declinedKeepDownloading + key))
+        true
+    }
+
     fun rule(profileId: Int, ruleKey: String): AutoDownloadRule? = synchronized(lock) {
         if (ensureLoaded() != profileId) return null
         state.rules.firstOrNull { it.key == ruleKey }
@@ -811,6 +835,7 @@ internal class AutoDownloadStore(
         _makeRoomAutomatically.value = updated.makeRoomAutomatically
         _removals.value = updated.removals
         _recentlyDeleted.value = updated.recentlyDeleted
+        _declinedKeepDownloading.value = updated.declinedKeepDownloading
     }
 
     private fun writeDurably(
@@ -881,19 +906,26 @@ internal class AutoDownloadStore(
         }
     }
 
-    private fun StoredAutoDownloads.normalized(): StoredAutoDownloads = copy(
-        rules = rules.map(AutoDownloadRule::normalized).distinctBy { it.key },
-        recentlyDeleted = trimRecentlyDeleted(recentlyDeleted),
-        storageLimitGb = if (storageLimitGb in storageLimitOptionsGb) storageLimitGb else DefaultStorageLimitGb,
-        totalStorageLimitGb = if (totalStorageLimitGb in totalStorageLimitOptionsGb) totalStorageLimitGb else null,
-        // Changing the setting or a rule drops removals immediately, including before they are due.
-        removals = removals
-            .distinctBy { it.downloadId }
-            .filter { it.downloadId !in keptDownloadIds && allowsRemoval(it.ruleKey) },
-        keptRemovals = keptRemovals
-            .distinctBy { it.downloadId }
-            .filter { it.downloadId in keptDownloadIds && allowsRemoval(it.ruleKey) },
-    )
+    private fun StoredAutoDownloads.normalized(): StoredAutoDownloads {
+        val normalizedRules = rules.map(AutoDownloadRule::normalized).distinctBy { it.key }
+        val ruleKeys = normalizedRules.mapTo(HashSet()) { it.key }
+        return copy(
+            rules = normalizedRules,
+            recentlyDeleted = trimRecentlyDeleted(recentlyDeleted),
+            declinedKeepDownloading = declinedKeepDownloading.mapNotNullTo(mutableSetOf()) { raw ->
+                raw.trim().takeIf { it.isNotEmpty() && it !in ruleKeys }
+            },
+            storageLimitGb = if (storageLimitGb in storageLimitOptionsGb) storageLimitGb else DefaultStorageLimitGb,
+            totalStorageLimitGb = if (totalStorageLimitGb in totalStorageLimitOptionsGb) totalStorageLimitGb else null,
+            // Changing the setting or a rule drops removals immediately, including before they are due.
+            removals = removals
+                .distinctBy { it.downloadId }
+                .filter { it.downloadId !in keptDownloadIds && allowsRemoval(it.ruleKey) },
+            keptRemovals = keptRemovals
+                .distinctBy { it.downloadId }
+                .filter { it.downloadId in keptDownloadIds && allowsRemoval(it.ruleKey) },
+        )
+    }
 
     private fun trimRecentlyDeleted(entries: List<AutoDownloadDeleted>): List<AutoDownloadDeleted> {
         val nonUndoIndices = entries.indices.filter { !entries[it].canUndo }

@@ -78,6 +78,7 @@ private val NoTotalStorageLimit = kotlinx.coroutines.flow.MutableStateFlow<Int?>
 private val NoMakeRoomAutomatically = kotlinx.coroutines.flow.MutableStateFlow(false)
 
 private val NoDeletedEpisodes = kotlinx.coroutines.flow.MutableStateFlow(emptyList<AutoDownloadDeleted>())
+private val NoDeclinedKeepDownloading = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
 
 /** What the interface needs from automatic downloads. */
 internal interface AutoDownloadController {
@@ -119,6 +120,12 @@ internal interface AutoDownloadController {
     fun save(profileId: Int, meta: MetaDetails, keepCount: Int, scope: AutoDownloadScope, deleteAfterWatching: Boolean)
 
     fun saveMix(profileId: Int, meta: MetaDetails, mix: AutoDownloadMix, deleteAfterWatching: Boolean, shuffle: Boolean) = Unit
+
+    /** Shows that confirmed a season download without keeping new episodes, by rule key. */
+    val declinedKeepDownloading: StateFlow<Set<String>> get() = NoDeclinedKeepDownloading
+
+    /** Remembers that no for [ruleKey]. Nothing is written when [profileId] is no longer active. */
+    fun declineKeepDownloading(profileId: Int, ruleKey: String) = Unit
 
     fun turnOff(profileId: Int, ruleKey: String)
 
@@ -245,6 +252,7 @@ internal object AutoDownloads : AutoDownloadController {
     override val makeRoomAutomatically get() = store.makeRoomAutomatically
 
     override val rules: StateFlow<List<AutoDownloadRule>> get() = store.rules
+    override val declinedKeepDownloading: StateFlow<Set<String>> get() = store.declinedKeepDownloading
     override val statuses: StateFlow<Map<String, AutoDownloadStatus>> get() = engine.statuses
     override val storageLimitGb: StateFlow<Int?> get() = store.storageLimitGb
     override val totalStorageLimitGb: StateFlow<Int?> get() = store.totalStorageLimitGb
@@ -369,6 +377,20 @@ internal object AutoDownloads : AutoDownloadController {
                 AutoDownloadSaveResult.NotSaved -> NuvioToastController.show(getString(Res.string.downloads_auto_toast_save_failed))
             }
             if (result != AutoDownloadSaveResult.NotSaved) checkSafely(rule.key, ignoreWaiting = true)
+        }
+    }
+
+    override fun declineKeepDownloading(profileId: Int, ruleKey: String) {
+        if (!isAvailable) return
+        scope.launch {
+            val saved = try {
+                store.declineKeepDownloading(profileId, ruleKey)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                false
+            }
+            if (!saved) NuvioToastController.show(getString(Res.string.downloads_auto_toast_save_failed))
         }
     }
 
