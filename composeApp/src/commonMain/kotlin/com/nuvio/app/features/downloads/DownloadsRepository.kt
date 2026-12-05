@@ -1332,6 +1332,41 @@ object DownloadsRepository {
         }
     }
 
+    /**
+     * The caller holds the state lock. When an announced-size rejection still has to move this partial,
+     * the restart writes a different one. The stored copy stays the file to move.
+     */
+    private fun DownloadItem.withoutPendingRejectedPartial(): DownloadItem {
+        val pending = partialsPendingTrash[id] ?: return this
+        if (!usesPartial(pending)) return this
+        val rejectedKey = partialFileKey?.takeIf { it.isNotBlank() }
+        val keptRejected = rejectedKey?.let { key ->
+            KeptPartialFile(
+                fileName = activePartialFileName,
+                partialFileKey = key,
+                locationId = locationId,
+                bytes = downloadedBytes.coerceAtLeast(0L),
+            )
+        }
+        val superseded = if (
+            keptRejected != null &&
+            supersededPartials.none { it.partialFileKey == keptRejected.partialFileKey }
+        ) {
+            supersededPartials + keptRejected
+        } else {
+            supersededPartials
+        }
+        return copy(
+            partialFileName = partialNameForAnotherAttempt(),
+            partialFileKey = null,
+            downloadedBytes = 0L,
+            sourceETag = null,
+            sourceLastModified = null,
+            pendingLinkVerification = false,
+            supersededPartials = superseded,
+        )
+    }
+
     /** A partial name this download is not already using, so a restart does not resume the rejected file. */
     private fun DownloadItem.partialNameForAnotherAttempt(): String {
         val destination = fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "download" }
@@ -1937,7 +1972,15 @@ object DownloadsRepository {
             )
         }
 
-    private fun startDownload(item: DownloadItem, attempt: Int = 1): Unit = synchronized(stateLock) {
+    private fun startDownload(requested: DownloadItem, attempt: Int = 1): Unit = synchronized(stateLock) {
+        // Any restart, including "Try source again", must not write a partial that an announced-size
+        // rejection still has to move. The copy taken at rejection keeps that file.
+        val item = requested.withoutPendingRejectedPartial().also { next ->
+            if (next !== requested) {
+                replaceItem(next)
+                persist()
+            }
+        }
         // An unavailable or moving folder is not a missing published file. Its address and bytes stay saved.
         if (item.awaitingCheck && backend.heldByFolder(item)) {
             mutateItem(item.id) { it.copy(
