@@ -2692,6 +2692,7 @@ object DownloadsRepository {
         if (announcedBytes == null || announcedBytes <= 0L) return false
         val runtime = runtimeMinutesOf(item)
         val claimed = item.claimedSizeBytes(runtime)
+        val basis = item.oversizeBasisBytes(runtime)
         // No length of the file is known yet, so a modest bitrate is judged later, on the finished file.
         // A total far above the stated size is preferred to the bitrate limit when both apply.
         val aboveBitrate = item.stopIfFarTooLarge && item.maxBitrateMbps != null && runtime != null &&
@@ -2701,7 +2702,7 @@ object DownloadsRepository {
                 PlaceholderReason.SizeBelowClaim(announcedBytes, claimed)
             runtime != null && isAbsurdlySmallForRuntime(announcedBytes, runtime) ->
                 PlaceholderReason.TooSmallForRuntime(announcedBytes, runtime)
-            item.stopIfFarTooLarge && claimed != null && announcedSizeIsFarAboveClaim(announcedBytes, claimed) ->
+            item.stopIfFarTooLarge && claimed != null && announcedSizeIsFarAboveClaim(announcedBytes, claimed, basis) ->
                 PlaceholderReason.SizeAboveClaim(announcedBytes, claimed)
             aboveBitrate -> PlaceholderReason.AboveBitrateLimit(announcedBytes, runtime!!, item.maxBitrateMbps!!)
             else -> return false

@@ -35,8 +35,9 @@ import com.nuvio.app.features.player.looksLikePlaceholder
 
 /**
  * How far an announced total may sit above a stated size, or above the saved bitrate limit, before
- * the transfer is stopped. A quarter covers container overhead, a size rounded to 0.1 GB, and the
- * gap between decimal GB and binary GiB (about 7%). An exact multiple does not count: the
+ * the transfer is stopped. A quarter covers container overhead and the gap between decimal GB and
+ * binary GiB (about 7%). A rounded listing is judged from the largest size that writing can stand
+ * for, and this quarter is applied on top of that. An exact multiple does not count: the
  * comparison is strict.
  */
 internal const val OversizeTolerance = 1.25
@@ -140,11 +141,21 @@ internal fun isAbsurdlySmallForRuntime(bytes: Long?, runtimeMinutes: Int?): Bool
 internal fun announcedSizeIsFarBelowClaim(announcedBytes: Long?, claimedBytes: Long?): Boolean =
     announcedBytes != null && announcedBytes > 0L && isFarBelowClaim(announcedBytes, claimedBytes)
 
-/** Whether [announcedBytes] is far above the size the source stated. False when either is unknown. */
-internal fun announcedSizeIsFarAboveClaim(announcedBytes: Long?, claimedBytes: Long?): Boolean {
+/**
+ * Whether [announcedBytes] is far above the size the source stated. [listingUpperBytes] is the
+ * largest size a rounded listing of that claim can stand for; the quarter is applied to it.
+ * False when either size is unknown. A bare byte count has no written precision, so the quarter
+ * applies to the count itself.
+ */
+internal fun announcedSizeIsFarAboveClaim(
+    announcedBytes: Long?,
+    claimedBytes: Long?,
+    listingUpperBytes: Long? = null,
+): Boolean {
     val announced = announcedBytes?.takeIf { it > 0L } ?: return false
     val claim = claimedBytes?.takeIf { it > 0L } ?: return false
-    return announced.toDouble() > claim.toDouble() * OversizeTolerance
+    val basis = listingUpperBytes?.takeIf { it >= claim } ?: claim
+    return announced.toDouble() > basis.toDouble() * OversizeTolerance
 }
 
 /**

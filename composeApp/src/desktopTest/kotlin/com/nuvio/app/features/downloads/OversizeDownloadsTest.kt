@@ -292,4 +292,71 @@ class OversizeDownloadsTest {
             scope.cancel()
         }
     }
+
+    // A listed size is rounded. "0.1 GB" can stand for anything up to 0.15 GB, and the quarter
+    // sits on that top, so 140 MB is still the file the listing named.
+
+    private fun keepsTheAnnouncedFile(description: String, announced: Long) {
+        backend.onStart = { _, progress, _ -> progress(0L, announced) }
+        enqueue(stream("https://example.com/listed.mkv", description = description))
+        assertEquals(DownloadStatus.Downloading, only().status, only().errorMessage)
+        assertEquals(announced, only().totalBytes)
+        assertEquals(emptyList(), backend.cancelled)
+        assertFalse(only().rejectedAsTooLarge)
+    }
+
+    @Test
+    fun a_tenth_of_a_gigabyte_allows_a_hundred_and_forty_megabytes() {
+        keepsTheAnnouncedFile("[💾 0.1 GB] Short.mkv", 140_000_000L)
+    }
+
+    @Test
+    fun a_hundredth_of_a_gigabyte_allows_fourteen_megabytes() {
+        keepsTheAnnouncedFile("[💾 0.01 GB] Short.mkv", 14_000_000L)
+    }
+
+    @Test
+    fun one_decimal_megabytes_are_judged_from_the_top_of_that_rounding() {
+        // 1.5 MB can stand for 1.55 MB. A quarter over that is still this file.
+        keepsTheAnnouncedFile("[💾 1.5 MB] Short.mkv", 1_900_000L)
+    }
+
+    @Test
+    fun two_decimal_megabytes_are_judged_from_the_top_of_that_rounding() {
+        // 10.25 MB can stand for 10.255 MB. A quarter over that is still this file.
+        keepsTheAnnouncedFile("[💾 10.25 MB] Short.mkv", 12_815_000L)
+    }
+
+    @Test
+    fun a_tenth_of_a_gigabyte_allows_the_quarter_over_its_rounding_top() {
+        keepsTheAnnouncedFile("[💾 0.1 GB] Short.mkv", 187_500_000L)
+    }
+
+    @Test
+    fun a_tenth_of_a_gigabyte_stops_one_byte_past_that_quarter() {
+        val past = 187_500_001L
+        backend.onStart = { _, progress, _ -> progress(0L, past) }
+        enqueue(stream("https://example.com/past.mkv", description = "[💾 0.1 GB] Short.mkv"))
+        assertEquals(DownloadStatus.Failed, only().status)
+        assertTrue(only().rejectedAsTooLarge)
+        assertEquals(listOf("https://example.com/past.mkv"), backend.cancelled)
+    }
+
+    @Test
+    fun two_decimals_on_a_tenth_of_a_gigabyte_still_stop_a_hundred_and_forty_megabytes() {
+        backend.onStart = { _, progress, _ -> progress(0L, 140_000_000L) }
+        enqueue(stream("https://example.com/precise.mkv", description = "[💾 0.10 GB] Short.mkv"))
+        assertEquals(DownloadStatus.Failed, only().status)
+        assertTrue(only().rejectedAsTooLarge)
+        assertEquals(listOf("https://example.com/precise.mkv"), backend.cancelled)
+    }
+
+    @Test
+    fun a_hundred_megabytes_written_as_megabytes_still_stops_a_hundred_and_forty() {
+        backend.onStart = { _, progress, _ -> progress(0L, 140_000_000L) }
+        enqueue(stream("https://example.com/mb.mkv", description = "[💾 100 MB] Short.mkv"))
+        assertEquals(DownloadStatus.Failed, only().status)
+        assertTrue(only().rejectedAsTooLarge)
+        assertEquals(listOf("https://example.com/mb.mkv"), backend.cancelled)
+    }
 }
