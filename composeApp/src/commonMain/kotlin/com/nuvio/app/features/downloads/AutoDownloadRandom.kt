@@ -10,7 +10,7 @@ internal fun AutoDownloadRule.retireRandom(keys: Set<String>): AutoDownloadRule 
     if (retired.isEmpty()) return this
     return copy(
         randomEpisodeKeys = randomEpisodeKeys.filterNot { it in retired },
-        randomRetiredKeys = retired,
+        randomRetiredKeys = randomRetiredKeys + retired,
     )
 }
 
@@ -45,13 +45,15 @@ internal fun refillRandomEpisodes(
     while (selected.size < count) {
         val available = pool.filter { it !in selected && it !in pending }
         // Once the other episodes have had a turn, retired episodes can fill the remaining slots.
-        val candidates = available.filterNot { it in blocked }.ifEmpty { available }
+        val candidates = available.filterNot { it in blocked }.ifEmpty {
+            blocked = emptySet()
+            available
+        }
         if (candidates.isEmpty()) break
         val fresh = candidates.filterNot { it in history }
         val chosen = if (fresh.isNotEmpty()) pick(fresh).also { require(it in fresh) }
             else history.first { it in candidates }
         selected += chosen
-        blocked = emptySet()
         history.remove(chosen)
         history += chosen
     }

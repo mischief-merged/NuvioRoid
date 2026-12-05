@@ -156,6 +156,48 @@ class AutoDownloadMixTest {
         assertEquals(listOf("1|3", "1|1"), shuffled.randomEpisodeKeys)
     }
 
+    @Test fun every_shuffle_slot_uses_other_episodes_before_any_retired_episode_returns() {
+        val first = rule(AutoDownloadMix(randomRewatch = 2)).copy(
+            randomEpisodeKeys = listOf("1|1", "1|3"), randomHistory = listOf("1|1", "1|2", "1|3"),
+        )
+        val next = refill(first.retireRandom(first.randomEpisodeKeys.toSet()), episodes.take(4))
+        assertEquals(listOf("1|4", "1|2"), next.randomEpisodeKeys)
+        assertEquals(next, refill(next, episodes.take(4)))
+        val following = refill(next.retireRandom(next.randomEpisodeKeys.toSet()), episodes.take(4))
+        assertEquals(listOf("1|1", "1|3"), following.randomEpisodeKeys)
+    }
+
+    @Test fun a_saved_shuffle_keeps_its_retired_group_when_more_slots_are_enabled_after_restart() {
+        val payloads = MemoryAutoDownloadPayloads()
+        val store = AutoDownloadStore(payloads) { 1 }
+        val first = rule(AutoDownloadMix(randomRewatch = 2)).copy(
+            randomEpisodeKeys = listOf("1|1", "1|3"), randomHistory = listOf("1|1", "1|2", "1|3"),
+        )
+        store.upsert(1, first)
+        store.upsert(1, first.copy(mix = AutoDownloadMix(randomRewatch = 1)), shuffleRandom = true)
+        store.update(1, first.key) { refill(it, episodes.take(4)) }
+        assertEquals(listOf("1|4"), store.currentRules().single().randomEpisodeKeys)
+        val restarted = AutoDownloadStore(payloads) { 1 }
+        restarted.upsert(1, first)
+        val next = refill(restarted.currentRules().single(), episodes.take(4))
+        assertEquals(listOf("1|4", "1|2"), next.randomEpisodeKeys)
+        assertEquals(next, refill(next, episodes.take(4)))
+    }
+
+    @Test fun separate_completions_preserve_all_retired_picks_until_other_episodes_have_a_turn() {
+        val payloads = MemoryAutoDownloadPayloads()
+        val store = AutoDownloadStore(payloads) { 1 }
+        store.upsert(1, rule(AutoDownloadMix(randomRewatch = 2)).copy(
+            randomEpisodeKeys = listOf("1|1", "1|3"), randomHistory = listOf("1|1", "1|2", "1|3"),
+        ))
+        store.completePlayback(1, testDownload(1, DownloadStatus.Completed), dueAtEpochMs = 1)
+        val restarted = AutoDownloadStore(payloads) { 1 }
+        restarted.completePlayback(1, testDownload(3, DownloadStatus.Completed), dueAtEpochMs = 2)
+        val next = refill(restarted.currentRules().single(), episodes.take(4))
+        assertEquals(listOf("1|4", "1|2"), next.randomEpisodeKeys)
+        assertEquals(next, refill(next, episodes.take(4)))
+    }
+
     @Test fun picks_history_and_mix_survive_a_store_restart_and_profile_switch() {
         var profile = 1
         val payloads = MemoryAutoDownloadPayloads()

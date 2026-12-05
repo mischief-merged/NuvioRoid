@@ -150,6 +150,30 @@ class AutoDownloadEngineTest {
     }
 
     @Test
+    fun shuffle_saves_and_queues_other_episodes_for_every_slot_before_reusing_retired_picks() = runTest {
+        val rule = testRule().copy(
+            mix = AutoDownloadMix(randomRewatch = 2), randomEpisodeKeys = listOf("1|1", "1|3"),
+            randomHistory = listOf("1|1", "1|2", "1|3"),
+        )
+        val harness = harness(rule)
+        harness.released = (1..4).map { testEpisode(it) }
+        harness.watched += (1..4)
+        harness.store.upsert(1, rule, shuffleRandom = true)
+        harness.onBatchStarting = {
+            assertEquals(listOf("1|4", "1|2"), AutoDownloadStore(harness.payloads) { 1 }.currentRules().single().randomEpisodeKeys)
+        }
+        harness.check()
+        assertEquals(listOf(2, 4), harness.requestedEpisodes())
+        assertEquals(listOf(2, 4), harness.downloading())
+        harness.settle(2, DownloadStatus.Completed)
+        harness.settle(4, DownloadStatus.Completed)
+        advanceUntilIdle()
+        harness.check()
+        assertEquals(listOf(2, 4), harness.requestedEpisodes())
+        assertEquals(listOf("1|4", "1|2"), harness.store.currentRules().single().randomEpisodeKeys)
+    }
+
+    @Test
     fun a_mix_uses_the_real_season_queue_once_per_episode_and_persists_picks_first() = runTest {
         val harness = harness(testRule().copy(mix = AutoDownloadMix(2, 2, 2)))
         harness.watched += listOf(1, 2, 6)

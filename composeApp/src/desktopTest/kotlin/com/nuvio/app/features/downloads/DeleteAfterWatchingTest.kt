@@ -194,7 +194,7 @@ class DeleteAfterWatchingTest {
         now += 24 * hour
         laterEpisode = null
         assertEquals(AutoDownloadRemovalOutcome.Removed, feature.runDue(1).values.single())
-        assertEquals(listOf("tt1-1-2" to ruleKey), removeCalls)
+        assertEquals(listOf<Pair<String, String?>>("tt1-1-2" to ruleKey), removeCalls)
     }
 
     @Test

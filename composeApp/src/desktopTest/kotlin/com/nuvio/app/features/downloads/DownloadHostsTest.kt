@@ -4,7 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class DownloadHostsTest {
+class DownloadHostsTest : com.nuvio.app.core.network.UntrustedLocalServerTest() {
     @Test
     fun public_hosts_are_accepted() {
         listOf(

@@ -6,7 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
-class AutoDownloadQueueTest {
+class AutoDownloadQueueTest : com.nuvio.app.core.network.UntrustedLocalServerTest() {
     /** Keeps the stored payload in memory and never touches a file or the network. */
     private class FakeBackend : DownloadsBackend {
         var payload: String? = null

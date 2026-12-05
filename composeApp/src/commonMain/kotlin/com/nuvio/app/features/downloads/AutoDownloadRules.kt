@@ -55,7 +55,7 @@ internal data class AutoDownloadRule(
     val randomEpisodeKeys: List<String> = emptyList(),
     /** Least recently picked first. Unpicked episodes get a turn before this list repeats. */
     val randomHistory: List<String> = emptyList(),
-    /** Other episodes get a turn before the most recently retired group fills empty slots. */
+    /** Other episodes get a turn before retired episodes fill empty slots. */
     val randomRetiredKeys: Set<String> = emptySet(),
 ) {
     val key: String get() = autoDownloadRuleKey(parentMetaType, parentMetaId)
