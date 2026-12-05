@@ -211,6 +211,34 @@ class PlaceholderVerdictTest {
         assertFalse(announcedSizeIsFarBelowClaim(5 * gb, 9_530_000_000L))
     }
 
+    @Test
+    fun an_announced_total_far_above_a_claim_is_caught_and_a_quarter_over_is_not() {
+        val claim = 8_500_000_000L
+        val limit = (claim.toDouble() * OversizeTolerance).toLong()
+        assertTrue(announcedSizeIsFarAboveClaim(31_600_000_000L, claim))
+        assertTrue(announcedSizeIsFarAboveClaim(limit + 1, claim))
+        assertFalse(announcedSizeIsFarAboveClaim(limit, claim))
+        // 8.5 GiB against a claim of 8.5 GB is container and unit rounding, not another file.
+        assertFalse(announcedSizeIsFarAboveClaim((8.5 * 1024.0 * 1024.0 * 1024.0).toLong(), claim))
+        assertFalse(announcedSizeIsFarAboveClaim(claim, claim))
+        assertFalse(announcedSizeIsFarAboveClaim(null, claim))
+        assertFalse(announcedSizeIsFarAboveClaim(31_600_000_000L, null))
+        assertFalse(announcedSizeIsFarAboveClaim(0L, claim))
+    }
+
+    @Test
+    fun an_announced_total_far_above_the_bitrate_limit_needs_a_known_runtime() {
+        // 10 Mbps over 2 hours is 9 GB. A quarter over that is still allowed.
+        val cap = 11_250_000_000L
+        assertTrue(announcedSizeIsFarAboveBitrate(31_600_000_000L, 10, 120))
+        assertTrue(announcedSizeIsFarAboveBitrate(cap + 1, 10, 120))
+        assertFalse(announcedSizeIsFarAboveBitrate(cap, 10, 120))
+        assertFalse(announcedSizeIsFarAboveBitrate(9_000_000_000L, 10, 120))
+        assertFalse(announcedSizeIsFarAboveBitrate(31_600_000_000L, 10, null))
+        assertFalse(announcedSizeIsFarAboveBitrate(31_600_000_000L, 10, 0))
+        assertFalse(announcedSizeIsFarAboveBitrate(31_600_000_000L, null, 120))
+    }
+
     // Words
 
     @Test
