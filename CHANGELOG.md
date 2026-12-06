@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- A download that turns out far larger than its listed size is stopped and the next source is tried ([#166](https://github.com/mischief-merged/NuvioRoid/pull/166)).
 - Desktop controls answer the accessibility press action again ([#165](https://github.com/mischief-merged/NuvioRoid/pull/165)).
 
 ## [1.1.39.1] - 2026-11-26
