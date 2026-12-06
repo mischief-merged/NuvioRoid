@@ -102,6 +102,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -221,6 +222,22 @@ class DesktopAccountDataLifecycleTest {
         DesktopDownloads.resetForTest()
         DesktopAccountDataLifecycle.resetForTest()
         SupabaseProvider.resetForTest()
+    }
+
+    /**
+     * A folder swap blocked on a save must finish before the test folder is put back.
+     * Restoring first lets that swap install its own folder afterwards.
+     */
+    private suspend fun releaseSaveAndFinishFolderSwap(
+        release: CountDownLatch,
+        save: Deferred<*>,
+        swapper: Thread,
+    ) {
+        DesktopStorage.beforeStoreReplaceForTest = null
+        release.countDown()
+        runCatching { save.cancelAndJoin() }
+        swapper.join()
+        DesktopStorage.setRootDirForTest(rootDir, cacheDir)
     }
 
     @Test
@@ -5017,10 +5034,63 @@ class DesktopAccountDataLifecycleTest {
                 "Save must not appear in the folder that replaced it",
             )
         } finally {
-            DesktopStorage.beforeStoreReplaceForTest = null
-            release.countDown()
-            runCatching { save.cancelAndJoin() }
-            DesktopStorage.setRootDirForTest(rootDir, cacheDir)
+            releaseSaveAndFinishFolderSwap(release, save, swapper)
+        }
+    }
+
+    @Test
+    fun a_folder_swap_still_running_cannot_replace_the_restored_folder(): Unit = runBlocking {
+        WatchProgressRepository.ensureLoaded()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        DesktopStorage.beforeStoreReplaceForTest = { path ->
+            if (path.fileName.toString() == "nuvio_watch_progress.properties") {
+                entered.countDown()
+                release.await()
+            }
+        }
+        val profileId = ProfileRepository.activeProfileId
+        val save = async(Dispatchers.Default) {
+            WatchProgressRepository.upsertPlaybackProgress(
+                session = WatchProgressPlaybackSession(
+                    profileId = profileId,
+                    contentType = "movie",
+                    parentMetaId = "tt-folder-late",
+                    parentMetaType = "movie",
+                    videoId = "tt-folder-late",
+                    title = "Folder Late",
+                ),
+                snapshot = PlayerPlaybackSnapshot(
+                    isLoading = false,
+                    isPlaying = true,
+                    isEnded = false,
+                    durationMs = 3_600_000L,
+                    positionMs = 120_000L,
+                ),
+                syncRemote = false,
+            )
+        }
+        val nextRoot = tempBase.resolve("late-swap").also { it.createDirectories() }
+        val swapperStarted = CountDownLatch(1)
+        val swapper = Thread {
+            swapperStarted.countDown()
+            Thread.sleep(2_000)
+            DesktopStorage.setRootDirForTest(nextRoot, cacheDir)
+        }.apply { isDaemon = true }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "Save did not reach the store")
+            swapper.start()
+            assertTrue(swapperStarted.await(5, TimeUnit.SECONDS))
+            releaseSaveAndFinishFolderSwap(release, save, swapper)
+            delay(3.seconds)
+            assertEquals(
+                rootDir,
+                DesktopStorage.rootDir,
+                "A folder swap still running must not replace the restored folder",
+            )
+            assertFalse(swapper.isAlive, "Folder swap must finish before the folder is restored")
+        } finally {
+            releaseSaveAndFinishFolderSwap(release, save, swapper)
         }
     }
 
