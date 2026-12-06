@@ -61,6 +61,7 @@ internal class SurpriseMeEngine(
         holdMs: Long,
         preserveKeep: Boolean,
         afterCancelEpoch: Long?,
+        keptAtDecision: Boolean?,
     ) -> Boolean,
     private val cancelSkipRemoval: (profileId: Int, downloadId: String) -> Boolean,
     private val runDueRemovals: (profileId: Int) -> Map<String, AutoDownloadRemovalOutcome>,
@@ -369,6 +370,10 @@ internal class SurpriseMeEngine(
 
     fun skipPick(profileId: Int, pickKey: String): SurprisePick? {
         val cancelEpoch = currentCancelEpoch()
+        val keptAtDecision = store.currentPicks(profileId)
+            .firstOrNull { it.pickKey == pickKey }
+            ?.downloadId
+            ?.let { isDownloadKept(profileId, it) } == true
         val now = nowEpochMs()
         val dueAt = now + skipHoldMs
         val pending = store.markPendingSkip(
@@ -380,11 +385,26 @@ internal class SurpriseMeEngine(
         ) ?: return null
         val item = pending.downloadId?.let { id -> downloads().firstOrNull { it.id == id } }
         if (item != null && item.status == DownloadStatus.Completed && !item.isPlaceholder) {
-            scheduleSkipRemoval(profileId, item, skipHoldMs, false, null)
+            // The epoch and the kept flag are from before Pending was published. A Keep or
+            // Undo that finishes before this schedule returns must not be cleared by it.
+            val scheduled = scheduleSkipRemoval(profileId, item, skipHoldMs, false, cancelEpoch, keptAtDecision)
+            if (!scheduled) adoptNewerSkipIntent(profileId, pickKey, item.id, cancelEpoch)
         } else if (item != null && item.status == DownloadStatus.Downloading) {
             pauseDownload(item.id)
         }
-        return pending
+        val live = store.currentPicks(profileId).firstOrNull { it.pickKey == pickKey } ?: return pending
+        return live.takeIf { it.status == SurprisePickStatus.PendingSkip }
+    }
+
+    /** Keep or Undo won after Pending was published. Drop that pending skip instead of scheduling it. */
+    private fun adoptNewerSkipIntent(profileId: Int, pickKey: String, downloadId: String, cancelEpoch: Long) {
+        val current = store.currentPicks(profileId).firstOrNull { it.pickKey == pickKey } ?: return
+        if (current.status != SurprisePickStatus.PendingSkip) return
+        if (isDownloadKept(profileId, downloadId)) {
+            onDownloadKept(profileId, downloadId)
+        } else if (wasRemovalCancelledAfter(profileId, downloadId, cancelEpoch)) {
+            store.undoPendingSkip(profileId, pickKey)
+        }
     }
 
     fun undoSkip(profileId: Int, pickKey: String): Boolean {
@@ -422,7 +442,7 @@ internal class SurpriseMeEngine(
             var outcome = deleteScheduledNow(profileId, item.id)
             if (outcome == null) {
                 if (skipWasWithdrawn(profileId, pickKey, item.id, epoch)) return false
-                val scheduled = scheduleSkipRemoval(profileId, item, 0L, true, epoch)
+                val scheduled = scheduleSkipRemoval(profileId, item, 0L, true, epoch, null)
                 if (!scheduled || skipWasWithdrawn(profileId, pickKey, item.id, epoch)) {
                     if (scheduled) cancelSkipRemoval(profileId, item.id)
                     return false
@@ -458,6 +478,8 @@ internal class SurpriseMeEngine(
     }
 
     private suspend fun processDueSkipsLocked(profileId: Int) {
+        // A removal can already be due. Drop it when Keep or Undo has won before the file is touched.
+        releaseWithdrawnSkips(profileId)
         runDueRemovals(profileId)
         val now = nowEpochMs()
         val duePicks = store.currentPicks(profileId).filter {
@@ -472,7 +494,7 @@ internal class SurpriseMeEngine(
                 // Undo that already happened is still newer and is not cleared.
                 val epoch = current.skipCancelEpoch
                 if (skipWasWithdrawn(profileId, pick.pickKey, item.id, epoch)) continue
-                val scheduled = scheduleSkipRemoval(profileId, item, 0L, true, epoch)
+                val scheduled = scheduleSkipRemoval(profileId, item, 0L, true, epoch, null)
                 if (!scheduled || skipWasWithdrawn(profileId, pick.pickKey, item.id, epoch)) {
                     if (scheduled) cancelSkipRemoval(profileId, item.id)
                     continue
@@ -498,6 +520,15 @@ internal class SurpriseMeEngine(
                 nowEpochMs = now,
                 queueTraktHide = isTraktConnected(profileId),
             )
+        }
+    }
+
+    /** Cancels removals for pending skips that Keep or Undo has already withdrawn. */
+    private fun releaseWithdrawnSkips(profileId: Int) {
+        val pending = store.currentPicks(profileId).filter { it.status == SurprisePickStatus.PendingSkip }
+        for (pick in pending) {
+            val downloadId = pick.downloadId ?: continue
+            skipWasWithdrawn(profileId, pick.pickKey, downloadId, pick.skipCancelEpoch)
         }
     }
 

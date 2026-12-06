@@ -62,6 +62,8 @@ class SurpriseMeEngineTest {
     private var hideEntered: CompletableDeferred<Unit>? = null
     private var disableOnPrepare = false
     private var undoBeforeEnsure = false
+    private enum class InitialSkipRace { Keep, Undo }
+    private var raceBeforeInitialSchedule: InitialSkipRace? = null
     private var autoLimitBytes: Long? = null
     private var totalLimitBytes: Long? = null
     private var freeBytes: Long? = 100L * BytesPerGigabyte
@@ -155,13 +157,35 @@ class SurpriseMeEngineTest {
                 hideGate?.await()
                 nextHideResult
             },
-            scheduleSkipRemoval = { profileId, item, holdMs, preserveKeep, afterCancelEpoch ->
+            scheduleSkipRemoval = { profileId, item, holdMs, preserveKeep, afterCancelEpoch, keptAtDecision ->
+                if (!preserveKeep) {
+                    when (raceBeforeInitialSchedule) {
+                        InitialSkipRace.Keep -> {
+                            raceBeforeInitialSchedule = null
+                            deleteAfterWatching.keep(profileId, item.id)
+                            engine.onDownloadKept(profileId, item.id)
+                        }
+                        InitialSkipRace.Undo -> {
+                            raceBeforeInitialSchedule = null
+                            val pickKey = surpriseStore.currentPicks(profileId).firstOrNull { it.downloadId == item.id }?.pickKey
+                            if (pickKey != null) engine.undoSkip(profileId, pickKey)
+                        }
+                        null -> Unit
+                    }
+                }
                 if (preserveKeep && undoBeforeEnsure) {
                     undoBeforeEnsure = false
                     val pickKey = surpriseStore.currentPicks(profileId).firstOrNull { it.downloadId == item.id }?.pickKey
                     if (pickKey != null) engine.undoSkip(profileId, pickKey)
                 }
-                deleteAfterWatching.scheduleSkipRemoval(profileId, item, holdMs, preserveKeep, afterCancelEpoch)
+                deleteAfterWatching.scheduleSkipRemoval(
+                    profileId,
+                    item,
+                    holdMs,
+                    preserveKeep,
+                    afterCancelEpoch,
+                    keptAtDecision,
+                )
             },
             cancelSkipRemoval = { profileId, downloadId ->
                 deleteAfterWatching.cancelSkipRemoval(profileId, downloadId)
@@ -742,5 +766,46 @@ class SurpriseMeEngineTest {
         now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
         engine.processDueSkips(1)
         assertEquals(listOf(downloadId), trashedDownloadIds)
+    }
+
+    @Test
+    fun keep_or_undo_during_the_initial_skip_schedule_is_not_cleared() = runBlocking {
+        traktConnected = false
+        surpriseStore.setEnabled(1, true)
+        surpriseStore.setTargetCount(1, 1)
+        registerMovie("tt96", "Race Film")
+        fallbackCandidates = listOf(
+            SurpriseCandidate(
+                SurprisePickIdentity("movie", "tt96"),
+                "Race Film",
+                reason = SurprisePickReason(SurprisePickSource.Library),
+            ),
+        )
+        engine.runCheck()
+        val pick = surpriseStore.currentPicks(1).single()
+        val downloadId = pick.downloadId!!
+
+        raceBeforeInitialSchedule = InitialSkipRace.Keep
+        assertNull(engine.skipPick(1, pick.pickKey))
+        assertTrue(autoStore.isKept(1, downloadId))
+        assertTrue(autoStore.removals(1).none { it.downloadId == downloadId })
+        assertEquals(SurprisePickStatus.Kept, surpriseStore.currentPicks(1).single().status)
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        engine.processDueSkips(1)
+        assertTrue(trashedDownloadIds.isEmpty())
+        assertTrue(items.any { it.id == downloadId })
+
+        autoStore.undoKeep(1, downloadId)
+        val epoch = autoStore.currentCancelEpoch()
+        raceBeforeInitialSchedule = InitialSkipRace.Undo
+        assertNull(engine.skipPick(1, pick.pickKey))
+        assertTrue(autoStore.wasRemovalCancelledAfter(1, downloadId, epoch))
+        assertTrue(autoStore.removals(1).none { it.downloadId == downloadId })
+        assertTrue(surpriseStore.currentPicks(1).single().status != SurprisePickStatus.PendingSkip)
+        now += DeleteAfterWatching.DefaultSkipHoldMs + 1L
+        engine.processDueSkips(1)
+        assertTrue(trashedDownloadIds.isEmpty())
+        assertTrue(items.any { it.id == downloadId })
+        assertTrue(autoStore.removals(1).none { it.downloadId == downloadId })
     }
 }

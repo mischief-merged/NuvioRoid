@@ -83,13 +83,14 @@ internal object SurpriseMe : SurpriseMeController {
         hideOnTrakt = { profileId, contentType, pathId ->
             TraktRecommendationsRepository.hideRecommendation(profileId, contentType, pathId)
         },
-        scheduleSkipRemoval = { profileId, item, holdMs, preserveKeep, afterCancelEpoch ->
+        scheduleSkipRemoval = { profileId, item, holdMs, preserveKeep, afterCancelEpoch, keptAtDecision ->
             AutoDownloads.scheduleSurpriseSkipRemoval(
                 profileId,
                 item,
                 holdMs,
                 preserveKeep,
                 afterCancelEpoch,
+                keptAtDecision,
             )
         },
         cancelSkipRemoval = { profileId, downloadId ->

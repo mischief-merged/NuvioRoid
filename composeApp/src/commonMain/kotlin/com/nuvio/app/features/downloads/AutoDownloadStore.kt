@@ -511,25 +511,28 @@ internal class AutoDownloadStore(
 
     /**
      * Schedules a Surprise me skip removal regardless of delete-after-watching settings.
-     * An explicit skip ([preserveKeep] false) replaces Keep. A due skip ([preserveKeep] true)
-     * must not: Keep or a cancellation newer than [afterCancelEpoch] wins, and this does not
-     * clear either.
+     * An explicit skip ([preserveKeep] false) replaces a Keep that was already recorded.
+     * It does not replace a Keep or Undo that landed after that decision: pass the cancel
+     * epoch from the start of Skip as [afterCancelEpoch], and whether the download was
+     * already kept as [keptAtDecision]. A due skip ([preserveKeep] true) never clears either.
      */
     fun scheduleSkipRemoval(
         profileId: Int,
         removal: AutoDownloadRemoval,
         preserveKeep: Boolean = false,
         afterCancelEpoch: Long? = null,
+        keptAtDecision: Boolean? = null,
     ): Boolean = synchronized(lock) {
         if (!removal.isSurpriseSkip || ensureLoaded() != profileId) return false
         val key = profileId to removal.downloadId
-        if (
-            preserveKeep && (
-                hasPendingKeep(profileId, removal.downloadId) ||
-                    removal.downloadId in state.keptDownloadIds ||
-                    (afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch)
-                )
-        ) {
+        val newerCancel = afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch
+        val keepInProgress = hasPendingKeep(profileId, removal.downloadId)
+        val keptNow = removal.downloadId in state.keptDownloadIds
+        if (preserveKeep && (keepInProgress || keptNow || newerCancel)) {
+            return false
+        }
+        // Keep or Undo finished after Pending was published. Leave that protection in place.
+        if (!preserveKeep && keptAtDecision != null && (keepInProgress || newerCancel || (keptNow && !keptAtDecision))) {
             return false
         }
         cancelledRemovalEpochs.remove(key)

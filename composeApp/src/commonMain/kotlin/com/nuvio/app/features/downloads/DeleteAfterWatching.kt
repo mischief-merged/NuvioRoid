@@ -75,7 +75,8 @@ internal class DeleteAfterWatching(
     /**
      * Schedules a skipped Surprise me download for removal after [skipHoldMs].
      * [preserveKeep] refuses the schedule when Keep or a cancellation newer than [afterCancelEpoch]
-     * has already won, and does not clear them.
+     * has already won, and does not clear them. An explicit skip passes [keptAtDecision] so a
+     * Keep that appears after Skip was chosen is left in place as well.
      */
     fun scheduleSkipRemoval(
         profileId: Int,
@@ -83,6 +84,7 @@ internal class DeleteAfterWatching(
         skipHoldMs: Long = DefaultSkipHoldMs,
         preserveKeep: Boolean = false,
         afterCancelEpoch: Long? = null,
+        keptAtDecision: Boolean? = null,
     ): Boolean {
         if (item.status != DownloadStatus.Completed || item.isPlaceholder) return false
         return store.scheduleSkipRemoval(
@@ -95,6 +97,7 @@ internal class DeleteAfterWatching(
             ),
             preserveKeep = preserveKeep,
             afterCancelEpoch = afterCancelEpoch,
+            keptAtDecision = keptAtDecision,
         )
     }
 

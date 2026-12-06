@@ -622,12 +622,14 @@ internal object AutoDownloads : AutoDownloadController {
         holdMs: Long = DeleteAfterWatching.DefaultSkipHoldMs,
         preserveKeep: Boolean = false,
         afterCancelEpoch: Long? = null,
+        keptAtDecision: Boolean? = null,
     ): Boolean = deleteAfterWatching.scheduleSkipRemoval(
         profileId,
         item,
         holdMs,
         preserveKeep,
         afterCancelEpoch,
+        keptAtDecision,
     )
 
     /** Marks [downloadId] kept so delete-after-watching and make-room leave the file alone. */

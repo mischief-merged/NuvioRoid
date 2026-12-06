@@ -1628,19 +1628,27 @@ object DownloadsRepository {
                 item.copy(status = DownloadStatus.Paused, pausedByFolder = false, pausedByConnection = false)
             } else item
             if (!removeRecordDurably(retained)) return DownloadDeleteResult.NotMoved
+            var trashedFile: TrashedWatchedFile? = null
             if (!usedByAnother) {
                 if (!stillWanted()) {
                     restoreRecord(retained)
                     return DownloadDeleteResult.NotMoved
                 }
-                val gone = runCatching { backend.trashFile(fileUri) }.getOrDefault(false)
-                if (!gone) {
+                val moved = trashFinishedFile(fileUri, stillWanted)
+                if (moved == null) {
                     restoreRecord(retained)
                     return DownloadDeleteResult.NotMoved
                 }
+                trashedFile = moved
             }
             if (!item.awaitingCheck) {
                 if (!stillWanted()) {
+                    // The file is already in the Trash. Put it back before the record returns,
+                    // or the entry would point at a path that is no longer there.
+                    val token = trashedFile
+                    if (token != null && token.canRestore) {
+                        runCatching { backend.restoreTrashedFile(token) }
+                    }
                     restoreRecord(retained)
                     return DownloadDeleteResult.NotMoved
                 }
@@ -1659,6 +1667,27 @@ object DownloadsRepository {
             backend.removePartialOf(item)
         }
         return DownloadDeleteResult.Removed
+    }
+
+    /**
+     * Moves a finished file to the Trash. Null when it is still in place, including when a late
+     * cancellation put it back. The returned address is what Undo uses to roll the move back.
+     */
+    private fun trashFinishedFile(fileUri: String, stillWanted: () -> Boolean): TrashedWatchedFile? {
+        if (backend.restoresFinishedFileOnCancel) {
+            val outcome = backend.trashWatchedFileWithUndo(
+                localFileUri = fileUri,
+                allowHoldingWhenNoSystemTrash = false,
+                stillWanted = stillWanted,
+                onMoved = { stillWanted() },
+            )
+            if (outcome.result != AutoDownloadRemovalResult.Removed) return null
+            return outcome.trashed ?: TrashedWatchedFile(originalFileUri = fileUri)
+        }
+        if (!stillWanted()) return null
+        val gone = runCatching { backend.trashFile(fileUri) }.getOrDefault(false)
+        if (!gone) return null
+        return TrashedWatchedFile(originalFileUri = fileUri)
     }
 
     /** Whether deleted downloads go to the system Trash. When they do not, the files stay in the holding folder. */
@@ -4275,6 +4304,12 @@ internal interface DownloadsBackend {
     /** True when [trashFile] puts files in the trash of the system, false when it only holds them for days. */
     val usesSystemTrash: Boolean get() = true
     val usesUndoableSystemTrash: Boolean get() = usesSystemTrash
+
+    /**
+     * True when [trashWatchedFileWithUndo] can move a finished file and put it back.
+     * A stand-in that only implements [trashFile] leaves this false.
+     */
+    val restoresFinishedFileOnCancel: Boolean get() = false
     val supportsWatchedCleanup: Boolean get() = true
 
     /** Whether two addresses name the same file, however they are spelled. */
@@ -4508,6 +4543,7 @@ private object PlatformDownloadsBackend : DownloadsBackend {
 
     override val usesSystemTrash: Boolean get() = DownloadsTrash.usesSystemTrash
     override val usesUndoableSystemTrash: Boolean get() = DownloadsTrash.usesUndoableSystemTrash
+    override val restoresFinishedFileOnCancel: Boolean get() = DownloadsTrash.usesUndoableSystemTrash
     override val supportsWatchedCleanup: Boolean get() = DownloadsTrash.supportsWatchedCleanup
 
     override fun isSameFile(firstFileUri: String, secondFileUri: String): Boolean =

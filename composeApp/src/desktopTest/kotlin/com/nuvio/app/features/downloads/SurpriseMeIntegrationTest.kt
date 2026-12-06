@@ -10,6 +10,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -38,6 +39,7 @@ class SurpriseMeIntegrationTest {
         var payload: String? = null
         override val usesSystemTrash: Boolean get() = trash.usesSystemTrash
         override val usesUndoableSystemTrash: Boolean get() = trash.usesUndoableSystemTrash
+        override val restoresFinishedFileOnCancel: Boolean get() = trash.usesUndoableSystemTrash
         override val supportsWatchedCleanup: Boolean = true
         val starts = mutableListOf<DownloadPlatformRequest>()
         val completions = mutableMapOf<String, (String, Long?) -> Unit>()
@@ -257,8 +259,8 @@ class SurpriseMeIntegrationTest {
                 )
             },
             hideOnTrakt = { _, _, _ -> TraktHideRecommendationResult.Hidden },
-            scheduleSkipRemoval = { p, item, holdMs, preserveKeep, afterCancelEpoch ->
-                deleteAfterWatching.scheduleSkipRemoval(p, item, holdMs, preserveKeep, afterCancelEpoch)
+            scheduleSkipRemoval = { p, item, holdMs, preserveKeep, afterCancelEpoch, keptAtDecision ->
+                deleteAfterWatching.scheduleSkipRemoval(p, item, holdMs, preserveKeep, afterCancelEpoch, keptAtDecision)
             },
             cancelSkipRemoval = { p, id -> deleteAfterWatching.cancelSkipRemoval(p, id) },
             runDueRemovals = { p -> deleteAfterWatching.runDue(p) },
@@ -410,8 +412,8 @@ class SurpriseMeIntegrationTest {
                 )
             },
             hideOnTrakt = { _, _, _ -> TraktHideRecommendationResult.Hidden },
-            scheduleSkipRemoval = { p, item, holdMs, preserveKeep, afterCancelEpoch ->
-                deleteAfterWatching.scheduleSkipRemoval(p, item, holdMs, preserveKeep, afterCancelEpoch)
+            scheduleSkipRemoval = { p, item, holdMs, preserveKeep, afterCancelEpoch, keptAtDecision ->
+                deleteAfterWatching.scheduleSkipRemoval(p, item, holdMs, preserveKeep, afterCancelEpoch, keptAtDecision)
             },
             cancelSkipRemoval = { p, id -> deleteAfterWatching.cancelSkipRemoval(p, id) },
             runDueRemovals = { p -> deleteAfterWatching.runDue(p) },
@@ -454,6 +456,34 @@ class SurpriseMeIntegrationTest {
         assertEquals(DownloadStatus.Completed, DownloadsRepository.uiState.value.items.single { it.id == downloadId }.status)
         assertTrue(run.autoStore.isKept(run.profileId, downloadId))
         assertEquals(SurprisePickStatus.Kept, run.surpriseStore.currentPicks(run.profileId).single().status)
+    }
+
+    @Test
+    fun a_late_cancel_puts_the_finished_file_back_beside_its_entry() = runBlocking {
+        val run = startMovie("tt913", "Finished During Skip")
+        run.engine.runCheck()
+        val downloadId = assertNotNull(run.surpriseStore.currentPicks(run.profileId).single().downloadId)
+        val item = DownloadsRepository.uiState.value.items.single { it.id == downloadId }
+        val realFile = downloadsDir.resolve(item.fileName)
+        realFile.writeText("video-bytes")
+        assertNotNull(backend.completions[downloadId]).invoke(realFile.toUri().toString(), 1_000_000L)
+        assertEquals(DownloadStatus.Completed, DownloadsRepository.uiState.value.items.single { it.id == downloadId }.status)
+        val trashedCopy = systemTrashDir.resolve(item.fileName)
+        var seenInTrash = false
+
+        val result = DownloadsRepository.deleteDownload(downloadId) {
+            if (trashedCopy.exists()) seenInTrash = true
+            !seenInTrash || realFile.exists()
+        }
+
+        assertEquals(DownloadDeleteResult.NotMoved, result)
+        assertTrue(seenInTrash, "the finished file reached the Trash before the cancel")
+        assertTrue(realFile.exists(), "the finished file is back in its folder")
+        assertEquals("video-bytes", realFile.readText())
+        assertFalse(trashedCopy.exists())
+        val restored = DownloadsRepository.uiState.value.items.single { it.id == downloadId }
+        assertEquals(DownloadStatus.Completed, restored.status)
+        assertEquals(realFile.toUri().toString(), restored.localFileUri)
     }
 
     @Test
