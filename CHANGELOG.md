@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.1.39.2] - 2026-12-05
+
 ### Added
 
 - Surprise me keeps a few recommended titles downloaded; skipping one removes it and it does not come back ([#168](https://github.com/mischief-merged/NuvioRoid/pull/168)).
@@ -127,7 +129,8 @@ First downloadable alpha build of NuvioRoid for macOS (Apple silicon), based on 
 - Serialised download state updates across threads, saved the downloads list atomically with a fallback copy and tolerant decoding, and resumed or retried interrupted downloads on launch and reconnect ([#4](https://github.com/mischief-merged/NuvioRoid/pull/4)).
 - Showed the "Add Profile" tile and guidance on the first-run profile picker when continuing without an account, with labels and keyboard navigation ([#40](https://github.com/mischief-merged/NuvioRoid/pull/40)).
 
-[Unreleased]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.39.1...HEAD
+[Unreleased]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.39.2...HEAD
+[1.1.39.2]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.39.1...nuvioroid-1.1.39.2
 [1.1.39.1]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.38.1...nuvioroid-1.1.39.1
 [1.1.38.1]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.36.1...nuvioroid-1.1.38.1
 [1.1.36.1]: https://github.com/mischief-merged/NuvioRoid/releases/tag/nuvioroid-1.1.36.1

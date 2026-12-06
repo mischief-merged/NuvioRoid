@@ -35,6 +35,10 @@ NuvioRoid is a fork of [NuvioMedia/NuvioDesktop](https://github.com/NuvioMedia/N
 | Delete after watching, for everything | Delete after watching can also cover downloads you start yourself. Keep can be undone. | [#107](https://github.com/mischief-merged/NuvioRoid/pull/107) |
 | Nothing deleted for good | Downloads, partial files, rejected files and subtitle folders always go to the Trash or a holding folder, and a partial is kept until its replacement is safely in place. | [#149](https://github.com/mischief-merged/NuvioRoid/pull/149) |
 | Storage limit for everything | One storage limit for all downloads, a clean-up list for watched downloads, an optional free-space floor per drive and an optional make-room mode. Everything goes to the Trash with Undo. | [#152](https://github.com/mischief-merged/NuvioRoid/pull/152) |
+| Rule mix | One automatic download rule can keep random watched episodes, the latest released ones and the next unwatched ones together. | [#163](https://github.com/mischief-merged/NuvioRoid/pull/163) |
+| Keep downloading | After a season download of a show that is still airing, the app offers to keep downloading new episodes. | [#164](https://github.com/mischief-merged/NuvioRoid/pull/164) |
+| Download profiles | Laptop, TV, Best available and your own profiles choose a file size range; a settings page sets the defaults and the old quality and bitrate choices sit under Advanced. | [#167](https://github.com/mischief-merged/NuvioRoid/pull/167) |
+| Surprise me | Keeps a few recommended titles downloaded. Skipping one moves it to the Trash and it does not come back. | [#168](https://github.com/mischief-merged/NuvioRoid/pull/168) |
 
 ## Playback
 
@@ -50,6 +54,8 @@ NuvioRoid is a fork of [NuvioMedia/NuvioDesktop](https://github.com/NuvioMedia/N
 | Sleep timer | The player stops on its own after a time you choose. | [#108](https://github.com/mischief-merged/NuvioRoid/pull/108) |
 | Mini player | Keep browsing while a video plays in a small window (macOS). | [#135](https://github.com/mischief-merged/NuvioRoid/pull/135) |
 | Gamepad in the Sources popup | With a gamepad, focus stays on the chosen source in the player's Sources popup instead of jumping to the header. | [#151](https://github.com/mischief-merged/NuvioRoid/pull/151) |
+| Accessibility presses | Desktop controls answer the accessibility press action again. | [#165](https://github.com/mischief-merged/NuvioRoid/pull/165) |
+| Oversize downloads | A download that turns out far larger than its listed size is stopped and the next source is tried. | [#166](https://github.com/mischief-merged/NuvioRoid/pull/166) |
 
 ## Navigation
 
