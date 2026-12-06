@@ -10,6 +10,9 @@ import nuvio.composeapp.generated.resources.downloads_error_placeholder_not_cach
 import nuvio.composeapp.generated.resources.downloads_error_placeholder_size
 import nuvio.composeapp.generated.resources.downloads_error_placeholder_small_episode
 import nuvio.composeapp.generated.resources.downloads_error_placeholder_small_film
+import nuvio.composeapp.generated.resources.downloads_error_too_large_bitrate_episode
+import nuvio.composeapp.generated.resources.downloads_error_too_large_bitrate_film
+import nuvio.composeapp.generated.resources.downloads_error_too_large_size
 import org.jetbrains.compose.resources.getString
 
 /**
@@ -46,6 +49,21 @@ internal fun placeholderReasonText(reason: PlaceholderReason, item: DownloadItem
             Res.string.downloads_error_placeholder_not_cached,
             formatFileLength(reason.durationMs),
         )
+        is PlaceholderReason.SizeAboveClaim -> getString(
+            Res.string.downloads_error_too_large_size,
+            formatListedSize(reason.fileBytes),
+            formatClaimedSize(reason.claimedBytes),
+        )
+        is PlaceholderReason.AboveBitrateLimit -> getString(
+            if (item.isEpisode) {
+                Res.string.downloads_error_too_large_bitrate_episode
+            } else {
+                Res.string.downloads_error_too_large_bitrate_film
+            },
+            formatListedSize(reason.fileBytes),
+            reason.maxBitrateMbps,
+            formatRunLength(reason.runtimeMinutes),
+        )
     }
 }
 
@@ -60,4 +78,5 @@ internal var downloadRuntimeLookup: (DownloadItem) -> Int? = { item ->
     }.getOrNull()
 }
 
-internal fun runtimeMinutesOfDownload(item: DownloadItem): Int? = downloadRuntimeLookup(item)
+internal fun runtimeMinutesOfDownload(item: DownloadItem): Int? =
+    item.knownRuntimeMinutes?.takeIf { it > 0 } ?: downloadRuntimeLookup(item)

@@ -15,6 +15,7 @@ class PreferenceSetupTest {
     @AfterTest
     fun clear_test_profiles() {
         listOf(profile, otherProfile).forEach {
+            SeasonDownloadDefaultsStorage.saveProfilesPayload(it, "")
             SeasonDownloadDefaultsStorage.savePayload(it, "")
             SeasonDownloadDefaultsStorage.saveSetupAnswer(it, "")
         }

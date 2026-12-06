@@ -179,6 +179,7 @@ class MiniPlayerSessionTest {
         MetaDetailsRepository.removeCachedMetaForTest("series", appSeriesId)
         MetaDetailsRepository.removeCachedMetaForTest("series", appBrowsedSeriesId)
         StreamsRepository.clear()
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(testDialogProfileId, "")
         SeasonDownloadDefaultsStorage.savePayload(testDialogProfileId, "")
         TrackingScrobbleCoordinator.scrobblersOverrideForTest = null
         sourceHealthTickObserverForTest = null

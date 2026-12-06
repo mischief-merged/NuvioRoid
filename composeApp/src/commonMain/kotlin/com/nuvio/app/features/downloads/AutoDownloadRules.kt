@@ -12,6 +12,21 @@ internal enum class AutoDownloadScope {
     LatestReleased,
 }
 
+/** Counts for a mixed rule. A zero count turns that part off. */
+@Serializable
+internal data class AutoDownloadMix(
+    val nextUnwatched: Int = 0,
+    val latestReleased: Int = 0,
+    val randomRewatch: Int = 0,
+) {
+    fun normalized() = copy(
+        nextUnwatched = nextUnwatched.coerceIn(0, 20),
+        latestReleased = latestReleased.coerceIn(0, 20),
+        randomRewatch = randomRewatch.coerceIn(0, 20),
+    )
+    val isEmpty: Boolean get() = nextUnwatched == 0 && latestReleased == 0 && randomRewatch == 0
+}
+
 /**
  * The automatic-download rule of one show. A show without a rule is never downloaded automatically.
  * The quality, bitrate and language are not part of the rule: they are the saved season-download
@@ -35,11 +50,18 @@ internal data class AutoDownloadRule(
      * the rule does not fetch it again.
      */
     val ownedEpisodeKeys: Set<String> = emptySet(),
+    /** Null preserves the original scope and count, including its watched-episode behavior. */
+    val mix: AutoDownloadMix? = null,
+    val randomEpisodeKeys: List<String> = emptyList(),
+    /** Least recently picked first. Unpicked episodes get a turn before this list repeats. */
+    val randomHistory: List<String> = emptyList(),
+    /** Other episodes get a turn before retired episodes fill empty slots. */
+    val randomRetiredKeys: Set<String> = emptySet(),
 ) {
     val key: String get() = autoDownloadRuleKey(parentMetaType, parentMetaId)
 
     fun normalized(): AutoDownloadRule =
-        copy(keepCount = keepCount.takeIf { it in keepCountOptions } ?: DefaultKeepCount)
+        copy(keepCount = keepCount.takeIf { it in keepCountOptions } ?: DefaultKeepCount, mix = mix?.normalized())
 
     companion object {
         const val DefaultKeepCount = 3
@@ -102,6 +124,9 @@ internal data class AutoDownloadPlan(
  * - Next unwatched: the episodes after the last watched one, [AutoDownloadRule.keepCount] of them.
  * - Latest released: the last [AutoDownloadRule.keepCount] released episodes in season and episode
  *   order, without the watched ones, so a show that was watched to the end gets nothing.
+ * - A mix combines next unwatched, the newest released episodes (watched or not), and saved
+ *   random picks. Overlap counts for every part and is queued once. Random selection is made and
+ *   saved by the engine before this function is called.
  * - An episode the rule finished downloading before that is no longer in [downloads] was removed
  *   and is left out.
  * - An episode waiting for deletion after watching ([pendingRemovalDownloadIds]) counts as watched,
@@ -129,7 +154,19 @@ internal fun planAutoDownload(
     }
     val removed = rule.ownedEpisodeKeys - statusByEpisode.keys
 
-    val window = when (rule.scope) {
+    val mix = rule.mix
+    val window = if (mix != null) {
+        val next = ordered.drop(ordered.indexOfLast(treatedAsWatched) + 1)
+            .filter { it.autoDownloadKey !in removed }.take(mix.nextUnwatched)
+        val latest = ordered.takeLast(mix.latestReleased)
+            .filter { it.autoDownloadKey !in removed && it.autoDownloadKey !in pendingRemovalEpisodes }
+        val pickedKeys = rule.randomEpisodeKeys.take(mix.randomRewatch).toSet()
+        val random = ordered.filter {
+            it.autoDownloadKey in pickedKeys && it.autoDownloadKey !in removed && it.autoDownloadKey !in pendingRemovalEpisodes
+        }
+        (next + latest + random).distinctBy { it.autoDownloadKey }
+            .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+    } else when (rule.scope) {
         AutoDownloadScope.NextUnwatched ->
             ordered
                 .drop(ordered.indexOfLast(treatedAsWatched) + 1)

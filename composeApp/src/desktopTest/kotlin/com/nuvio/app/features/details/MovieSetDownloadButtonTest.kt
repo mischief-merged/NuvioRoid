@@ -42,6 +42,7 @@ import com.nuvio.app.features.downloads.seasonBatchKey
 import com.nuvio.app.features.home.MetaPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.download_profile_custom
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.downloads_movies_button
 import nuvio.composeapp.generated.resources.downloads_movies_clear
@@ -96,11 +97,18 @@ class MovieSetDownloadButtonTest {
 
     private fun confirm(count: Int) = compose.onNodeWithText(runBlocking { getPluralString(Res.plurals.downloads_movies_confirm, count, count) })
 
-    private fun openDialog() = compose.onNodeWithContentDescription(dialogTitle).performClick()
+    private fun openDialog() {
+        compose.onNodeWithContentDescription(dialogTitle).performClick()
+        waitForDialog()
+    }
+    private fun waitForDialog() {
+        compose.waitUntil { compose.onAllNodes(hasText(dialogTitle)).fetchSemanticsNodes().isNotEmpty() }
+    }
 
     @Before
     @After
     fun clear_the_test_profile() {
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(profile, "")
         SeasonDownloadDefaultsStorage.savePayload(profile, "")
         NuvioToastController.dismiss()
     }
@@ -113,9 +121,9 @@ class MovieSetDownloadButtonTest {
         compose.onNodeWithText(text(Res.string.downloads_movies_button)).assertIsDisplayed()
         compose.onNodeWithContentDescription(dialogTitle).assert(isButton()).assertHasClickAction().performClick()
 
+        waitForDialog()
         compose.onNodeWithText(dialogTitle).assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(Res.string.downloads_season_quality_heading))
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(Res.string.downloads_season_quality_1080)))
+        compose.onNodeWithText(text(Res.string.download_profile_custom)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_movies_list_heading))
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
         movies.take(3).forEach { checkbox(it.name).assertIsOn().assertIsEnabled().assertHasClickAction() }
@@ -143,6 +151,7 @@ class MovieSetDownloadButtonTest {
         checkbox("Episode 3").assertIsOff()
         confirm(4).performClick()
 
+        waitForStart()
         val request = requests.single()
         assertEquals(movieSetBatchId(movies), request.parentMetaId)
         assertEquals(listOf("tmdb:1", "tmdb:2", "tmdb:4", "tmdb:5"), request.episodes.map { it.movie?.metaId })
@@ -185,6 +194,7 @@ class MovieSetDownloadButtonTest {
         checkbox("Episode 2").performClick()
 
         confirm(1).assertIsEnabled().performClick()
+        waitForStart()
         assertEquals(listOf("tmdb:2"), requests.single().episodes.map { it.videoId })
     }
 
@@ -193,10 +203,12 @@ class MovieSetDownloadButtonTest {
         show()
         compose.onNodeWithContentDescription(dialogTitle).requestFocus().performKeyInput { pressKey(Key.Enter) }
 
+        waitForDialog()
         checkbox("Episode 1").requestFocus().performKeyInput { pressKey(Key.Enter) }
         checkbox("Episode 1").assertIsOff()
         confirm(4).requestFocus().performKeyInput { pressKey(Key.Enter) }
 
+        waitForStart()
         assertEquals(listOf("tmdb:2", "tmdb:3", "tmdb:4", "tmdb:5"), requests.single().episodes.map { it.videoId })
     }
 
@@ -211,6 +223,7 @@ class MovieSetDownloadButtonTest {
         checkbox("Episode 80").assertIsDisplayed().assertIsOn().performClick()
         confirm(79).performClick()
 
+        waitForStart()
         assertEquals(79, requests.single().episodes.size)
         assertEquals("tmdb:79", requests.single().episodes.last().videoId)
     }
@@ -253,6 +266,12 @@ class MovieSetDownloadButtonTest {
                 )
             }
         }
+    }
+
+    private fun waitForStart() {
+        val message = text(Res.string.downloads_movies_started)
+        compose.waitUntil { NuvioToastController.currentToast.value?.message == message }
+        compose.waitForIdle()
     }
 
     private fun text(resource: StringResource, vararg arguments: Any): String =

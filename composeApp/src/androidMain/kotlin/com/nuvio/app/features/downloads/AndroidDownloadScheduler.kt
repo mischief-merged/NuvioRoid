@@ -179,6 +179,9 @@ internal class AndroidDownloadScheduler(val context: Context) {
                         ?.downloadedBytes
                         ?.coerceAtLeast(0L)
                         ?: initialPartialBytes
+                    // The repository judges the announced size before a storage hold can pause the row.
+                    DownloadsPlatformDownloader.reportAnnouncedSize(transfer.item.id, currentDownloaded, total)
+                    currentCoroutineContext().ensureActive()
                     limits?.stopBeforeBody(currentDownloaded, total, lastMeasuredFree)
                         ?.let { throw AndroidTransferStoppedByLimit(it) }
                     updateActive(transfer) { it.copy(validator = validator, item = it.item.copy(totalBytes = total)) }

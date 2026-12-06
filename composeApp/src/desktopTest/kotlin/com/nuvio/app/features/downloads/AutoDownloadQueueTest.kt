@@ -1,12 +1,14 @@
 package com.nuvio.app.features.downloads
 
+import com.nuvio.app.core.storage.DesktopStorage
+import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
-class AutoDownloadQueueTest {
+class AutoDownloadQueueTest : com.nuvio.app.core.network.UntrustedLocalServerTest() {
     /** Keeps the stored payload in memory and never touches a file or the network. */
     private class FakeBackend : DownloadsBackend {
         var payload: String? = null
@@ -48,6 +50,7 @@ class AutoDownloadQueueTest {
 
     @BeforeTest
     fun use_an_empty_in_memory_repository() {
+        DesktopStorage.setRootDirForTest(Files.createTempDirectory("auto-download-queue-test"))
         DownloadsRepository.clearLocalState()
         DownloadsRepository.backend = backend
         DownloadsRepository.ensureLoaded()
@@ -57,6 +60,7 @@ class AutoDownloadQueueTest {
     fun restore_the_real_repository() {
         DownloadsRepository.clearLocalState()
         DownloadsRepository.backend = realBackend
+        DesktopStorage.setRootDirForTest(null)
     }
 
     private fun enqueue(episode: Int, url: String, rule: String?) = DownloadsRepository.enqueueFromStream(

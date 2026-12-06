@@ -71,7 +71,7 @@ internal fun AutoDownloadSection(
     var ruleToEdit by remember { mutableStateOf<Pair<Int, String>?>(null) }
     // The episode "Delete now" asks about, with the profile it was pressed for, until it is answered.
     var deletionToConfirm by remember { mutableStateOf<Pair<Int, DownloadItem>?>(null) }
-    val pending = removals.mapNotNull { removal ->
+    val pending = removals.filterNot { it.isSurpriseSkip }.mapNotNull { removal ->
         downloadsState.items.firstOrNull { it.id == removal.downloadId }?.let { removal to it }
     }
 
@@ -122,7 +122,7 @@ internal fun AutoDownloadSection(
                     text = stringResource(
                         Res.string.downloads_auto_rule_summary,
                         rule.title,
-                        pluralStringResource(Res.plurals.downloads_auto_keep_option, rule.keepCount, rule.keepCount),
+                        autoDownloadPartsLabel(rule),
                     ),
                     style = MaterialTheme.typography.bodyLarge,
                     color = tokens.colors.textPrimary,
@@ -213,6 +213,11 @@ internal fun AutoDownloadSection(
                         stringResource(Res.string.downloads_recent_made_room_today)
                     } else {
                         pluralStringResource(Res.plurals.downloads_recent_made_room_days_ago, days, days)
+                    }
+                    DeletedDownloadReason.Skipped -> if (days < 1) {
+                        stringResource(Res.string.downloads_recent_skipped_today)
+                    } else {
+                        pluralStringResource(Res.plurals.downloads_recent_skipped_days_ago, days, days)
                     }
                 }
                 val entryLabel = entry.restorableItem?.nameForLabels()
@@ -351,3 +356,17 @@ internal fun autoDownloadStatusLabel(status: AutoDownloadStatus): String = strin
         AutoDownloadStatus.LowDiskSpace -> Res.string.downloads_auto_status_low_disk_space
     },
 )
+
+@Composable
+private fun autoDownloadPartsLabel(rule: AutoDownloadRule): String {
+    val mix = rule.mix
+    if (mix == null) {
+        val label = stringResource(if (rule.scope == AutoDownloadScope.NextUnwatched) Res.string.downloads_auto_scope_next else Res.string.downloads_auto_scope_latest)
+        return stringResource(Res.string.downloads_auto_part_count, label, rule.keepCount)
+    }
+    return listOf(
+        stringResource(Res.string.downloads_auto_part_count, stringResource(Res.string.downloads_auto_scope_next), mix.nextUnwatched),
+        stringResource(Res.string.downloads_auto_part_count, stringResource(Res.string.downloads_auto_scope_latest), mix.latestReleased),
+        stringResource(Res.string.downloads_auto_part_count, stringResource(Res.string.downloads_auto_random), mix.randomRewatch),
+    ).joinToString(" · ")
+}

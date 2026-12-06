@@ -2,6 +2,7 @@ package com.nuvio.app.features.downloads
 
 import com.nuvio.app.features.player.SubtitleAddonRequest
 import com.nuvio.app.features.streams.StreamSubtitle
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
@@ -114,6 +115,8 @@ data class DownloadItem(
     val autoDownloadRuleKey: String? = null,
     /** Queued by a trip fill; kept for storage accounting across restarts. */
     val tripFill: Boolean = false,
+    /** Queued by Surprise me; follows automatic-download limits and connection holds across restarts. */
+    val surprisePick: Boolean = false,
     /** The limit that paused this download. Cleared when it is resumed or paused by hand. */
     val autoDownloadStop: AutoDownloadStop? = null,
     /** The size in bytes a download waiting on a storage limit needs before it can fit. */
@@ -179,6 +182,24 @@ data class DownloadItem(
     val supersededPartials: List<KeptPartialFile> = emptyList(),
     /** Whether the current [sourceUrl] came from a link refresh and still needs verification before joining the active partial. */
     val pendingLinkVerification: Boolean = false,
+    /**
+     * The running time of the title, in minutes, saved with the download. Used when a bitrate limit
+     * has to judge an announced size before the title's details are loaded. Null when it was not known.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val knownRuntimeMinutes: Int? = null,
+    /** The bitrate limit, in megabits per second, that was in force when this download was queued. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val maxBitrateMbps: Int? = null,
+    /**
+     * Stop this transfer when the server announces a total far above the source's stated size or the
+     * saved bitrate limit. A source the user picked by hand does not stop.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val stopIfFarTooLarge: Boolean = false,
+    /** This source was given up because the announced file was far too large. The user can still fetch it. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val rejectedAsTooLarge: Boolean = false,
 ) {
     val activePartialFileName: String
         get() = partialFileName?.takeIf { it.isNotBlank() } ?: "$fileName.part"

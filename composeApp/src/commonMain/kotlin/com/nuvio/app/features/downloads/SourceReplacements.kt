@@ -65,6 +65,7 @@ internal fun replacementRequest(
         quality = choices.quality,
         maxBitrateMbps = choices.maxBitrateMbps,
         audioLanguage = choices.audioLanguage,
+        sizePreference = choices.sizePreference,
         replacesBadSource = true,
         skipSources = skip,
         maxSources = (MaxAutoSourceAttempts - attemptsUsed).coerceAtLeast(0),
@@ -96,7 +97,8 @@ internal object SourceReplacements {
                     bad = step.bad,
                     skip = step.skip,
                     attemptsUsed = step.attemptsUsed,
-                    choices = SeasonDownloadDefaultsRepository.load(ProfileRepository.activeProfileId),
+                    choices = DownloadProfilesRepository.choices(ProfileRepository.activeProfileId,
+                        if (step.bad.isEpisode) DownloadKind.Shows else DownloadKind.Films),
                     runtimeMinutes = runtimeMinutesOfDownload(step.bad),
                 )
                 SeasonBatchDownloads.startReplacement(request) == SeasonBatchStart.Started

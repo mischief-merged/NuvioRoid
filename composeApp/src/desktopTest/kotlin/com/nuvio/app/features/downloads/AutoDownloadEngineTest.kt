@@ -41,6 +41,7 @@ class AutoDownloadEngineTest {
         var mostAtOnce = 0
         var onEpisodesLoaded: () -> Unit = {}
         var onBatchStarting: () -> Unit = {}
+        var startResult: SeasonBatchStart? = null
         var autoDownloadBytes = 0L
         val resumed = mutableListOf<String>()
 
@@ -63,12 +64,13 @@ class AutoDownloadEngineTest {
             startBatch = { request ->
                 requests += request
                 onBatchStarting()
-                downloader.start(request)
+                startResult ?: downloader.start(request)
             },
             cancelBatch = downloader::cancel,
             nowEpochMs = { scope.currentTime },
             autoDownloadBytes = { autoDownloadBytes },
             resumeDownload = { resumed += it },
+            pickRandomEpisode = { it.first() },
         )
 
         private fun enqueue(request: SeasonBatchRequest, episode: SeasonBatchEpisode, stream: StreamItem): DownloadEnqueueResult {
@@ -113,6 +115,176 @@ class AutoDownloadEngineTest {
 
     private fun TestScope.harness(rule: AutoDownloadRule = testRule(keepCount = 3)) =
         Harness(this).also { it.store.upsert(1, rule) }
+
+    @Test
+    fun a_season_downloader_that_is_still_finishing_leaves_the_rule_ready_to_try_again() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 1)))
+        harness.watched += (1..8)
+        harness.startResult = SeasonBatchStart.AlreadyRunning
+        harness.check()
+        assertTrue(harness.downloading().isEmpty())
+        assertEquals(listOf(ruleKey), harness.engine.rulesWithDueRetry())
+        harness.startResult = null
+        harness.check()
+        assertEquals(listOf(1), harness.downloading())
+        assertTrue(harness.engine.rulesWithDueRetry().isEmpty())
+    }
+
+    @Test
+    fun shuffle_during_a_running_batch_leaves_new_picks_ready_for_the_next_poll() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 2)))
+        harness.watched += (1..8)
+        harness.check()
+        assertEquals(listOf(1, 2), harness.downloading())
+        harness.store.upsert(1, testRule().copy(mix = AutoDownloadMix(randomRewatch = 2)), shuffleRandom = true)
+        harness.check()
+        assertEquals(listOf("1|3", "1|4"), harness.store.currentRules().single().randomEpisodeKeys)
+        harness.settle(1, DownloadStatus.Completed)
+        harness.settle(2, DownloadStatus.Completed)
+        advanceUntilIdle()
+        assertEquals(AutoDownloadStatus.Pending, harness.status())
+        assertEquals(listOf(ruleKey), harness.engine.rulesWithDueRetry())
+        harness.check()
+        assertEquals(listOf(1, 2, 3, 4), harness.requestedEpisodes())
+        assertEquals(listOf(3, 4), harness.downloading())
+    }
+
+    @Test
+    fun shuffle_saves_and_queues_other_episodes_for_every_slot_before_reusing_retired_picks() = runTest {
+        val rule = testRule().copy(
+            mix = AutoDownloadMix(randomRewatch = 2), randomEpisodeKeys = listOf("1|1", "1|3"),
+            randomHistory = listOf("1|1", "1|2", "1|3"),
+        )
+        val harness = harness(rule)
+        harness.released = (1..4).map { testEpisode(it) }
+        harness.watched += (1..4)
+        harness.store.upsert(1, rule, shuffleRandom = true)
+        harness.onBatchStarting = {
+            assertEquals(listOf("1|4", "1|2"), AutoDownloadStore(harness.payloads) { 1 }.currentRules().single().randomEpisodeKeys)
+        }
+        harness.check()
+        assertEquals(listOf(2, 4), harness.requestedEpisodes())
+        assertEquals(listOf(2, 4), harness.downloading())
+        harness.settle(2, DownloadStatus.Completed)
+        harness.settle(4, DownloadStatus.Completed)
+        advanceUntilIdle()
+        harness.check()
+        assertEquals(listOf(2, 4), harness.requestedEpisodes())
+        assertEquals(listOf("1|4", "1|2"), harness.store.currentRules().single().randomEpisodeKeys)
+    }
+
+    @Test
+    fun a_mix_uses_the_real_season_queue_once_per_episode_and_persists_picks_first() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(2, 2, 2)))
+        harness.watched += listOf(1, 2, 6)
+        harness.onBatchStarting = {
+            assertEquals(listOf("1|1", "1|2"), harness.store.currentRules().single().randomEpisodeKeys)
+        }
+        harness.check()
+        assertEquals(listOf(1, 2, 7, 8), harness.requestedEpisodes())
+        assertEquals(listOf(1, 2), harness.downloading())
+        harness.settle(1, DownloadStatus.Completed)
+        harness.settle(2, DownloadStatus.Completed)
+        advanceUntilIdle()
+        harness.settle(7, DownloadStatus.Completed)
+        harness.settle(8, DownloadStatus.Completed)
+        advanceUntilIdle()
+        harness.check()
+        assertEquals(1, harness.requests.size)
+    }
+
+    @Test
+    fun a_failed_pick_save_queues_nothing_and_a_later_check_can_retry() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 2)))
+        harness.watched += (1..8)
+        harness.payloads.failSave = true
+        assertTrue(runCatching { harness.check() }.isFailure)
+        assertTrue(harness.requests.isEmpty())
+        assertTrue(harness.store.currentRules().single().randomEpisodeKeys.isEmpty())
+        harness.payloads.failSave = false
+        harness.check()
+        assertEquals(listOf(1, 2), harness.requestedEpisodes())
+    }
+
+    @Test
+    fun a_mixed_rule_waits_at_the_storage_limit_without_losing_its_picks() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(2, 2, 2)))
+        harness.watched += listOf(1, 2, 6)
+        harness.store.setStorageLimit(1, 10)
+        harness.autoDownloadBytes = 10L * 1_000_000_000
+        harness.check()
+        val picks = harness.store.currentRules().single().randomEpisodeKeys
+        assertEquals(2, picks.size)
+        assertTrue(harness.requests.isEmpty())
+        harness.autoDownloadBytes = 0
+        harness.check()
+        assertEquals(picks, harness.store.currentRules().single().randomEpisodeKeys)
+        assertEquals(listOf(1, 2, 7, 8), harness.requestedEpisodes())
+    }
+
+    @Test
+    fun a_removed_pick_refills_an_exhausted_pool_without_repeated_refill_checks() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 2)))
+        harness.released = (1..2).map { testEpisode(it) }
+        harness.watched += (1..2)
+        harness.check()
+        harness.settle(1, DownloadStatus.Completed)
+        harness.settle(2, DownloadStatus.Completed)
+        advanceUntilIdle()
+        harness.engine.onDownloadsChanged(1, harness.downloads.value.items)
+        val removed = harness.downloads.value.items.first { it.episodeNumber == 1 }
+        assertTrue(harness.engine.onDeletedByUser(1, removed))
+        harness.settle(1, null)
+        assertEquals(listOf(ruleKey), harness.engine.rulesNeedingRandomRefill(1))
+        harness.check()
+        assertEquals(listOf(1, 2, 1), harness.requestedEpisodes())
+        assertEquals(listOf("1|2", "1|1"), harness.store.currentRules().single().randomEpisodeKeys)
+        assertTrue(harness.engine.rulesNeedingRandomRefill(1).isEmpty())
+        harness.check()
+        assertEquals(listOf(1, 2, 1), harness.requestedEpisodes())
+        assertEquals(harness.store.currentRules(), AutoDownloadStore(harness.payloads) { 1 }.currentRules())
+    }
+
+    @Test
+    fun removing_a_manual_copy_retires_an_overlapping_random_pick_and_opens_a_refill() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 1)))
+        harness.watched += (1..8)
+        val manual = testDownload(1, DownloadStatus.Completed)
+        harness.downloads.value = DownloadsUiState(listOf(manual))
+        harness.check()
+        assertTrue(harness.requests.isEmpty())
+        assertTrue(harness.engine.onDeletedByUser(1, manual))
+        assertEquals(listOf("1|1"), harness.store.currentRules().single().randomEpisodeKeys)
+        assertTrue(harness.engine.rulesNeedingRandomRefill(1).isEmpty())
+        harness.downloads.value = DownloadsUiState()
+        assertEquals(listOf(ruleKey), harness.engine.rulesNeedingRandomRefill(1))
+        harness.check()
+        assertEquals(listOf(2), harness.requestedEpisodes())
+    }
+
+    @Test
+    fun a_second_copy_keeps_the_random_slot_until_the_last_copy_is_removed() = runTest {
+        val harness = harness(testRule().copy(mix = AutoDownloadMix(randomRewatch = 1)))
+        harness.watched += (1..8)
+        val automatic = testDownload(1, DownloadStatus.Completed, ruleKey = ruleKey)
+        val manual = automatic.copy(id = "another-copy", autoDownloadRuleKey = null)
+        harness.downloads.value = DownloadsUiState(listOf(automatic, manual))
+        harness.check()
+        val history = harness.store.currentRules().single().randomHistory
+        assertTrue(harness.engine.onDeletedByUser(1, automatic))
+        harness.downloads.value = DownloadsUiState(listOf(manual))
+        assertTrue(harness.engine.rulesNeedingRandomRefill(1).isEmpty())
+        harness.check()
+        assertEquals(listOf("1|1"), harness.store.currentRules().single().randomEpisodeKeys)
+        assertEquals(history, harness.store.currentRules().single().randomHistory)
+        assertTrue(harness.requests.isEmpty())
+        assertTrue(harness.engine.onDeletedByUser(1, manual))
+        harness.downloads.value = DownloadsUiState()
+        assertEquals(listOf(ruleKey), harness.engine.rulesNeedingRandomRefill(1))
+        harness.check()
+        assertEquals(listOf("1|2"), harness.store.currentRules().single().randomEpisodeKeys)
+        assertEquals(listOf(2), harness.requestedEpisodes())
+    }
 
     @Test
     fun a_check_queues_the_wanted_episodes_two_at_a_time_with_the_saved_choices() = runTest {

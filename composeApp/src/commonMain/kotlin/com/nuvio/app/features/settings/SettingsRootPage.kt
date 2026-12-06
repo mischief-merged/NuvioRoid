@@ -78,6 +78,10 @@ internal fun LazyListScope.settingsRootContent(
                             isTablet = isTablet,
                             onPageClick = onPageClick,
                         )
+                        if (com.nuvio.app.core.build.AppFeaturePolicy.downloadsEnabled) {
+                            SettingsGroupDivider(isTablet = isTablet)
+                            SettingsPageRow(SettingsPage.Downloads, Res.string.download_settings_description, isTablet, onPageClick)
+                        }
                     }
                     SettingsCategory.Services -> {
                         SettingsPageRow(

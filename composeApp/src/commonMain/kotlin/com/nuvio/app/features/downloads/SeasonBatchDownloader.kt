@@ -82,6 +82,7 @@ internal data class SeasonBatchRequest(
     val maxBitrateMbps: Int? = null,
     /** Sources tagged only with other languages are skipped. Null means any language. */
     val audioLanguage: DebridStreamLanguage? = null,
+    val sizePreference: DownloadSizePreference? = null,
     /** Set when an automatic-download rule asked for these episodes, not the user. */
     val autoDownloadRuleKey: String? = null,
     /**
@@ -94,6 +95,7 @@ internal data class SeasonBatchRequest(
     val skipSources: Set<String> = emptySet(),
     /** Most sources tried for one item. */
     val maxSources: Int = SeasonBatchDownloader.MaxSourcesPerEpisode,
+    val appProfileId: Int? = null,
 )
 
 /** The key of the title of [episode] in this request, as [DownloadItem.logicalContentKey] writes it. */
@@ -219,7 +221,7 @@ private class BatchCandidate(
     val stream: StreamItem,
     val resolution: DebridStreamResolution,
     val language: LanguageMatch,
-    /** File size, kept only when the episode runtime is known so a bitrate can be worked out from it. */
+    /** Announced file size, also used when runtime is missing. */
     val sizeBytes: Long?,
 ) {
     /** The name says it is another title, episode or year than the one wanted. */
@@ -237,20 +239,9 @@ private fun languageMatch(reading: AudioLanguageReading, chosen: DebridStreamLan
 }
 
 /**
- * Orders the sources worth trying for one episode and drops the ones the choices rule out.
- *
- * Dropped: formats the downloader cannot save, resolutions other than the chosen one, sources tagged
- * only with languages other than [audioLanguage], and sources whose bitrate (file size over
- * [runtimeMinutes]) is above [maxBitrateMbps].
- *
- * Sources that are clearly another title, episode or year than [wanted] come last, and so do
- * untagged ones that look foreign; [rankStreamsByPreferences] lists the rules and their order.
- * Within those: the highest resolution first ([BatchQuality.BestAvailable] keeps them all), sources
- * tagged with the chosen language before untagged ones, and ready direct links before ones that
- * still need a debrid lookup. Only when a bitrate limit is set does bitrate matter for the order: sources whose
- * bitrate is unknown come after every source known to fit, and among those that fit the higher
- * bitrate comes before a direct link. Without any preference the order is by resolution and direct
- * link alone.
+ * Keeps downloadable sources and ranks them with the selected choices. Size ranges are soft:
+ * sources inside the range, then the nearest above, then below it, then unknown sizes.
+ * A saved legacy choice can pass null to preserve its old ordering; no limit prefers encodes.
  */
 internal fun rankBatchCandidates(
     streams: List<StreamItem>,
@@ -259,6 +250,8 @@ internal fun rankBatchCandidates(
     audioLanguage: DebridStreamLanguage? = null,
     runtimeMinutes: Int? = null,
     wanted: WantedContent? = null,
+    sizePreference: DownloadSizePreference? = if (quality.resolution != null && maxBitrateMbps == null) DownloadSizePreference() else null,
+    movie: Boolean = false,
 ): List<StreamItem> {
     val ordered = rankStreamsByPreferences(
         streams = streams.filter { stream ->
@@ -274,6 +267,8 @@ internal fun rankBatchCandidates(
         audioLanguage = audioLanguage,
         runtimeMinutes = runtimeMinutes,
         wanted = wanted,
+        sizePreference = sizePreference,
+        movie = movie,
     )
     // Two sources with the same URL are the same request only when they also send the same headers.
     val seenRequests = mutableSetOf<Pair<String, List<Pair<String, String>>>>()
@@ -292,7 +287,9 @@ internal fun rankBatchCandidates(
  * not look at whether a source can be downloaded or played: the caller passes only the sources it
  * is willing to use.
  *
- * The rules, in this order. Every sort is stable, so sources that tie keep the order they came in.
+ * Every sort is stable, so sources that tie keep their original order. Download profiles add
+ * size range and encode preferences after the identity, cache and language demotions.
+ * The shared rules, in this order:
  *  1. Hard filters, which drop a source: a resolution other than the chosen one, a bitrate (file
  *     size over [runtimeMinutes]) above [maxBitrateMbps], and a source whose text states only
  *     languages other than [audioLanguage]. A language that appears only as a subtitle language is
@@ -317,7 +314,11 @@ internal fun rankStreamsByPreferences(
     runtimeMinutes: Int? = null,
     wanted: WantedContent? = null,
     travelMode: Boolean = LimitedConnections.hold.state.value.travel.enabled,
+    sizePreference: DownloadSizePreference? = null,
+    movie: Boolean = false,
 ): List<StreamItem> {
+    val sizeRange = sizePreference?.range(runtimeMinutes, movie)
+    val useTravelOrder = travelMode
     val runtimeSeconds = runtimeMinutes?.takeIf { it > 0 }?.let { it * 60L }
     val maxBitsPerEpisode = if (maxBitrateMbps != null && runtimeSeconds != null) {
         maxBitrateMbps * 1_000_000L * runtimeSeconds
@@ -335,11 +336,12 @@ internal fun rankStreamsByPreferences(
                 } else {
                     languageMatch(DebridStreamMetadata.audioLanguages(stream, wanted?.titles.orEmpty()), audioLanguage)
                 },
-                sizeBytes = facts.size?.takeIf { it > 0L && (runtimeSeconds != null || travelMode) },
+                sizeBytes = facts.size?.takeIf { it > 0L },
             )
         }
         .filter { candidate ->
             (quality.resolution == null || candidate.resolution == quality.resolution) &&
+                (sizePreference == null || sizePreference.resolutions.isEmpty() || candidate.resolution.value in sizePreference.resolutions) &&
                 candidate.language != LanguageMatch.Other &&
                 (maxBitsPerEpisode == null || candidate.sizeBytes == null || candidate.sizeBytes * 8 <= maxBitsPerEpisode)
         }
@@ -352,13 +354,32 @@ internal fun rankStreamsByPreferences(
                 // A source the debrid service does not have yet gives its "not cached" clip, not the video.
                 .thenBy { it.stream.saysNotCached }
                 .thenBy { it.language == LanguageMatch.LooksForeign }
-                .thenBy { maxBitrateMbps != null && it.sizeBytes == null }
-                .thenBy { travelMode && it.sizeBytes == null }
-                .thenBy { if (travelMode) it.sizeBytes ?: Long.MAX_VALUE else 0L }
-                .thenBy { if (travelMode) it.resolution.value.takeIf { value -> value > 0 } ?: Int.MAX_VALUE else 0 }
+                .thenBy { candidate ->
+                    if (sizeRange == null) 0 else when {
+                        candidate.sizeBytes == null -> 3
+                        candidate.sizeBytes in sizeRange.minBytes..sizeRange.maxBytes -> 0
+                        candidate.sizeBytes > sizeRange.maxBytes -> 1
+                        else -> 2
+                    }
+                }
+                .thenBy { candidate ->
+                    val size = candidate.sizeBytes
+                    if (sizeRange == null || size == null) 0L else when {
+                        size > sizeRange.maxBytes -> size - sizeRange.maxBytes
+                        size < sizeRange.minBytes -> sizeRange.minBytes - size
+                        else -> 0L
+                    }
+                }
+                .thenBy { maxBitsPerEpisode != null && it.sizeBytes == null }
+                .thenBy { useTravelOrder && it.sizeBytes == null }
+                .thenBy { if (useTravelOrder) it.sizeBytes ?: Long.MAX_VALUE else 0L }
+                .thenBy { if (useTravelOrder) it.resolution.value.takeIf { value -> value > 0 } ?: Int.MAX_VALUE else 0 }
                 .thenByDescending { it.resolution.value }
                 .thenBy { it.language }
-                .thenByDescending { if (maxBitrateMbps != null) it.sizeBytes ?: -1L else 0L }
+                .thenBy { maxBitrateMbps == null && sizePreference?.preferNormalEncode == true && it.isDiscCopyLike(runtimeSeconds, movie) }
+                .thenBy { sizePreference?.preferEfficient == true && !it.stream.isEfficientEncode() }
+                .thenByDescending { if (sizePreference?.largestFirst == true) it.sizeBytes ?: -1L else 0L }
+                .thenByDescending { if (maxBitsPerEpisode != null) it.sizeBytes ?: -1L else 0L }
                 .thenBy { it.stream.playableDirectUrl == null },
         )
         .map { it.stream }
@@ -430,6 +451,8 @@ internal class SeasonBatchDownloader(
     private val minVideoBytes: (SeasonBatchEpisode) -> Long = { minPlausibleVideoBytes(it.runtimeMinutes) },
     /** An episode moved on to its [attempt]th source (counted from 1). */
     private val onSourceTried: (request: SeasonBatchRequest, episode: SeasonBatchEpisode, attempt: Int) -> Unit = { _, _, _ -> },
+    /** Called outside the queue lock, with the exact record created by this enqueue. */
+    private val onQueued: suspend (SeasonBatchRequest, SeasonBatchEpisode, DownloadItem) -> Unit = { _, _, _ -> },
 ) {
     private val _running = MutableStateFlow<Map<String, SeasonBatchProgress>>(emptyMap())
 
@@ -634,6 +657,8 @@ internal class SeasonBatchDownloader(
                     audioLanguage = request.audioLanguage,
                     runtimeMinutes = episode.runtimeMinutes,
                     wanted = request.wantedContent(episode),
+                    sizePreference = request.sizePreference,
+                    movie = episode.movie != null,
                 )
             } catch (error: CancellationException) {
                 throw error
@@ -669,7 +694,7 @@ internal class SeasonBatchDownloader(
                 if (alreadyTried) continue
 
                 currentCoroutineContext().ensureActive()
-                when (queueIfStillWanted(request, episode, prepared, batch)) {
+                when (val queued = queueIfStillWanted(request, episode, prepared, batch)) {
                     QueueOutcome.Stopped -> throw CancellationException("Season download stopped")
                     QueueOutcome.Paused -> return SeasonBatchEpisodeResult.Paused
                     QueueOutcome.AlreadyDownloaded -> return SeasonBatchEpisodeResult.AlreadyDownloaded
@@ -678,7 +703,10 @@ internal class SeasonBatchDownloader(
                         sourceFailed = true
                         continue
                     }
-                    QueueOutcome.Queued -> {
+                    is QueueOutcome.Queued -> {
+                        queued.item?.let { item ->
+                            withContext(NonCancellable) { runCatching { onQueued(request, episode, item) } }
+                        }
                         started++
                         val item = downloads
                             .first { state ->
@@ -735,7 +763,10 @@ internal class SeasonBatchDownloader(
                     DownloadEnqueueResult.Started,
                     DownloadEnqueueResult.Replaced -> {
                         batch.queued += episode
-                        QueueOutcome.Queued
+                        val previousIds = state.items.mapTo(mutableSetOf()) { it.id }
+                        QueueOutcome.Queued(downloads.value.items.firstOrNull {
+                            it.id !in previousIds && it.logicalContentKey == request.titleKey(episode)
+                        })
                     }
                 }
             } catch (error: CancellationException) {
@@ -832,10 +863,36 @@ internal class SeasonBatchDownloader(
         val queued = mutableSetOf<SeasonBatchEpisode>()
     }
 
-    private enum class QueueOutcome { Queued, Unusable, Failed, Paused, AlreadyDownloaded, Stopped }
+    private sealed interface QueueOutcome {
+        data class Queued(val item: DownloadItem?) : QueueOutcome
+        data object Unusable : QueueOutcome
+        data object Failed : QueueOutcome
+        data object Paused : QueueOutcome
+        data object AlreadyDownloaded : QueueOutcome
+        data object Stopped : QueueOutcome
+    }
 
     companion object {
         const val DefaultMaxConcurrent = 2
         const val MaxSourcesPerEpisode = 3
     }
 }
+
+/** A soft demotion, including sources that omit a disc label. It never rejects a source. */
+private fun BatchCandidate.isDiscCopyLike(runtimeSeconds: Long?, movie: Boolean): Boolean {
+    if (stream.isDiscCopy()) return true
+    val size = sizeBytes ?: return false
+    val seconds = runtimeSeconds ?: if (movie) 7_200L else 2_700L
+    val normalMbps = when {
+        resolution.value >= 2160 -> 80L
+        resolution.value >= 1080 -> 25L
+        else -> 12L
+    }
+    return size > normalMbps * 1_000_000L * seconds / 8L
+}
+
+private fun StreamItem.releaseText(): String = listOfNotNull(name, title, description, behaviorHints.filename).joinToString(" ")
+private val discCopyPattern = Regex("\\b(remux|bdmv|bdiso|full[ ._-]?disc|complete[ ._-]?bluray)\\b", RegexOption.IGNORE_CASE)
+private val efficientEncodePattern = Regex("\\b(x265|h[ ._-]?265|hevc|av1)\\b", RegexOption.IGNORE_CASE)
+private fun StreamItem.isDiscCopy(): Boolean = discCopyPattern.containsMatchIn(releaseText())
+private fun StreamItem.isEfficientEncode(): Boolean = efficientEncodePattern.containsMatchIn(releaseText())

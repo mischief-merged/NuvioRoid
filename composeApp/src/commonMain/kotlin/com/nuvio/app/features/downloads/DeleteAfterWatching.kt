@@ -26,8 +26,8 @@ internal enum class AutoDownloadRemovalOutcome {
 /**
  * Schedules removal only after local playback finishes, with a stored due time that survives sleep
  * and restart. The profile setting controls eligibility; automatic downloads also need their rule's
- * switch. Keep always wins. Rule downloads wait for a later released episode, while manual downloads
- * do not. Every removal uses the same guarded Trash step and records a note for a week.
+ * switch. Keep always wins. Rule downloads wait for a later released episode, except random rewatches.
+ * Manual downloads do not wait. Every removal uses the same guarded Trash step and records a note for a week.
  */
 internal class DeleteAfterWatching(
     private val store: AutoDownloadStore,
@@ -54,6 +54,7 @@ internal class DeleteAfterWatching(
         ) -> WatchedTrashOutcome
     )? = null,
     private val usesUndoableTrash: () -> Boolean = { true },
+    private val onSkipCommitted: ((profileId: Int, item: DownloadItem) -> Unit)? = null,
 ) {
     /** True when a removal was scheduled for [item]. */
     fun onLocalPlaybackCompleted(
@@ -61,19 +62,61 @@ internal class DeleteAfterWatching(
         item: DownloadItem,
         afterCancelEpoch: Long? = null,
     ): Boolean {
-        val ruleKey = item.autoDownloadRuleKey
         if (item.status != DownloadStatus.Completed || item.isPlaceholder) return false
-        if (!store.allowsRemoval(profileId, ruleKey)) return false
-        return store.scheduleRemoval(
+        // Completion is a new turn even when delete after watching is off or this was a manual copy.
+        return store.completePlayback(
             profileId = profileId,
-            removal = AutoDownloadRemoval(item.id, ruleKey, nowEpochMs() + holdMs),
+            item = item,
+            dueAtEpochMs = nowEpochMs() + holdMs,
             afterCancelEpoch = afterCancelEpoch,
         )
     }
 
-    fun keep(profileId: Int, downloadId: String) {
-        store.keep(profileId, downloadId)
+    /**
+     * Schedules a skipped Surprise me download for removal after [skipHoldMs].
+     * [preserveKeep] refuses the schedule when Keep or a cancellation newer than [afterCancelEpoch]
+     * has already won, and does not clear them. An explicit skip passes [keptAtDecision] so a
+     * Keep that appears after Skip was chosen is left in place as well.
+     * A file that is not finished yet has no removal to schedule. An explicit skip of that file
+     * still uses the same rule, and clears an earlier Keep only when the skip still stands.
+     */
+    fun scheduleSkipRemoval(
+        profileId: Int,
+        item: DownloadItem,
+        skipHoldMs: Long = DefaultSkipHoldMs,
+        preserveKeep: Boolean = false,
+        afterCancelEpoch: Long? = null,
+        keptAtDecision: Boolean? = null,
+    ): Boolean {
+        if (item.isPlaceholder) return false
+        if (item.status != DownloadStatus.Completed) {
+            if (preserveKeep) return false
+            return store.releaseKeptForExplicitSkip(
+                profileId = profileId,
+                downloadId = item.id,
+                afterCancelEpoch = afterCancelEpoch,
+                keptAtDecision = keptAtDecision,
+            )
+        }
+        return store.scheduleSkipRemoval(
+            profileId = profileId,
+            removal = AutoDownloadRemoval(
+                downloadId = item.id,
+                ruleKey = item.autoDownloadRuleKey,
+                dueAtEpochMs = nowEpochMs() + skipHoldMs,
+                isSurpriseSkip = true,
+            ),
+            preserveKeep = preserveKeep,
+            afterCancelEpoch = afterCancelEpoch,
+            keptAtDecision = keptAtDecision,
+        )
     }
+
+    fun cancelSkipRemoval(profileId: Int, downloadId: String): Boolean =
+        store.cancelRemovals(profileId, setOf(downloadId))
+
+    fun keep(profileId: Int, downloadId: String): Boolean =
+        store.keep(profileId, downloadId)
 
     fun undoKeep(profileId: Int, downloadId: String) {
         store.undoKeep(profileId, downloadId, nowEpochMs, holdMs)
@@ -156,36 +199,45 @@ internal class DeleteAfterWatching(
         val rule = removal.ruleKey?.let { store.rule(profileId, it) }
         if (
             item == null ||
-            !store.allowsRemoval(profileId, removal.ruleKey) ||
+            !store.allowsRemoval(profileId, removal) ||
             item.autoDownloadRuleKey != removal.ruleKey ||
             item.status != DownloadStatus.Completed ||
             // A file marked as not the real video is the user's to remove, never removed by this.
             item.isPlaceholder ||
             store.hasPendingKeep(profileId, item.id) ||
-            store.isKept(profileId, item.id)
+            store.isKept(profileId, item.id) ||
+            // The epoch is recorded before the removal list is saved. A due pass that still
+            // sees this row must not move the file.
+            store.wasRemovalCancelledAfter(profileId, item.id, 0L)
         ) {
             return cancel(profileId, scheduled)
         }
         if (isInPlayer(item)) return AutoDownloadRemovalOutcome.Playing
-        if (!askedByUser) {
+        if (!askedByUser && !removal.isSurpriseSkip) {
             if (!isWatchedToTheEnd(item)) return cancel(profileId, scheduled)
-            if (rule != null && hasLaterEpisode(rule, item) != true) return AutoDownloadRemovalOutcome.LastEpisode
+            if (rule != null && !removal.randomRewatch && hasLaterEpisode(rule, item) != true) return AutoDownloadRemovalOutcome.LastEpisode
         }
         // Things may change while this runs: the episode is opened, Keep, a new time after a rewatch,
         // the option turned off, another profile. All of that is asked again right before the file
-        // is touched.
+        // is touched. A cancellation that has not published yet is visible through its epoch.
         val stillWanted = {
-            !isInPlayer(item) &&
+            !store.wasRemovalCancelledAfter(profileId, item.id, 0L) &&
+                !isInPlayer(item) &&
                 removal in store.removals(profileId) &&
                 !store.hasPendingKeep(profileId, item.id) &&
                 !store.isKept(profileId, item.id) &&
-                store.allowsRemoval(profileId, removal.ruleKey) &&
-                (askedByUser || isWatchedToTheEnd(item))
+                store.allowsRemoval(profileId, removal) &&
+                (askedByUser || removal.isSurpriseSkip || isWatchedToTheEnd(item))
         }
         val commitDeleted: (DownloadItem, TrashedWatchedFile?) -> Boolean = { removedItem, trashed ->
             // The rule must know it had this episode, so that it does not fetch it again.
             val season = removedItem.seasonNumber
             val episode = removedItem.episodeNumber
+            val deletedReason = if (removal.isSurpriseSkip) {
+                DeletedDownloadReason.Skipped
+            } else {
+                DeletedDownloadReason.AfterWatching
+            }
             val deleted = if (trashed != null) {
                 AutoDownloadDeleted(
                     title = removedItem.title,
@@ -193,12 +245,18 @@ internal class DeleteAfterWatching(
                     episodeNumber = episode,
                     atEpochMs = nowEpochMs(),
                     downloadId = removedItem.id,
-                    reason = DeletedDownloadReason.AfterWatching,
+                    reason = deletedReason,
                     restorableItem = removedItem,
                     trashed = trashed,
                 )
             } else {
-                AutoDownloadDeleted(removedItem.title, season, episode, nowEpochMs())
+                AutoDownloadDeleted(
+                    title = removedItem.title,
+                    seasonNumber = season,
+                    episodeNumber = episode,
+                    atEpochMs = nowEpochMs(),
+                    reason = deletedReason,
+                )
             }
             store.commitWatchedRemoval(
                 profileId = profileId,
@@ -223,6 +281,9 @@ internal class DeleteAfterWatching(
                 WatchedTrashOutcome(result)
             }
         }
+        if (outcome.result == AutoDownloadRemovalResult.Removed && removal.isSurpriseSkip) {
+            onSkipCommitted?.invoke(profileId, item)
+        }
         return when (outcome.result) {
             AutoDownloadRemovalResult.Removed -> AutoDownloadRemovalOutcome.Removed
             AutoDownloadRemovalResult.Changed -> cancel(profileId, scheduled)
@@ -239,6 +300,7 @@ internal class DeleteAfterWatching(
 
     companion object {
         const val DefaultHoldMs = 24L * 60 * 60 * 1000
+        const val DefaultSkipHoldMs = 15_000L
     }
 }
 

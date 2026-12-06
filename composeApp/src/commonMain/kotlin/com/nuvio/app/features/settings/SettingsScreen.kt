@@ -715,6 +715,7 @@ private fun MobileSettingsScreen(
                     page = page,
                     onPageChange = onPageChange,
                 )
+                SettingsPage.Downloads -> downloadSettingsContent(isTablet = false)
                 SettingsPage.Streams -> streamsSettingsContent(
                     isTablet = false,
                 )
@@ -1146,6 +1147,7 @@ private fun TabletSettingsScreen(
                             page = page,
                             onPageChange = ::openInlinePage,
                         )
+                        SettingsPage.Downloads -> downloadSettingsContent(isTablet = true)
                         SettingsPage.Streams -> streamsSettingsContent(
                             isTablet = true,
                         )

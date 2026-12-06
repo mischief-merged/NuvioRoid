@@ -585,6 +585,7 @@ internal suspend fun planTripFill(
                     audioLanguage = qualityDefaults.audioLanguage,
                     runtimeMinutes = runtimeMin,
                     wanted = wanted,
+                    sizePreference = qualityDefaults.sizePreference,
                 ).filter { candidate ->
                     candidate.announcedSizeBytes()?.let { it < minBytes } != true
                 }
@@ -685,7 +686,7 @@ internal suspend fun buildAppTripFillPlan(
 ): TripFillPlan {
     DownloadsRepository.ensureLoaded()
     val freeBytes = shows.mapNotNull { DownloadsRepository.tripDestination(it.parentMetaId).freeBytes }.minOrNull()
-    val qualityDefaults = SeasonDownloadDefaultsRepository.load(profileId)
+    val qualityDefaults = DownloadProfilesRepository.choices(profileId, DownloadKind.Shows)
     val holdReason = LimitedConnections.hold.holdReasonFor(automatic = false)
     val offline = !NetworkStatusRepository.uiState.value.hasInternet
 
@@ -724,6 +725,7 @@ internal suspend fun buildAppTripFillPlan(
                 quality = qualityDefaults.quality,
                 maxBitrateMbps = qualityDefaults.maxBitrateMbps,
                 audioLanguage = qualityDefaults.audioLanguage,
+                sizePreference = qualityDefaults.sizePreference,
                 wanted = wanted,
             )
         },
@@ -755,6 +757,7 @@ internal class TripFillRunner(
     private val resume: (DownloadItem, Int?) -> Unit = { _, _ -> },
     private val destinationOf: ((TripShowCandidate) -> TripDestination)? = null,
     private val reloadCandidates: suspend (TripPlannedEpisode, SeasonDownloadDefaults) -> List<StreamItem> = { _, _ -> emptyList() },
+    private val onQueued: suspend (Int?, String, TripPlannedEpisode, SeasonDownloadDefaults) -> Unit = { _, _, _, _ -> },
 ) {
     private val lock = SynchronizedObject()
     private val slots = Semaphore(maxConcurrent.coerceAtLeast(1))
@@ -1096,6 +1099,7 @@ internal class TripFillRunner(
                 continue
             }
             ownedIds += ownedId
+            withContext(NonCancellable) { runCatching { onQueued(profileId, ownedId, planned, qualityDefaults) } }
 
             synchronized(budgetLock) {
                 queuedEstimatedBytesByKey[key] = candidateBytes
@@ -1247,6 +1251,7 @@ internal object TripFillHost {
             prepareStream = SeasonBatchDownloads::prepareStream,
             enqueue = { _, _, _ -> DownloadEnqueueResult.MissingUrl },
             enqueueOwned = DownloadsRepository::enqueueTripEpisode,
+            onQueued = ::recordTripDownloadSizeTarget,
             resume = DownloadsRepository::resumeTripEpisode,
             currentProfileId = {
                 DownloadsRepository.loadedProfile()?.takeIf { it == ProfileRepository.activeProfileId }
@@ -1258,7 +1263,7 @@ internal object TripFillHost {
                 val wanted = MetaDetailsRepository.fetch(planned.show.parentMetaType, planned.show.parentMetaId)
                     ?.wantedContent(planned.episode.seasonNumber, planned.episode.episodeNumber)
                 if (wanted == null) emptyList() else SeasonBatchDownloads.fetchStreamsForEpisode(
-                    planned.episode, defaults.quality, defaults.maxBitrateMbps, defaults.audioLanguage, wanted,
+                    planned.episode, defaults.quality, defaults.maxBitrateMbps, defaults.audioLanguage, wanted, defaults.sizePreference,
                 )
             },
             inspect = DownloadsRepository::inspectCompletedDownload,

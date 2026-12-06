@@ -417,6 +417,8 @@ plugins {
     alias(libs.plugins.kotlinxSerialization)
 }
 
+apply(from = "desktop-accessibility.gradle.kts")
+
 val supabaseProps = Properties().apply {
     val propsFile = rootProject.file("local.properties")
     if (propsFile.exists()) propsFile.inputStream().use { load(it) }

@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.requestFocus
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.performScrollTo
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.details.components.SeasonDownloadButton
+import com.nuvio.app.features.downloads.AutoDownloadMix
 import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloadRemoval
 import com.nuvio.app.features.downloads.AutoDownloadRule
@@ -40,6 +42,13 @@ import com.nuvio.app.features.downloads.AutoDownloadStatus
 import com.nuvio.app.features.downloads.SeasonBatchStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.downloads_auto_mix
+import nuvio.composeapp.generated.resources.downloads_auto_random
+import nuvio.composeapp.generated.resources.downloads_auto_part_count
+import nuvio.composeapp.generated.resources.downloads_auto_more
+import nuvio.composeapp.generated.resources.downloads_auto_fewer
+import nuvio.composeapp.generated.resources.downloads_auto_shuffle
+import nuvio.composeapp.generated.resources.downloads_auto_shuffle_saved
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.action_save
@@ -80,6 +89,15 @@ class AutoDownloadDialogTest {
         val saved = mutableListOf<Triple<String, Int, AutoDownloadScope>>()
         val turnedOff = mutableListOf<String>()
         val profiles = mutableListOf<Int>()
+
+        val savedMixes = mutableListOf<AutoDownloadMix>()
+        val shuffled = mutableListOf<Boolean>()
+        override fun saveMix(profileId: Int, meta: MetaDetails, mix: AutoDownloadMix, deleteAfterWatching: Boolean, shuffle: Boolean) {
+            profiles += profileId
+            savedMixes += mix
+            shuffled += shuffle
+            savedDeleteAfterWatching += deleteAfterWatching
+        }
 
         val savedDeleteAfterWatching = mutableListOf<Boolean>()
 
@@ -124,6 +142,50 @@ class AutoDownloadDialogTest {
         keepCount = 10,
         scope = AutoDownloadScope.LatestReleased,
     )
+
+    @Test
+    fun a_mix_saves_three_counts_up_to_twenty_for_the_original_profile() {
+        controller.rules.value = listOf(existingRule.copy(mix = AutoDownloadMix(1, 19, 9)))
+        showButton()
+        openDialog(Res.string.downloads_auto_button_on)
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_more, text(Res.string.downloads_auto_scope_latest))).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_more, text(Res.string.downloads_auto_scope_latest))).assertIsNotEnabled()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_more, text(Res.string.downloads_auto_random))).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_shuffle)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_shuffle_saved)).assertIsNotEnabled()
+        compose.runOnIdle { shownProfile = otherProfile }
+        compose.onNodeWithText(text(Res.string.action_save)).performClick()
+        assertEquals(listOf(AutoDownloadMix(1, 20, 10)), controller.savedMixes)
+        assertEquals(listOf(true), controller.shuffled)
+        assertEquals(listOf(profile), controller.profiles)
+    }
+
+    @Test
+    fun zero_turns_parts_off_and_an_empty_mix_cannot_be_saved() {
+        controller.rules.value = listOf(existingRule.copy(mix = AutoDownloadMix(nextUnwatched = 1)))
+        showButton()
+        openDialog(Res.string.downloads_auto_button_on)
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_fewer, text(Res.string.downloads_auto_scope_next))).performClick()
+        compose.onNodeWithText(text(Res.string.action_save)).assertIsNotEnabled()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_fewer, text(Res.string.downloads_auto_scope_next))).assertIsNotEnabled()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_more, text(Res.string.downloads_auto_random))).performClick()
+        compose.onNodeWithText(text(Res.string.action_save)).performClick()
+        assertEquals(listOf(AutoDownloadMix(randomRewatch = 1)), controller.savedMixes)
+    }
+
+    @Test
+    fun switching_to_a_mix_and_cancelling_saves_nothing() {
+        showButton()
+        openDialog(Res.string.downloads_auto_button)
+        compose.onNodeWithText(text(Res.string.downloads_auto_mix)).performScrollTo().performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_part_count, text(Res.string.downloads_auto_scope_next), 3)).assertExists()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_more, text(Res.string.downloads_auto_random))).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_shuffle)).performClick()
+        compose.onNodeWithText(text(Res.string.action_cancel)).performClick()
+        assertEquals(emptyList(), controller.savedMixes)
+        assertEquals(emptyList(), controller.shuffled)
+        assertEquals(emptyList(), controller.saved)
+    }
 
     @Test
     fun the_download_button_opens_a_menu_with_download_season_and_auto_download() {
