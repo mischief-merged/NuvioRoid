@@ -233,13 +233,20 @@ internal class SurpriseMeEngine(
                 var queuedDownloadId: String? = null
                 var blockedByStorage = false
                 var blockedByDisk = false
+                var considered = 0
 
-                for (stream in rankedStreams.take(MaxSourcesPerPick)) {
+                for (stream in rankedStreams) {
+                    if (considered >= MaxSourcesPerPick) break
                     if (store.profileId() != profileId || !store.isEnabled(profileId)) return
                     if (connectionHoldReason() != null) {
                         hitConnectionHold = true
                         break
                     }
+                    // A source the guard already rejected is not started again. A transient failure
+                    // stays retryable: only an oversized row, and sources it replaced, are skipped.
+                    val skipped = oversizedSurpriseSources(enrichedIdentity)
+                    if (stream.wasTried(skipped)) continue
+                    considered++
                     val prepared = try {
                         prepareStream(stream, episode)
                     } catch (error: CancellationException) {
@@ -249,10 +256,9 @@ internal class SurpriseMeEngine(
                     } ?: continue
                     val directUrl = prepared.playableDirectUrl?.trim()?.takeIf { it.isNotBlank() } ?: continue
                     if (!directUrl.isSupportedDownloadUrl() || !isPublicHost(directUrl)) continue
+                    if (prepared.wasTried(skipped)) continue
 
-                    val runtime = episode.runtimeMinutes
-                        ?: parseRuntimeMinutes(meta.runtime)?.takeIf { it > 0 }
-                        ?: if (episode.movie != null) DefaultMovieRuntimeMinutes else DefaultTripEpisodeRuntimeMinutes
+                    val runtime = surpriseRuntimeMinutes(episode, meta.runtime)
                     val estimatedBytes = usableSizeClaim(
                         stream = prepared,
                         isEpisode = episode.movie == null,
@@ -279,10 +285,12 @@ internal class SurpriseMeEngine(
                     if (store.profileId() != profileId || !store.isEnabled(profileId)) return
 
                     val downloadId = enqueuePick(profileId, enrichedCandidate, meta, episode, prepared)
-                    if (downloadId != null) {
-                        queuedDownloadId = downloadId
-                        break
-                    }
+                    if (downloadId == null) continue
+                    val queued = downloads().firstOrNull { it.id == downloadId }
+                    // The transfer already announced a far larger file. The next source replaces that row.
+                    if (queued != null && queued.rejectedAsTooLarge && queued.isReplaceableFailedSurprise()) continue
+                    queuedDownloadId = downloadId
+                    break
                 }
 
                 if (hitConnectionHold) break
@@ -748,6 +756,25 @@ internal class SurpriseMeEngine(
         if (checkStarted && isTitleStarted(identity)) return true
         return false
     }
+
+    /**
+     * Sources a surprise download must not start again. An oversized row contributes every source it
+     * tried. A later row contributes only the sources it replaced, so its own source can still be
+     * retried after a transient failure.
+     */
+    private fun oversizedSurpriseSources(identity: SurprisePickIdentity): Set<String> =
+        downloads().filter { item ->
+            item.surprisePick && (
+                identity.matchesId(item.parentMetaType, item.parentMetaId) ||
+                    identity.matchesId(null, item.videoId)
+                )
+        }.flatMap { item ->
+            if (item.rejectedAsTooLarge) {
+                item.triedSources + item.sourceIdentityKeys
+            } else {
+                item.triedSources.filterNot { it in item.sourceIdentityKeys }
+            }
+        }.toSet()
 
     private fun isAlreadyInDownloads(
         identity: SurprisePickIdentity,

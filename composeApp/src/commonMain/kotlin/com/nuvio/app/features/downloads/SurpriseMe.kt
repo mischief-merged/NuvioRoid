@@ -3,7 +3,11 @@ package com.nuvio.app.features.downloads
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
+import com.nuvio.app.features.details.parseRuntimeMinutes
+import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.WantedContent
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.tracking.TrackingLibraryTabKind
@@ -50,36 +54,10 @@ internal object SurpriseMe : SurpriseMeController {
         todayIsoDate = { CurrentDateProvider.todayIsoDate() },
         nowEpochMs = { DownloadsClock.nowEpochMs() },
         downloads = { DownloadsRepository.uiState.value.items },
-        seasonDefaults = SeasonDownloadDefaultsRepository::load,
-        fetchStreams = { episode, defaults, wanted ->
-            SeasonBatchDownloads.fetchStreamsForEpisode(
-                episode = episode,
-                quality = defaults.quality,
-                maxBitrateMbps = defaults.maxBitrateMbps,
-                audioLanguage = defaults.audioLanguage,
-                wanted = wanted,
-            )
-        },
+        seasonDefaults = ::surpriseSeasonDefaults,
+        fetchStreams = ::fetchSurpriseStreams,
         prepareStream = SeasonBatchDownloads::prepareStream,
-        enqueuePick = { profileId, candidate, meta, episode, stream ->
-            val movie = episode.movie
-            DownloadsRepository.enqueueSurprisePick(
-                contentType = movie?.metaType ?: meta.type,
-                videoId = episode.videoId,
-                parentMetaId = movie?.metaId ?: meta.id,
-                parentMetaType = movie?.metaType ?: meta.type,
-                title = movie?.title ?: meta.name.ifBlank { candidate.title },
-                logo = movie?.logo ?: meta.logo ?: candidate.logo,
-                poster = movie?.poster ?: meta.poster ?: candidate.poster,
-                background = movie?.background ?: meta.background ?: candidate.background,
-                seasonNumber = episode.seasonNumber.takeIf { movie == null },
-                episodeNumber = episode.episodeNumber.takeIf { movie == null },
-                episodeTitle = episode.title,
-                episodeThumbnail = episode.thumbnail,
-                stream = stream,
-                profileId = profileId,
-            )
-        },
+        enqueuePick = ::enqueueSurpriseFromProfile,
         hideOnTrakt = { profileId, contentType, pathId ->
             TraktRecommendationsRepository.hideRecommendation(profileId, contentType, pathId)
         },
@@ -450,4 +428,62 @@ internal object SurpriseMe : SurpriseMeController {
     private const val PollIntervalMs = 10L * 60 * 1000
     private const val SkipToastDurationMs = 10_000L
     private const val PlaybackRefillDelayMs = 5_000L
+}
+
+/** The automatic-download profile, including a separate one. Older saved choices stay that profile until one is set. */
+internal fun surpriseSeasonDefaults(profileId: Int): SeasonDownloadDefaults =
+    DownloadProfilesRepository.choices(profileId, DownloadKind.Automatic)
+
+/**
+ * The running time Surprise me already uses for its size estimate. The oversize guard has to use the
+ * same figure, or a bitrate limit would judge a different film from the one the estimate allowed.
+ */
+internal fun surpriseRuntimeMinutes(episode: SeasonBatchEpisode, metaRuntime: String?): Int =
+    episode.runtimeMinutes?.takeIf { it > 0 }
+        ?: parseRuntimeMinutes(metaRuntime)?.takeIf { it > 0 }
+        ?: if (episode.movie != null) SurpriseMeEngine.DefaultMovieRuntimeMinutes else DefaultTripEpisodeRuntimeMinutes
+
+/** Ranks with the automatic profile's size range. A legacy choice with no range keeps its old order. */
+internal suspend fun fetchSurpriseStreams(
+    episode: SeasonBatchEpisode,
+    defaults: SeasonDownloadDefaults,
+    wanted: WantedContent,
+): List<StreamItem> = SeasonBatchDownloads.fetchStreamsForEpisode(
+    episode = episode,
+    quality = defaults.quality,
+    maxBitrateMbps = defaults.maxBitrateMbps,
+    audioLanguage = defaults.audioLanguage,
+    wanted = wanted,
+    sizePreference = defaults.sizePreference,
+)
+
+/** Queues one surprise source with the same oversize guard an automatic download uses. */
+internal fun enqueueSurpriseFromProfile(
+    profileId: Int,
+    candidate: SurpriseCandidate,
+    meta: MetaDetails,
+    episode: SeasonBatchEpisode,
+    stream: StreamItem,
+): String? {
+    val movie = episode.movie
+    val choices = surpriseSeasonDefaults(profileId)
+    return DownloadsRepository.enqueueSurprisePick(
+        contentType = movie?.metaType ?: meta.type,
+        videoId = episode.videoId,
+        parentMetaId = movie?.metaId ?: meta.id,
+        parentMetaType = movie?.metaType ?: meta.type,
+        title = movie?.title ?: meta.name.ifBlank { candidate.title },
+        logo = movie?.logo ?: meta.logo ?: candidate.logo,
+        poster = movie?.poster ?: meta.poster ?: candidate.poster,
+        background = movie?.background ?: meta.background ?: candidate.background,
+        seasonNumber = episode.seasonNumber.takeIf { movie == null },
+        episodeNumber = episode.episodeNumber.takeIf { movie == null },
+        episodeTitle = episode.title,
+        episodeThumbnail = episode.thumbnail,
+        stream = stream,
+        profileId = profileId,
+        stopIfFarTooLarge = true,
+        maxBitrateMbps = choices.maxBitrateMbps,
+        knownRuntimeMinutes = surpriseRuntimeMinutes(episode, meta.runtime),
+    )
 }

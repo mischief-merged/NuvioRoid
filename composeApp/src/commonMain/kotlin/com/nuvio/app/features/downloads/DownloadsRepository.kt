@@ -1049,6 +1049,9 @@ object DownloadsRepository {
         episodeThumbnail: String?,
         stream: StreamItem,
         profileId: Int,
+        stopIfFarTooLarge: Boolean = true,
+        maxBitrateMbps: Int? = null,
+        knownRuntimeMinutes: Int? = null,
     ): String? {
         ensureLoaded()
         return synchronized(stateLock) {
@@ -1056,14 +1059,7 @@ object DownloadsRepository {
             // A failed surprise pick with no partial and no finished file can be replaced.
             // A partial, a finished file, or someone else's download stays where it is.
             val reusableFailedIds = _uiState.value.items.mapNotNullTo(mutableSetOf()) { item ->
-                item.id.takeIf {
-                    item.logicalContentKey == logicalKey &&
-                        item.surprisePick &&
-                        item.status == DownloadStatus.Failed &&
-                        !item.hasTripPartial &&
-                        item.localFileUri == null &&
-                        !item.awaitingCheck
-                }
+                item.id.takeIf { item.logicalContentKey == logicalKey && item.isReplaceableFailedSurprise() }
             }
             val result = enqueueFromStreamLocked(
                 contentType = contentType,
@@ -1083,6 +1079,9 @@ object DownloadsRepository {
                 expectedProfileId = profileId,
                 onlyIfAbsent = true,
                 allowedExistingIds = reusableFailedIds,
+                stopIfFarTooLarge = stopIfFarTooLarge,
+                maxBitrateMbps = maxBitrateMbps,
+                knownRuntimeMinutes = knownRuntimeMinutes,
             )
             if (result != DownloadEnqueueResult.Started && result != DownloadEnqueueResult.Replaced) {
                 return@synchronized null
@@ -4098,6 +4097,14 @@ object DownloadsRepository {
         isVerifiedCompletedStatus() &&
             (backend.locate(this) as? FileLookup.Found)?.uri != null
 }
+
+/** A failed surprise download with nothing saved can be replaced by the next source. */
+internal fun DownloadItem.isReplaceableFailedSurprise(): Boolean =
+    surprisePick &&
+        status == DownloadStatus.Failed &&
+        !hasTripPartial &&
+        localFileUri == null &&
+        !awaitingCheck
 
 private class ActiveTransfer {
     val checkJob = Job()
