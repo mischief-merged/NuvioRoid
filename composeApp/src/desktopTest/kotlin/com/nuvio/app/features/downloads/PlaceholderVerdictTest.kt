@@ -211,6 +211,75 @@ class PlaceholderVerdictTest {
         assertFalse(announcedSizeIsFarBelowClaim(5 * gb, 9_530_000_000L))
     }
 
+    @Test
+    fun an_announced_total_far_above_a_claim_is_caught_and_a_quarter_over_is_not() {
+        val claim = 8_500_000_000L
+        val limit = (claim.toDouble() * OversizeTolerance).toLong()
+        assertTrue(announcedSizeIsFarAboveClaim(31_600_000_000L, claim))
+        assertTrue(announcedSizeIsFarAboveClaim(limit + 1, claim))
+        assertFalse(announcedSizeIsFarAboveClaim(limit, claim))
+        // 8.5 GiB against a claim of 8.5 GB is container and unit rounding, not another file.
+        assertFalse(announcedSizeIsFarAboveClaim((8.5 * 1024.0 * 1024.0 * 1024.0).toLong(), claim))
+        assertFalse(announcedSizeIsFarAboveClaim(claim, claim))
+        assertFalse(announcedSizeIsFarAboveClaim(null, claim))
+        assertFalse(announcedSizeIsFarAboveClaim(31_600_000_000L, null))
+        assertFalse(announcedSizeIsFarAboveClaim(0L, claim))
+    }
+
+    @Test
+    fun a_rounded_listing_is_judged_from_the_top_of_the_precision_it_was_written_in() {
+        fun listed(text: String) = listedSizeFromSourceText("Film", text)!!
+        fun farAbove(text: String, announced: Long): Boolean {
+            val size = listed(text)
+            return announcedSizeIsFarAboveClaim(announced, size.bytes, size.upperBytes)
+        }
+        // One decimal gigabyte: "0.1 GB" can stand for 0.15 GB, and the quarter sits on that.
+        assertEquals(150_000_000L, listed("[💾 0.1 GB]").upperBytes)
+        assertFalse(farAbove("[💾 0.1 GB]", 140_000_000L))
+        val tenthTop = (150_000_000L.toDouble() * OversizeTolerance).toLong()
+        assertFalse(farAbove("[💾 0.1 GB]", tenthTop))
+        assertTrue(farAbove("[💾 0.1 GB]", tenthTop + 1))
+        // Two decimal gigabytes. "0.01" can stand for 0.015; "0.10" is a tighter writing of 0.1.
+        assertEquals(15_000_000L, listed("[💾 0.01 GB]").upperBytes)
+        assertFalse(farAbove("[💾 0.01 GB]", 14_000_000L))
+        val hundredthTop = (15_000_000L.toDouble() * OversizeTolerance).toLong()
+        assertFalse(farAbove("[💾 0.01 GB]", hundredthTop))
+        assertTrue(farAbove("[💾 0.01 GB]", hundredthTop + 1))
+        assertEquals(105_000_000L, listed("[💾 0.10 GB]").upperBytes)
+        assertTrue(farAbove("[💾 0.10 GB]", 140_000_000L))
+        // One decimal megabyte: 1.5 MB can stand for 1.55 MB.
+        assertEquals(1_550_000L, listed("[💾 1.5 MB]").upperBytes)
+        assertFalse(farAbove("[💾 1.5 MB]", 1_900_000L))
+        val oneDecimalMbTop = (1_550_000L.toDouble() * OversizeTolerance).toLong()
+        assertFalse(farAbove("[💾 1.5 MB]", oneDecimalMbTop))
+        assertTrue(farAbove("[💾 1.5 MB]", oneDecimalMbTop + 1))
+        // Two decimal megabytes: 10.25 MB can stand for 10.255 MB.
+        assertEquals(10_255_000L, listed("[💾 10.25 MB]").upperBytes)
+        assertFalse(farAbove("[💾 10.25 MB]", 12_815_000L))
+        val twoDecimalMbTop = (10_255_000L.toDouble() * OversizeTolerance).toLong()
+        assertFalse(farAbove("[💾 10.25 MB]", twoDecimalMbTop))
+        assertTrue(farAbove("[💾 10.25 MB]", twoDecimalMbTop + 1))
+        // "100 MB" is the same count as "0.1 GB" and a much tighter writing.
+        assertEquals(100_000_000L, listed("[💾 100 MB]").bytes)
+        assertEquals(100_500_000L, listed("[💾 100 MB]").upperBytes)
+        assertTrue(farAbove("[💾 100 MB]", 140_000_000L))
+        // A comma is the same precision as a point.
+        assertEquals(150_000_000L, listed("[💾 0,1 GB]").upperBytes)
+    }
+
+    @Test
+    fun an_announced_total_far_above_the_bitrate_limit_needs_a_known_runtime() {
+        // 10 Mbps over 2 hours is 9 GB. A quarter over that is still allowed.
+        val cap = 11_250_000_000L
+        assertTrue(announcedSizeIsFarAboveBitrate(31_600_000_000L, 10, 120))
+        assertTrue(announcedSizeIsFarAboveBitrate(cap + 1, 10, 120))
+        assertFalse(announcedSizeIsFarAboveBitrate(cap, 10, 120))
+        assertFalse(announcedSizeIsFarAboveBitrate(9_000_000_000L, 10, 120))
+        assertFalse(announcedSizeIsFarAboveBitrate(31_600_000_000L, 10, null))
+        assertFalse(announcedSizeIsFarAboveBitrate(31_600_000_000L, 10, 0))
+        assertFalse(announcedSizeIsFarAboveBitrate(31_600_000_000L, null, 120))
+    }
+
     // Words
 
     @Test

@@ -14,7 +14,6 @@ import kotlin.math.round
  */
 
 private const val Kilo = 1000.0
-private const val Kibi = 1024.0
 
 /** A size smaller than this is not the size of a video file. */
 private const val SmallestClaimBytes = 1_000_000L
@@ -50,56 +49,111 @@ private val PackMarker = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-/** One size found in a text: [bytes], and whether the text marks it as the size of the file. */
-private class SizeMention(val bytes: Long, val marked: Boolean)
+/**
+ * One size found in a text. [bytes] is the figure as written. [upperBytes] is the largest size that
+ * figure can stand for: a listed "0.1 GB" is rounded, so it can be anything up to 0.15 GB.
+ */
+private class SizeMention(val bytes: Long, val upperBytes: Long, val marked: Boolean)
 
-private fun unitBytes(unit: String): Double = when (unit.lowercase()) {
-    "mb" -> Kilo * Kilo
-    "gb" -> Kilo * Kilo * Kilo
-    "tb" -> Kilo * Kilo * Kilo * Kilo
-    "mib" -> Kibi * Kibi
-    "gib" -> Kibi * Kibi * Kibi
-    "tib" -> Kibi * Kibi * Kibi * Kibi
-    else -> 0.0
+/** A size read from a listing, and the top of the range that writing can mean. */
+internal class ListedSize(val bytes: Long, val upperBytes: Long)
+
+private fun unitScale(unit: String): Long = when (unit.lowercase()) {
+    "mb" -> 1_000_000L
+    "gb" -> 1_000_000_000L
+    "tb" -> 1_000_000_000_000L
+    "mib" -> 1024L * 1024L
+    "gib" -> 1024L * 1024L * 1024L
+    "tib" -> 1024L * 1024L * 1024L * 1024L
+    else -> 0L
+}
+
+private fun tenTo(places: Int): Long {
+    var value = 1L
+    repeat(places) { value *= 10L }
+    return value
+}
+
+/** ceil(a * b / d) for positive numbers, without overflowing the product. */
+private fun ceilMulDiv(a: Long, b: Long, d: Long): Long {
+    val whole = b / d
+    val remainder = b % d
+    val extra = if (remainder == 0L) 0L else (a * remainder + d - 1L) / d
+    return a * whole + extra
+}
+
+/**
+ * The largest whole-byte size [rawNumber] can stand for at the precision it was written in.
+ * "0.1" can be anything up to 0.15 of the unit; "0.10" only up to 0.105; "100" up to 100.5.
+ */
+private fun roundingUpperBytes(rawNumber: String, scale: Long): Long {
+    val normalized = rawNumber.replace(',', '.')
+    val dot = normalized.indexOf('.')
+    val decimals = if (dot < 0) 0 else (normalized.length - dot - 1).coerceAtLeast(0)
+    val digits = normalized.replace(".", "").toLongOrNull() ?: return scale
+    val numer = 2L * digits + 1L
+    val denom = 2L * tenTo(decimals)
+    return ceilMulDiv(numer, scale, denom)
 }
 
 private fun mentionsIn(text: String): List<SizeMention> = SizeToken.findAll(text).mapNotNull { match ->
-    val number = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return@mapNotNull null
-    val bytes = (number * unitBytes(match.groupValues[2])).toLong()
+    val raw = match.groupValues[1]
+    val number = raw.replace(',', '.').toDoubleOrNull() ?: return@mapNotNull null
+    val scale = unitScale(match.groupValues[2])
+    if (scale <= 0L) return@mapNotNull null
+    val bytes = (number * scale.toDouble()).toLong()
     if (bytes !in SmallestClaimBytes..LargestClaimBytes) return@mapNotNull null
     val before = text.substring((match.range.first - 12).coerceAtLeast(0), match.range.first)
         .trimEnd('[', '(', ' ', '\t', '\uFE0F')
     val marked = before.endsWith(DiskSymbol) || SizeWordBefore.containsMatchIn(before)
-    SizeMention(bytes, marked)
+    SizeMention(bytes, roundingUpperBytes(raw, scale).coerceAtLeast(bytes), marked)
 }.toList()
 
-/**
- * The size in bytes that [text] states for a file, or null. A size marked with a disk symbol or the
- * word "size" wins over unmarked ones; with no marked size, a single size (however often it is
- * written) is the claim. Several different sizes with no mark to tell them apart claim nothing.
- * Decimal units (GB, MB) count 1000, binary ones (GiB, MiB) 1024, as the source wrote them.
- */
-internal fun parseClaimedSizeBytes(text: String?): Long? {
+/** The one size [text] is claiming, or null when the text names none or names several. */
+private fun chosenMention(text: String?): SizeMention? {
     if (text.isNullOrBlank()) return null
     val mentions = mentionsIn(text)
-    val marked = mentions.filter { it.marked }.map { it.bytes }.distinct()
-    if (marked.size == 1) return marked.single()
-    if (marked.size > 1) return null
-    return mentions.map { it.bytes }.distinct().singleOrNull()
+    val marked = mentions.filter { it.marked }
+    val pool = when {
+        marked.isEmpty() -> mentions
+        marked.map { it.bytes }.distinct().size == 1 -> marked
+        else -> return null
+    }
+    if (pool.map { it.bytes }.distinct().size != 1) return null
+    // The same count written more than once keeps the coarser precision, which is the range a file can still match.
+    return pool.maxByOrNull { it.upperBytes }
 }
+
+/**
+ * The size [text] states for a file, or null. A size marked with a disk symbol or the word "size"
+ * wins over unmarked ones; with no marked size, a single size (however often it is written) is the
+ * claim. Several different sizes with no mark to tell them apart claim nothing. Decimal units
+ * (GB, MB) count 1000, binary ones (GiB, MiB) 1024, as the source wrote them. The upper bound is
+ * the largest size that writing can stand for.
+ */
+internal fun parseListedSize(text: String?): ListedSize? {
+    val mention = chosenMention(text) ?: return null
+    return ListedSize(mention.bytes, mention.upperBytes)
+}
+
+internal fun parseClaimedSizeBytes(text: String?): Long? = parseListedSize(text)?.bytes
 
 /** Whether [text] describes a pack of files, whose stated size is not the size of one file. */
 internal fun looksLikePack(text: String?): Boolean = !text.isNullOrBlank() && PackMarker.containsMatchIn(text)
 
 /**
- * The size a source claims in its title and description. Null when they state none, are not clear
- * about which size is the file's, or describe a pack, where the size is that of the whole pack.
+ * The size a source's title and description state, with the top of the range that writing can mean.
+ * Null when they state none, are not clear about which size is the file's, or describe a pack.
  */
-internal fun claimedSizeFromSourceText(title: String?, subtitle: String?): Long? {
+internal fun listedSizeFromSourceText(title: String?, subtitle: String?): ListedSize? {
     val text = listOfNotNull(title, subtitle).joinToString("\n")
     if (looksLikePack(text)) return null
-    return parseClaimedSizeBytes(text)
+    return parseListedSize(text)
 }
+
+/** The size a source claims in its title and description, or null when that claim is not clear. */
+internal fun claimedSizeFromSourceText(title: String?, subtitle: String?): Long? =
+    listedSizeFromSourceText(title, subtitle)?.bytes
 
 /**
  * The fastest an episode can plausibly be encoded: 40 Mbit/s, above the best 1080p remux. A claim for
@@ -143,6 +197,16 @@ internal fun DownloadItem.claimedSizeBytes(runtimeMinutes: Int? = null): Long? {
     if (looksLikePack(listOfNotNull(streamTitle, streamSubtitle).joinToString("\n"))) return null
     val claim = expectedSizeBytes?.takeIf { it > 0L } ?: claimedSizeFromSourceText(streamTitle, streamSubtitle) ?: return null
     return claim.takeIf { !isEpisode || isPlausibleForOneEpisode(it, runtimeMinutes) }
+}
+
+/**
+ * The size a far-above check measures against. When the claim is a rounded listing, that is the
+ * largest size the figure can stand for. An exact count that the listing does not name is used as it is.
+ */
+internal fun DownloadItem.oversizeBasisBytes(runtimeMinutes: Int? = null): Long? {
+    val claimed = claimedSizeBytes(runtimeMinutes) ?: return null
+    val listed = listedSizeFromSourceText(streamTitle, streamSubtitle)
+    return if (listed != null && listed.bytes == claimed) listed.upperBytes else claimed
 }
 
 /** The claim of a source as a size for a sentence: "9.5 GB", in the units the source wrote its size in. */

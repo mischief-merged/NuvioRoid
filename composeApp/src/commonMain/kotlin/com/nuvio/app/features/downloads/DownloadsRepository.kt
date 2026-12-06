@@ -184,6 +184,12 @@ object DownloadsRepository {
     // The transfer that currently owns each download. A transfer that was paused, replaced or removed
     // is no longer in this map, so whatever it reports afterwards is ignored.
     private val activeTransfers = mutableMapOf<String, ActiveTransfer>()
+    /**
+     * The partial that an announced-size rejection still has to move to the Trash, copied when the
+     * transfer was given up. A later restart uses a different partial, so this copy stays the rejected
+     * file. Touched only under [stateLock]. The move itself never runs under that lock.
+     */
+    private val partialsPendingTrash = mutableMapOf<String, DownloadItem>()
     // Kept separately: a failed record write must survive a pause, a failed delete or a profile change.
     private val pendingFinishedRecords = mutableMapOf<String, ActiveTransfer>()
     internal val rateTracker = DownloadRateTracker()
@@ -422,6 +428,7 @@ object DownloadsRepository {
         loadedProfileId = null
         catalogGeneration += 1L
         pendingTripRecovery = null
+        partialsPendingTrash.clear()
         baseline = emptyList()
         baseRevision = 0L
         _hasUnseenCompleted.value = false
@@ -766,6 +773,10 @@ object DownloadsRepository {
         expectedProfileId: Int? = null,
         onlyIfAbsent: Boolean = false,
         allowedExistingIds: Set<String> = emptySet(),
+        /** Stop when the announced file is far above the stated size or [maxBitrateMbps]. A hand-picked source leaves this off. */
+        stopIfFarTooLarge: Boolean = false,
+        maxBitrateMbps: Int? = null,
+        knownRuntimeMinutes: Int? = null,
     ): DownloadEnqueueResult {
         ensureLoaded()
         return synchronized(stateLock) {
@@ -789,6 +800,9 @@ object DownloadsRepository {
                 expectedProfileId = expectedProfileId,
                 onlyIfAbsent = onlyIfAbsent,
                 allowedExistingIds = allowedExistingIds,
+                stopIfFarTooLarge = stopIfFarTooLarge,
+                maxBitrateMbps = maxBitrateMbps,
+                knownRuntimeMinutes = knownRuntimeMinutes,
             )
         }
     }
@@ -813,6 +827,9 @@ object DownloadsRepository {
         expectedProfileId: Int? = null,
         onlyIfAbsent: Boolean = false,
         allowedExistingIds: Set<String> = emptySet(),
+        stopIfFarTooLarge: Boolean = false,
+        maxBitrateMbps: Int? = null,
+        knownRuntimeMinutes: Int? = null,
     ): DownloadEnqueueResult {
         if (expectedProfileId != null && (loadedProfileId != expectedProfileId ||
                 com.nuvio.app.features.profiles.ProfileRepository.activeProfileId != expectedProfileId)) {
@@ -927,10 +944,15 @@ object DownloadsRepository {
             sourceBingeGroup = stream.behaviorHints.bingeGroup?.trim()?.takeIf { it.isNotEmpty() },
             sourceDebridResolved = stream.debridResolved,
             sourceClientResolve = stream.toDownloadClientResolve(),
+            knownRuntimeMinutes = knownRuntimeMinutes?.takeIf { it > 0 },
+            maxBitrateMbps = maxBitrateMbps?.takeIf { it > 0 },
+            stopIfFarTooLarge = stopIfFarTooLarge,
         )
 
         // The size the source claims for the selected file, where that is established (see SourceSizeClaim).
-        val claimed = usableSizeClaim(stream, item.isEpisode, runtimeMinutesOf(item))
+        // Only details already loaded decide that claim. The runtime saved for the bitrate check is not
+        // a new reason to keep or drop it.
+        val claimed = usableSizeClaim(stream, item.isEpisode, downloadRuntimeLookup(item))
         val queued = item.copy(expectedSizeBytes = claimed)
 
         currentItems.add(0, queued)
@@ -1254,6 +1276,115 @@ object DownloadsRepository {
 
     fun retryDownload(downloadId: String) {
         resumeDownload(downloadId)
+    }
+
+    /**
+     * The user chose to fetch a source the size check stopped. The same source starts again, and a
+     * large announced total does not stop it this time. The row already shows that size. The restart
+     * writes a new partial: a trash of the rejected file may already have copied the old name.
+     */
+    fun acceptOversizedDownload(downloadId: String) {
+        ensureLoaded()
+        synchronized(stateLock) {
+            val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+            if (item.status != DownloadStatus.Failed || !item.rejectedAsTooLarge) return
+            val rejectedKey = item.partialFileKey?.takeIf { it.isNotBlank() }
+            val keptRejected = rejectedKey?.let { key ->
+                KeptPartialFile(
+                    fileName = item.activePartialFileName,
+                    partialFileKey = key,
+                    locationId = item.locationId,
+                    bytes = item.downloadedBytes.coerceAtLeast(0L),
+                )
+            }
+            val superseded = if (
+                keptRejected != null &&
+                item.supersededPartials.none { it.partialFileKey == keptRejected.partialFileKey }
+            ) {
+                item.supersededPartials + keptRejected
+            } else {
+                item.supersededPartials
+            }
+            val reset = item.copy(
+                status = DownloadStatus.Downloading,
+                errorMessage = null,
+                failureKind = null,
+                autoDownloadStop = null,
+                waitingSizeBytes = null,
+                pausedByFolder = false,
+                pausedByConnection = false,
+                pausedByFreeSpace = false,
+                stopIfFarTooLarge = false,
+                rejectedAsTooLarge = false,
+                noWorkingSourceFound = false,
+                partialFileName = item.partialNameForAnotherAttempt(),
+                partialFileKey = null,
+                downloadedBytes = 0L,
+                sourceETag = null,
+                sourceLastModified = null,
+                pendingLinkVerification = false,
+                supersededPartials = superseded,
+                updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+            )
+            replaceItem(reset)
+            persist()
+            startDownload(reset)
+        }
+    }
+
+    /**
+     * The caller holds the state lock. When an announced-size rejection still has to move this partial,
+     * the restart writes a different one. The stored copy stays the file to move.
+     */
+    private fun DownloadItem.withoutPendingRejectedPartial(): DownloadItem {
+        val pending = partialsPendingTrash[id] ?: return this
+        if (!usesPartial(pending)) return this
+        val rejectedKey = partialFileKey?.takeIf { it.isNotBlank() }
+        val keptRejected = rejectedKey?.let { key ->
+            KeptPartialFile(
+                fileName = activePartialFileName,
+                partialFileKey = key,
+                locationId = locationId,
+                bytes = downloadedBytes.coerceAtLeast(0L),
+            )
+        }
+        val superseded = if (
+            keptRejected != null &&
+            supersededPartials.none { it.partialFileKey == keptRejected.partialFileKey }
+        ) {
+            supersededPartials + keptRejected
+        } else {
+            supersededPartials
+        }
+        return copy(
+            partialFileName = partialNameForAnotherAttempt(),
+            partialFileKey = null,
+            downloadedBytes = 0L,
+            sourceETag = null,
+            sourceLastModified = null,
+            pendingLinkVerification = false,
+            supersededPartials = superseded,
+        )
+    }
+
+    /** A partial name this download is not already using, so a restart does not resume the rejected file. */
+    private fun DownloadItem.partialNameForAnotherAttempt(): String {
+        val destination = fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "download" }
+        val dot = destination.lastIndexOf('.')
+        val base = if (dot > 0) destination.substring(0, dot) else destination
+        val extension = if (dot > 0) destination.substring(dot) else ""
+        val taken = buildSet {
+            add(activePartialFileName)
+            add("$destination.part")
+            partialFileName?.takeIf { it.isNotBlank() }?.let { add(it) }
+            supersededPartials.forEach { add(it.fileName) }
+        }
+        for (n in 2..999) {
+            val candidate = "$base ($n)$extension.part"
+            if (candidate !in taken) return candidate
+        }
+        val fallback = "$base ($id)$extension.part"
+        return if (fallback !in taken) fallback else "$fallback.part"
     }
 
     /**
@@ -1841,7 +1972,15 @@ object DownloadsRepository {
             )
         }
 
-    private fun startDownload(item: DownloadItem, attempt: Int = 1): Unit = synchronized(stateLock) {
+    private fun startDownload(requested: DownloadItem, attempt: Int = 1): Unit = synchronized(stateLock) {
+        // Any restart, including "Try source again", must not write a partial that an announced-size
+        // rejection still has to move. The copy taken at rejection keeps that file.
+        val item = requested.withoutPendingRejectedPartial().also { next ->
+            if (next !== requested) {
+                replaceItem(next)
+                persist()
+            }
+        }
         // An unavailable or moving folder is not a missing published file. Its address and bytes stay saved.
         if (item.awaitingCheck && backend.heldByFolder(item)) {
             mutateItem(item.id) { it.copy(
@@ -1938,7 +2077,11 @@ object DownloadsRepository {
                         }
                     }
                 },
-                onFinished = { finishing.end(transfer) },
+                onFinished = {
+                    finishing.end(transfer)
+                    // The writer has closed the file. A move that could not happen while it was open is tried again.
+                    retryTrashOfAnnouncedRejection(item.id)
+                },
                 onPublished = { uri, size, key -> rememberPublished(item.id, transfer, uri, size, key) },
                 // A connection hold or quit either came first, or sees this work finishing and leaves it.
                 mayPublish = {
@@ -2041,9 +2184,13 @@ object DownloadsRepository {
             ),
             { downloadedBytes, totalBytes ->
                 var blockedMidTransfer = false
+                var trashAnnouncedPartial: DownloadItem? = null
                 ifCurrent(item.id, transfer) {
                     val currentItem = _uiState.value.items.firstOrNull { it.id == item.id } ?: item
-                    if (failIfAnnouncedAsPlaceholder(currentItem, totalBytes)) return@ifCurrent
+                    if (failIfAnnouncedSizeRejectsSource(currentItem, totalBytes)) {
+                        trashAnnouncedPartial = partialsPendingTrash[item.id]
+                        return@ifCurrent
+                    }
                     val now = DownloadsClock.nowEpochMs()
                     val normalizedBytes = downloadedBytes.coerceAtLeast(0L)
                     if (backend.isConnected(currentItem)) {
@@ -2116,6 +2263,9 @@ object DownloadsRepository {
                         NetworkStatusRepository.onTrafficObserved(currentItem.sourceUrl)
                     }
                 }
+                // The state check has returned. On a real transfer this runs on the download thread, not under
+                // the state lock. The partial was closed before the size was reported, so it can be moved.
+                trashAnnouncedPartial?.let { backend.removeActivePartialOf(it) }
                 if (blockedMidTransfer) notifyStorageLimitBlocked()
             },
             { localFileUri, totalBytes ->
@@ -2531,27 +2681,37 @@ object DownloadsRepository {
 
     /**
      * Gives up a transfer whose server announced, before sending anything, a total far below the size
-     * the source claimed: it is a placeholder, and downloading it all would only waste the time. The
-     * download fails as a bad file, so a season or an automatic download goes on to the next source
-     * and a single download shows the reason with "Choose another source". Called under the state
-     * lock for a transfer that still owns the download. True when the transfer was ended.
+     * the source claimed, absurdly small for the running time, or, when this download asked for it,
+     * far above that size or the saved bitrate limit. The download fails as a bad file, so a season or
+     * an automatic download goes on to the next source. A total far above is also marked so the row can
+     * offer to fetch that source anyway. Called under the state lock for a transfer that still owns the
+     * download. True when the transfer was ended. The partial is not moved here: the caller moves it
+     * once this lock is released.
      */
-    private fun failIfAnnouncedAsPlaceholder(item: DownloadItem, announcedBytes: Long?): Boolean {
+    private fun failIfAnnouncedSizeRejectsSource(item: DownloadItem, announcedBytes: Long?): Boolean {
         if (announcedBytes == null || announcedBytes <= 0L) return false
         val runtime = runtimeMinutesOf(item)
         val claimed = item.claimedSizeBytes(runtime)
-        // No length is known yet at the start, so only what needs none decides: a total far below a
-        // claim that describes the file, or a total that is absurdly small for the running time. A low
-        // bitrate in between is judged on the finished file, whose own length can say it is complete.
+        val basis = item.oversizeBasisBytes(runtime)
+        // No length of the file is known yet, so a modest bitrate is judged later, on the finished file.
+        // A total far above the stated size is preferred to the bitrate limit when both apply.
+        val aboveBitrate = item.stopIfFarTooLarge && item.maxBitrateMbps != null && runtime != null &&
+            announcedSizeIsFarAboveBitrate(announcedBytes, item.maxBitrateMbps, runtime)
         val reason = when {
             claimed != null && announcedSizeIsFarBelowClaim(announcedBytes, claimed) ->
                 PlaceholderReason.SizeBelowClaim(announcedBytes, claimed)
             runtime != null && isAbsurdlySmallForRuntime(announcedBytes, runtime) ->
                 PlaceholderReason.TooSmallForRuntime(announcedBytes, runtime)
+            item.stopIfFarTooLarge && claimed != null && announcedSizeIsFarAboveClaim(announcedBytes, claimed, basis) ->
+                PlaceholderReason.SizeAboveClaim(announcedBytes, claimed)
+            aboveBitrate -> PlaceholderReason.AboveBitrateLimit(announcedBytes, runtime!!, item.maxBitrateMbps!!)
             else -> return false
         }
+        val tooLarge = reason is PlaceholderReason.SizeAboveClaim || reason is PlaceholderReason.AboveBitrateLimit
         removeTransfer(item.id)?.cancel()
-        if (!item.tripFill) backend.removeActivePartialOf(item)
+        // Copied now, while this partial is still the one the transfer created. A restart must not
+        // replace this copy with the file it goes on to write.
+        if (!item.tripFill) partialsPendingTrash[item.id] = item
         mutateItem(item.id) { current ->
             if (current.status != DownloadStatus.Downloading) {
                 current
@@ -2561,12 +2721,46 @@ object DownloadsRepository {
                         totalBytes = if (current.tripFill && current.downloadedBytes > 0L) current.totalBytes else announcedBytes,
                         downloadedBytes = if (current.tripFill) current.downloadedBytes else 0L,
                         waitingSizeBytes = null,
+                        rejectedAsTooLarge = tooLarge,
                     )
             }
         }
         resumeWaitingForStorageLimitLocked()
         return true
     }
+
+    /**
+     * Moves the partial copied when the announced size was rejected. A restart that is already writing
+     * that same partial is left alone. Never holds the state lock across the move.
+     */
+    private fun retryTrashOfAnnouncedRejection(downloadId: String) {
+        val snapshot = synchronized(stateLock) {
+            val pending = partialsPendingTrash[downloadId] ?: return
+            val current = _uiState.value.items.firstOrNull { it.id == downloadId }
+            if (current?.tripFill == true) {
+                partialsPendingTrash.remove(downloadId)
+                return
+            }
+            // The live transfer resumed this file. Moving it would take the bytes it is writing.
+            if (current != null && current.usesPartial(pending) && current.status != DownloadStatus.Failed) {
+                partialsPendingTrash.remove(downloadId)
+                return
+            }
+            pending
+        }
+        val moved = backend.removeActivePartialOf(snapshot)
+        if (!moved) return
+        synchronized(stateLock) {
+            val pending = partialsPendingTrash[downloadId] ?: return
+            if (pending.usesPartial(snapshot)) partialsPendingTrash.remove(downloadId)
+        }
+    }
+
+    /** True when both records name the same partial file in the same place. */
+    private fun DownloadItem.usesPartial(other: DownloadItem): Boolean =
+        activePartialFileName == other.activePartialFileName &&
+            partialFileKey == other.partialFileKey &&
+            locationId == other.locationId
 
     /** The running time of the title of [item] in minutes, from details that are already loaded. Null when not known. */
     private fun runtimeMinutesOf(item: DownloadItem): Int? = runtimeMinutesOfDownload(item)

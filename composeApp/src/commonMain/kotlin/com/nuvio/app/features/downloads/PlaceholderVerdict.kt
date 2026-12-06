@@ -33,6 +33,15 @@ import com.nuvio.app.features.player.looksLikePlaceholder
  * never a pass and never a fail.
  */
 
+/**
+ * How far an announced total may sit above a stated size, or above the saved bitrate limit, before
+ * the transfer is stopped. A quarter covers container overhead and the gap between decimal GB and
+ * binary GiB (about 7%). A rounded listing is judged from the largest size that writing can stand
+ * for, and this quarter is applied on top of that. An exact multiple does not count: the
+ * comparison is strict.
+ */
+internal const val OversizeTolerance = 1.25
+
 /** The file must be smaller than this part of the claimed size... */
 internal const val PlaceholderSizeFraction = 0.10
 
@@ -83,6 +92,12 @@ internal sealed interface PlaceholderReason {
 
     /** The file runs [durationMs], and its source said the debrid service did not have the file yet. */
     data class NotCachedClip(val durationMs: Long) : PlaceholderReason
+
+    /** [fileBytes] arrived where the source claimed [claimedBytes], and the arrival is far above that claim. */
+    data class SizeAboveClaim(val fileBytes: Long, val claimedBytes: Long) : PlaceholderReason
+
+    /** [fileBytes] is far above [maxBitrateMbps] over a title that runs [runtimeMinutes]. */
+    data class AboveBitrateLimit(val fileBytes: Long, val runtimeMinutes: Int, val maxBitrateMbps: Int) : PlaceholderReason
 }
 
 internal sealed interface PlaceholderVerdict {
@@ -125,6 +140,35 @@ internal fun isAbsurdlySmallForRuntime(bytes: Long?, runtimeMinutes: Int?): Bool
  */
 internal fun announcedSizeIsFarBelowClaim(announcedBytes: Long?, claimedBytes: Long?): Boolean =
     announcedBytes != null && announcedBytes > 0L && isFarBelowClaim(announcedBytes, claimedBytes)
+
+/**
+ * Whether [announcedBytes] is far above the size the source stated. [listingUpperBytes] is the
+ * largest size a rounded listing of that claim can stand for; the quarter is applied to it.
+ * False when either size is unknown. A bare byte count has no written precision, so the quarter
+ * applies to the count itself.
+ */
+internal fun announcedSizeIsFarAboveClaim(
+    announcedBytes: Long?,
+    claimedBytes: Long?,
+    listingUpperBytes: Long? = null,
+): Boolean {
+    val announced = announcedBytes?.takeIf { it > 0L } ?: return false
+    val claim = claimedBytes?.takeIf { it > 0L } ?: return false
+    val basis = listingUpperBytes?.takeIf { it >= claim } ?: claim
+    return announced.toDouble() > basis.toDouble() * OversizeTolerance
+}
+
+/**
+ * Whether [announcedBytes] is far above [maxBitrateMbps] spread over [runtimeMinutes].
+ * False when the runtime or the limit is not known. The same sum the ranking uses, plus [OversizeTolerance].
+ */
+internal fun announcedSizeIsFarAboveBitrate(announcedBytes: Long?, maxBitrateMbps: Int?, runtimeMinutes: Int?): Boolean {
+    val announced = announcedBytes?.takeIf { it > 0L } ?: return false
+    val mbps = maxBitrateMbps?.takeIf { it > 0 } ?: return false
+    val minutes = runtimeMinutes?.takeIf { it > 0 } ?: return false
+    val limitBytes = mbps.toLong() * 1_000_000L * minutes * 60L / 8L
+    return announced.toDouble() > limitBytes.toDouble() * OversizeTolerance
+}
 
 internal fun placeholderVerdict(evidence: PlaceholderEvidence): PlaceholderVerdict {
     val fileBytes = evidence.fileBytes

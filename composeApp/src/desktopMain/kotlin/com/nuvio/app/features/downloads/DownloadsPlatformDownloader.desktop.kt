@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.awaitCancellation
@@ -755,10 +756,27 @@ internal actual object DownloadsPlatformDownloader {
         var downloadedBytes = startingBytes
         val traffic = DownloadTraffic.app
         val reporter = ThrottledProgress(progressIntervalMs, System::nanoTime) { bytes -> onProgress(bytes, totalBytes) }
+        val limits = request.limits
+        onIdentityObserved(SourceFileIdentity(totalBytes = totalBytes, eTag = opened.eTag, lastModified = opened.lastModified))
+        onJoinVerified()
+        // The partial exists before the announced size is reported, so a rejection can move it to the
+        // Trash. Nothing of the body is written yet. A download that is not checked for size is unchanged.
+        var createdBeforeReport = false
+        if (request.item.stopIfFarTooLarge && !java.nio.file.Files.exists(tempFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            openPartial(tempFile.toPath(), append = false).close()
+            partial.created(tempFile.toPath())
+            createdBeforeReport = partial.key != null
+        }
+        // Judged before a storage hold. A file far above the chosen source fails, and the next source
+        // is tried, instead of waiting for room that file was not going to use.
+        onProgress(downloadedBytes, totalBytes)
+        if (!currentCoroutineContext().isActive) {
+            opened.close()
+            currentCoroutineContext().ensureActive()
+        }
         val free = freeBytesFor(request.item)
         // Checked before anything of the body is written: a file that is announced as too large for
         // the storage limits or free-space floor waits instead of failing.
-        val limits = request.limits
         limits?.stopBeforeBody(downloadedBytes, totalBytes, free)?.let { reason ->
             opened.close()
             throw TransferStoppedByLimit(reason)
@@ -769,9 +787,6 @@ internal actual object DownloadsPlatformDownloader {
             opened.close()
             error(runBlocking { getString(Res.string.downloads_error_not_enough_space) })
         }
-        onIdentityObserved(SourceFileIdentity(totalBytes = totalBytes, eTag = opened.eTag, lastModified = opened.lastModified))
-        onJoinVerified()
-        onProgress(downloadedBytes, totalBytes)
         val expectedDigest = if (statusCode == 200 && !appendToTemp) {
             expectedBodyDigest { name -> response.header(name) }
         } else {
@@ -811,7 +826,9 @@ internal actual object DownloadsPlatformDownloader {
                 // Counted as a running transfer only while the body is read; the finally below ends it.
                 val trafficToken = traffic.begin(endpointOf(request.sourceUrl))
                 try {
-                    openPartial(tempFile.toPath(), appendToTemp).also { if (!appendToTemp) partial.created(tempFile.toPath()) }.use { output ->
+                    openPartial(tempFile.toPath(), appendToTemp || createdBeforeReport).also {
+                        if (!appendToTemp && !createdBeforeReport) partial.created(tempFile.toPath())
+                    }.use { output ->
                         val buffer = ByteArray(ReadBufferBytes)
                         var nextLimitCheckAtBytes = downloadedBytes + LimitCheckIntervalBytes
                         while (true) {
