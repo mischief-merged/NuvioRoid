@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Added
 
+- After a season download of a show that is still airing, the app offers to keep downloading new episodes ([#164](https://github.com/mischief-merged/NuvioRoid/pull/164)).
 - Auto-download rules can mix random watched episodes, the latest released ones and the next unwatched ones ([#163](https://github.com/mischief-merged/NuvioRoid/pull/163)).
 
 ## [1.1.39.1] - 2026-11-26
