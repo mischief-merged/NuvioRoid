@@ -21,6 +21,7 @@ internal actual object DownloadsPlatformDownloader {
     private val observerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeLimits = ConcurrentHashMap<String, DownloadTransferLimits>()
+    private val announcedSizeReporters = ConcurrentHashMap<String, (Long, Long?) -> Unit>()
 
     fun initialize(context: Context) {
         scheduler(context)
@@ -36,6 +37,15 @@ internal actual object DownloadsPlatformDownloader {
     }
 
     internal fun limitsFor(downloadId: String): DownloadTransferLimits? = activeLimits[downloadId]
+
+    /** Tells the repository the size the server announced, on the download thread, before a storage hold. */
+    internal fun reportAnnouncedSize(downloadId: String, downloadedBytes: Long, totalBytes: Long?) {
+        announcedSizeReporters[downloadId]?.invoke(downloadedBytes, totalBytes)
+    }
+
+    private fun clearAnnouncedSizeReporter(downloadId: String, reporter: (Long, Long?) -> Unit) {
+        if (announcedSizeReporters[downloadId] === reporter) announcedSizeReporters.remove(downloadId)
+    }
 
     internal fun clearLimits(downloadId: String, limits: DownloadTransferLimits?) {
         if (limits != null) {
@@ -66,6 +76,7 @@ internal actual object DownloadsPlatformDownloader {
             activeLimits.remove(request.item.id)
         }
         val transfer = scheduler.enqueue(request.item)
+        announcedSizeReporters[request.item.id] = onProgress
         val observer = observerScope.launch {
             try {
                 scheduler.store.transfers.map { it[request.destinationFileName] }
@@ -82,11 +93,13 @@ internal actual object DownloadsPlatformDownloader {
                         item.status == DownloadStatus.Downloading
                     }.collect()
             } finally {
+                clearAnnouncedSizeReporter(request.item.id, onProgress)
                 clearLimits(request.item.id, limits)
             }
         }
         return object : DownloadsTaskHandle {
             override fun cancel() {
+                clearAnnouncedSizeReporter(request.item.id, onProgress)
                 clearLimits(request.item.id, limits)
                 observer.cancel()
                 if (scheduler.store.get(request.destinationFileName)?.generation == transfer.generation) {

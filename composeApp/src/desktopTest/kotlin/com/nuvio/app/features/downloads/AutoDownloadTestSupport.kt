@@ -9,11 +9,17 @@ internal class MemoryAutoDownloadPayloads : AutoDownloadPayloads {
     var failSave = false
     var failSync = false
 
+    /** Runs once, after this save has been written and before the caller publishes it. */
+    var onSave: (() -> Unit)? = null
+
     override fun load(profileId: Int): String? = saved[profileId]
 
     override fun save(profileId: Int, payload: String) {
         if (failSave) throw java.io.IOException("Simulated store save failure")
         saved[profileId] = payload
+        val hook = onSave
+        onSave = null
+        hook?.invoke()
     }
 
     override fun saveUnreadable(profileId: Int, payload: String) {

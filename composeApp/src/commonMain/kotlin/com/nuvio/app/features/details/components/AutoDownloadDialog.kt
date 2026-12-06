@@ -3,6 +3,7 @@ package com.nuvio.app.features.details.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -10,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +41,7 @@ import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.downloads.AutoDownloadController
+import com.nuvio.app.features.downloads.AutoDownloadMix
 import com.nuvio.app.features.downloads.AutoDownloadRule
 import com.nuvio.app.features.downloads.AutoDownloadScope
 import com.nuvio.app.features.settings.SettingsSwitchRow
@@ -65,6 +68,8 @@ internal fun AutoDownloadDialog(
     val tokens = MaterialTheme.nuvio
     var keepCount by remember { mutableStateOf(rule?.keepCount ?: AutoDownloadRule.DefaultKeepCount) }
     var scope by remember { mutableStateOf(rule?.scope ?: AutoDownloadScope.NextUnwatched) }
+    var mix by remember { mutableStateOf(rule?.mix) }
+    var shuffle by remember { mutableStateOf(false) }
     var deleteAfterWatching by remember { mutableStateOf(rule?.deleteAfterWatching ?: false) }
 
     DialogSurface(
@@ -79,44 +84,73 @@ internal fun AutoDownloadDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
         ) {
-            NuvioSectionLabel(
-                text = stringResource(Res.string.downloads_auto_keep_heading),
-                modifier = Modifier.semantics { heading() },
-            )
-            Column(
-                modifier = Modifier.selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
-            ) {
-                AutoDownloadRule.keepCountOptions.forEach { count ->
-                    val label = pluralStringResource(Res.plurals.downloads_auto_keep_option, count, count)
-                    DialogOption(
-                        text = label,
-                        modifier = Modifier.semantics { contentDescription = label },
-                        selected = keepCount == count,
-                        onClick = { keepCount = count },
-                    )
+            val currentMix = mix
+            if (currentMix == null) {
+                NuvioSectionLabel(
+                    text = stringResource(Res.string.downloads_auto_keep_heading),
+                    modifier = Modifier.semantics { heading() },
+                )
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
+                ) {
+                    AutoDownloadRule.keepCountOptions.forEach { count ->
+                        val label = pluralStringResource(Res.plurals.downloads_auto_keep_option, count, count)
+                        DialogOption(
+                            text = label,
+                            modifier = Modifier.semantics { contentDescription = label },
+                            selected = keepCount == count,
+                            onClick = { keepCount = count },
+                        )
+                    }
                 }
-            }
-            NuvioSectionLabel(
-                text = stringResource(Res.string.downloads_auto_scope_heading),
-                modifier = Modifier
-                    .padding(top = NuvioTokens.Space.s8)
-                    .semantics { heading() },
-            )
-            Column(
-                modifier = Modifier.selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
-            ) {
-                mapOf(
-                    AutoDownloadScope.NextUnwatched to stringResource(Res.string.downloads_auto_scope_next),
-                    AutoDownloadScope.LatestReleased to stringResource(Res.string.downloads_auto_scope_latest),
-                ).forEach { (option, label) ->
-                    DialogOption(
-                        text = label,
-                        modifier = Modifier.semantics { contentDescription = label },
-                        selected = scope == option,
-                        onClick = { scope = option },
-                    )
+                NuvioSectionLabel(
+                    text = stringResource(Res.string.downloads_auto_scope_heading),
+                    modifier = Modifier
+                        .padding(top = NuvioTokens.Space.s8)
+                        .semantics { heading() },
+                )
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
+                ) {
+                    mapOf(
+                        AutoDownloadScope.NextUnwatched to stringResource(Res.string.downloads_auto_scope_next),
+                        AutoDownloadScope.LatestReleased to stringResource(Res.string.downloads_auto_scope_latest),
+                    ).forEach { (option, label) ->
+                        DialogOption(
+                            text = label,
+                            modifier = Modifier.semantics { contentDescription = label },
+                            selected = scope == option,
+                            onClick = { scope = option },
+                        )
+                    }
+                }
+                TextButton(onClick = {
+                    mix = if (scope == AutoDownloadScope.NextUnwatched) AutoDownloadMix(nextUnwatched = keepCount)
+                        else AutoDownloadMix(latestReleased = keepCount)
+                }) {
+                    Text(stringResource(Res.string.downloads_auto_mix))
+                }
+            } else {
+                Text(
+                    stringResource(Res.string.downloads_auto_mix_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                )
+                MixCount(stringResource(Res.string.downloads_auto_scope_next), currentMix.nextUnwatched) {
+                    mix = currentMix.copy(nextUnwatched = it)
+                }
+                MixCount(stringResource(Res.string.downloads_auto_scope_latest), currentMix.latestReleased) {
+                    mix = currentMix.copy(latestReleased = it)
+                }
+                MixCount(stringResource(Res.string.downloads_auto_random), currentMix.randomRewatch) {
+                    mix = currentMix.copy(randomRewatch = it)
+                }
+                if (currentMix.randomRewatch > 0) {
+                    TextButton(onClick = { shuffle = true }, enabled = !shuffle) {
+                        Text(stringResource(if (shuffle) Res.string.downloads_auto_shuffle_saved else Res.string.downloads_auto_shuffle))
+                    }
                 }
             }
             Text(
@@ -194,11 +228,35 @@ internal fun AutoDownloadDialog(
             DialogButton(
                 text = stringResource(if (rule != null) Res.string.action_save else Res.string.downloads_auto_turn_on),
                 style = DialogButtonStyle.Primary,
+                enabled = mix?.isEmpty != true,
                 onClick = {
                     onDismiss()
-                    controller.save(profileId, meta, keepCount, scope, deleteAfterWatching)
+                    val savedMix = mix
+                    if (savedMix == null) controller.save(profileId, meta, keepCount, scope, deleteAfterWatching)
+                    else controller.saveMix(profileId, meta, savedMix, deleteAfterWatching, shuffle)
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun MixCount(label: String, count: Int, onChange: (Int) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text(
+            stringResource(Res.string.downloads_auto_part_count, label, count),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        val fewer = stringResource(Res.string.downloads_auto_fewer, label)
+        TextButton(
+            onClick = { onChange(count - 1) }, enabled = count > 0,
+            modifier = Modifier.semantics { contentDescription = fewer },
+        ) { Text(stringResource(Res.string.downloads_auto_minus)) }
+        val more = stringResource(Res.string.downloads_auto_more, label)
+        TextButton(
+            onClick = { onChange(count + 1) }, enabled = count < 20,
+            modifier = Modifier.semantics { contentDescription = more },
+        ) { Text(stringResource(Res.string.downloads_auto_plus)) }
     }
 }

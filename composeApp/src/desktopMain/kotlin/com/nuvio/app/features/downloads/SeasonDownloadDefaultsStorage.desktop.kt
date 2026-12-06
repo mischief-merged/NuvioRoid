@@ -6,6 +6,27 @@ import com.nuvio.app.core.storage.ProfileScopedKey
 internal actual object SeasonDownloadDefaultsStorage {
     private val store = DesktopStorage.store("nuvio_season_download_defaults")
 
+    actual fun saveChoicesAndProfiles(profileId: Int, choices: String, profiles: String) {
+        store.putAll(mapOf(
+            ProfileScopedKey.of("season_download_defaults", profileId) to choices,
+            ProfileScopedKey.of("download_profiles", profileId) to profiles,
+        ))
+    }
+
+    actual fun loadSizeTargetsPayload(profileId: Int): String? =
+        store.getString(ProfileScopedKey.of("download_size_targets", profileId))
+
+    actual fun saveSizeTargetsPayload(profileId: Int, payload: String) {
+        store.putString(ProfileScopedKey.of("download_size_targets", profileId), payload)
+    }
+
+    actual fun loadProfilesPayload(profileId: Int): String? =
+        store.getString(ProfileScopedKey.of("download_profiles", profileId))
+
+    actual fun saveProfilesPayload(profileId: Int, payload: String) {
+        store.putString(ProfileScopedKey.of("download_profiles", profileId), payload)
+    }
+
     actual fun loadPayload(profileId: Int): String? =
         store.getString(ProfileScopedKey.of("season_download_defaults", profileId))
 

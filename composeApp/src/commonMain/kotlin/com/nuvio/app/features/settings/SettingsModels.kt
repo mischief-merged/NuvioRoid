@@ -117,6 +117,7 @@ internal enum class SettingsPage(
         category = SettingsCategory.Watch,
         parentPage = Root,
     ),
+    Downloads(Res.string.download_settings_title, SettingsCategory.Watch, Root),
     PlaybackPlayer(
         titleRes = Res.string.settings_playback_page_player,
         category = SettingsCategory.Watch,
@@ -287,6 +288,7 @@ internal val SettingsPage.icon: ImageVector
         SettingsPage.Account -> Icons.Default.Person
         SettingsPage.SupportersContributors -> Icons.Default.Favorite
         SettingsPage.LicensesAttributions -> Icons.Default.Info
+        SettingsPage.Downloads -> Icons.AutoMirrored.Filled.ViewList
         SettingsPage.Playback -> Icons.Rounded.PlayArrow
         SettingsPage.Appearance -> Icons.Default.Palette
         SettingsPage.Layout -> Icons.Default.GridView

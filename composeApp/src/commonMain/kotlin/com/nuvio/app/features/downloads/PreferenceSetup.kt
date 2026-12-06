@@ -62,7 +62,8 @@ internal object PreferenceSetupRepository {
     fun actionFor(profileId: Int, canInterrupt: Boolean): PreferenceSetupAction =
         preferenceSetupAction(
             answer = answer(profileId),
-            hasSavedDownloadDefaults = SeasonDownloadDefaultsRepository.hasSaved(profileId),
+            hasSavedDownloadDefaults = SeasonDownloadDefaultsRepository.hasSaved(profileId) ||
+                !SeasonDownloadDefaultsStorage.loadProfilesPayload(profileId).isNullOrBlank(),
             canInterrupt = canInterrupt,
         )
 }

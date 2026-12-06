@@ -21,6 +21,9 @@ import androidx.compose.ui.test.performClick
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.features.debrid.DebridStreamLanguage
 import com.nuvio.app.features.details.components.SeasonDownloadButton
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.DownloadProfile
+import com.nuvio.app.features.downloads.DownloadKind
 import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloadRemoval
 import com.nuvio.app.features.downloads.AutoDownloadRule
@@ -34,6 +37,9 @@ import com.nuvio.app.features.downloads.SeasonDownloadDefaultsRepository
 import com.nuvio.app.features.downloads.SeasonDownloadDefaultsStorage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.download_profile_advanced
+import nuvio.composeapp.generated.resources.download_profile_dont_ask
+import nuvio.composeapp.generated.resources.download_profile_laptop
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.downloads_choices_just_this_time
@@ -84,6 +90,8 @@ class SeasonDownloadDialogTest {
     @Before
     @After
     fun clear_test_profiles() {
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(profile, "")
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(otherProfile, "")
         SeasonDownloadDefaultsStorage.savePayload(profile, "")
         SeasonDownloadDefaultsStorage.savePayload(otherProfile, "")
     }
@@ -129,7 +137,7 @@ class SeasonDownloadDialogTest {
     }
 
     @Test
-    fun confirming_saves_the_choices_and_starts_the_season_with_them() {
+    fun advanced_starts_the_season_without_changing_the_saved_profile() {
         SeasonDownloadDefaultsRepository.save(profile, saved)
         showButton()
         openDialog()
@@ -137,8 +145,9 @@ class SeasonDownloadDialogTest {
         compose.onNodeWithText(bitrate(10)).performClick()
         compose.onNodeWithText(bitrate(25)).performClick()
         confirmButton().performClick()
+        compose.waitUntil { requests.isNotEmpty() }
 
-        assertEquals(saved.copy(maxBitrateMbps = 25), SeasonDownloadDefaultsRepository.load(profile))
+        assertEquals(saved, SeasonDownloadDefaultsRepository.load(profile))
         val request = requests.single()
         assertEquals(BatchQuality.P1080, request.quality)
         assertEquals(25, request.maxBitrateMbps)
@@ -149,13 +158,11 @@ class SeasonDownloadDialogTest {
     }
 
     @Test
-    fun the_dialog_says_the_choices_are_saved_and_where_they_are_used() {
+    fun the_dialog_shows_profiles_and_the_dont_ask_checkbox() {
         showButton()
-        openDialog()
-
-        compose.onNodeWithText(text(Res.string.downloads_choices_saved_note)).assertIsDisplayed()
-        compose.onNodeWithText(text(Res.string.downloads_choices_just_this_time)).assertIsDisplayed()
-        compose.onNode(hasContentDescription(text(Res.string.downloads_choices_just_this_time)))
+        openDialog(advanced = false)
+        compose.onNodeWithText(text(Res.string.download_profile_laptop)).assertIsDisplayed()
+        compose.onNodeWithText(text(Res.string.download_profile_dont_ask))
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
             .assertIsNotSelected()
     }
@@ -180,9 +187,8 @@ class SeasonDownloadDialogTest {
 
         compose.onNodeWithText(bitrate(10)).performClick()
         compose.onNodeWithText(bitrate(25)).performClick()
-        compose.onNodeWithText(text(Res.string.downloads_choices_just_this_time)).performClick()
-        compose.onNode(hasContentDescription(text(Res.string.downloads_choices_just_this_time))).assertIsSelected()
         confirmButton().performClick()
+        compose.waitUntil { requests.isNotEmpty() }
 
         assertEquals(saved, SeasonDownloadDefaultsRepository.load(profile))
         assertEquals(25, requests.single().maxBitrateMbps)
@@ -202,11 +208,24 @@ class SeasonDownloadDialogTest {
         compose.waitForIdle()
         compose.onNodeWithText(text(Res.string.downloads_season_quality_720)).assertIsDisplayed()
         confirmButton().performClick()
+        compose.waitUntil { requests.isNotEmpty() }
 
-        assertEquals(saved.copy(quality = BatchQuality.P720), SeasonDownloadDefaultsRepository.load(profile))
+        assertEquals(saved, SeasonDownloadDefaultsRepository.load(profile))
         assertEquals(otherSaved, SeasonDownloadDefaultsRepository.load(otherProfile))
         assertEquals(BatchQuality.P720, requests.single().quality)
         assertEquals(10, requests.single().maxBitrateMbps)
+    }
+
+    @Test
+    fun turning_ask_off_uses_the_show_default_without_a_dialog() {
+        DownloadProfilesRepository.setDefault(profile, "tv", DownloadKind.Shows)
+        DownloadProfilesRepository.setAsk(profile, false)
+        showButton()
+        compose.onNodeWithText(text(Res.string.downloads_season_start)).performClick()
+        val season = text(Res.string.episodes_season, 1)
+        compose.onNodeWithContentDescription(text(Res.string.downloads_season_dialog_title, season)).performClick()
+        compose.waitUntil { requests.isNotEmpty() }
+        assertEquals(DownloadProfile.tv.choices.sizePreference, requests.single().sizePreference)
     }
 
     private fun showButton() {
@@ -226,10 +245,12 @@ class SeasonDownloadDialogTest {
         }
     }
 
-    private fun openDialog() {
+    private fun openDialog(advanced: Boolean = true) {
         val season = text(Res.string.episodes_season, 1)
         compose.onNodeWithText(text(Res.string.downloads_season_start)).performClick()
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_dialog_title, season)).performClick()
+        compose.waitUntil { compose.onAllNodes(hasText(text(Res.string.download_profile_advanced))).fetchSemanticsNodes().isNotEmpty() }
+        if (advanced) compose.onNodeWithText(text(Res.string.download_profile_advanced)).performClick()
     }
 
     /** The dialog's "Download season" button. The menu entry that opens the dialog has the same label. */

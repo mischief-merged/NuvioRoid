@@ -16,6 +16,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.DownloadKind
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -100,8 +106,12 @@ internal fun MovieSetDownloadButton(
         stringResource(Res.string.downloads_movies_button)
     }
     val dialogTitle = stringResource(Res.string.downloads_season_dialog_title, setName)
+    val loadErrorText = stringResource(Res.string.download_profile_load_error)
     val startedText = stringResource(Res.string.downloads_movies_started)
     val alreadyRunningText = stringResource(Res.string.downloads_movies_already_running)
+
+    val choiceScope = rememberCoroutineScope()
+    var loadingChoices by remember { mutableStateOf(false) }
 
     TextButton(
         modifier = modifier.semantics { contentDescription = if (progress != null) buttonLabel else dialogTitle },
@@ -109,14 +119,24 @@ internal fun MovieSetDownloadButton(
             if (progress != null) {
                 cancelBatch(batchId, MovieBatchSeasonNumber)
             } else {
-                openDialog = SeasonDownloadChoices(profileId) to MovieSetSelection(
-                    movieSetEntries(
-                        movies = movies.filter { it.type == "movie" },
-                        downloads = downloads.value.items,
-                        todayIsoDate = CurrentDateProvider.todayIsoDate(),
-                        nowEpochMs = DownloadsClock.nowEpochMs(),
-                    ),
-                )
+                if (!loadingChoices) {
+                    loadingChoices = true
+                    choiceScope.launch {
+                        try {
+                            val choices = withContext(DownloadProfilesRepository.dispatcher) {
+                                SeasonDownloadChoices(profileId, kind = DownloadKind.Films)
+                            }
+                            openDialog = choices to MovieSetSelection(
+                                movieSetEntries(
+                                    movies = movies.filter { it.type == "movie" },
+                                    downloads = downloads.value.items,
+                                    todayIsoDate = CurrentDateProvider.todayIsoDate(),
+                                    nowEpochMs = DownloadsClock.nowEpochMs(),
+                                ),
+                            )
+                        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { NuvioToastController.show(loadErrorText) } finally { loadingChoices = false }
+                    }
+                }
             }
         },
         contentPadding = PaddingValues(horizontal = NuvioTokens.Space.s12, vertical = NuvioTokens.Space.s6),
@@ -138,6 +158,8 @@ internal fun MovieSetDownloadButton(
         val count = selection.selectedIds.size
         DownloadChoicesDialog(
             choices = choices,
+            movie = true,
+            showProfiles = choices.settings.askEachTime,
             title = dialogTitle,
             message = stringResource(Res.string.downloads_movies_dialog_message),
             confirmLabel = pluralStringResource(Res.plurals.downloads_movies_confirm, count, count),

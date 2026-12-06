@@ -11,6 +11,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.DownloadProfileSettings
+import nuvio.composeapp.generated.resources.download_profile_save_error
+import androidx.compose.material3.Text
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -109,16 +117,19 @@ internal fun PreferenceSetupDialog(
     val start = remember(profileId, playbackAudioLanguage, deviceLanguages) {
         downloadChoicesStart(profileId, playbackAudioLanguage, deviceLanguages)
     }
-    val choices = remember(start) { SeasonDownloadChoices(profileId, saved = start.defaults) }
+    val choices = remember(start) { SeasonDownloadChoices(profileId, saved = start.defaults, settings = DownloadProfileSettings()) }
     val languageNote = if (start.languageFromPlayback && choices.audioLanguage == start.defaults.audioLanguage) {
         stringResource(Res.string.downloads_season_audio_language_prefilled)
     } else {
         null
     }
+    val saveScope = rememberCoroutineScope()
+    var saving by remember(profileId) { mutableStateOf(false) }
+    var saveError by remember(profileId) { mutableStateOf(false) }
     var selectedMode by remember(profileId) { mutableStateOf(playMode) }
     var picker by remember(profileId) { mutableStateOf<DownloadPreferencePicker?>(null) }
     DialogSurface(
-        onDismissRequest = { onAnswered(PreferenceSetupAnswer.Skipped) },
+        onDismissRequest = { if (!saving) onAnswered(PreferenceSetupAnswer.Skipped) },
         title = stringResource(Res.string.settings_preferences_setup_title),
         message = stringResource(Res.string.settings_preferences_setup_message),
     ) {
@@ -142,18 +153,26 @@ internal fun PreferenceSetupDialog(
                 onModeChange = { selectedMode = it },
             )
         }
+        if (saveError) Text(stringResource(Res.string.download_profile_save_error))
         DialogButtons {
             DialogButton(
                 text = stringResource(Res.string.settings_preferences_setup_skip),
+                enabled = !saving,
                 onClick = { onAnswered(PreferenceSetupAnswer.Skipped) },
             )
             DialogButton(
                 text = stringResource(Res.string.action_save),
                 style = DialogButtonStyle.Primary,
+                enabled = !saving,
                 onClick = {
-                    choices.confirm()
-                    if (selectedMode != playMode) onPlayModeChange(selectedMode)
-                    onAnswered(PreferenceSetupAnswer.Saved)
+                    saving = true
+                    saveScope.launch {
+                        try {
+                            withContext(DownloadProfilesRepository.dispatcher) { choices.confirm() }
+                            if (selectedMode != playMode) onPlayModeChange(selectedMode)
+                            onAnswered(PreferenceSetupAnswer.Saved)
+                        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { saveError = true } finally { saving = false }
+                    }
                 },
             )
         }

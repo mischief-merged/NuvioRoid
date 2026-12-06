@@ -5,7 +5,11 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-class SeasonBatchEnqueueTest {
+/**
+ * A home server the user has allowed, including one a test run left behind, must not count here.
+ * The refusal is about an address nobody has allowed.
+ */
+class SeasonBatchEnqueueTest : com.nuvio.app.core.network.UntrustedLocalServerTest() {
     /** Keeps the stored payload in memory and never touches a file or the network. */
     private class FakeBackend : DownloadsBackend {
         var payload: String? = null

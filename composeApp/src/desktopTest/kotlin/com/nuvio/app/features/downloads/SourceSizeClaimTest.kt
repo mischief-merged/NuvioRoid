@@ -149,6 +149,25 @@ class SourceSizeClaimTest {
     // Sentences
 
     @Test
+    fun a_listing_keeps_the_precision_it_was_written_with() {
+        assertEquals(150_000_000L, listedSizeFromSourceText("Film", "[💾 0.1 GB]")!!.upperBytes)
+        assertEquals(15_000_000L, listedSizeFromSourceText("Film", "[💾 0.01 GB]")!!.upperBytes)
+        assertEquals(105_000_000L, listedSizeFromSourceText("Film", "[💾 0,10 GB]")!!.upperBytes)
+        assertEquals(1_550_000L, listedSizeFromSourceText("Film", "[💾 1.5 MB]")!!.upperBytes)
+        assertEquals(10_255_000L, listedSizeFromSourceText("Film", "[💾 10.25 MB]")!!.upperBytes)
+        assertEquals(100_500_000L, listedSizeFromSourceText("Film", "100 MB")!!.upperBytes)
+        // An exact count that the listing does not name is not widened to that listing.
+        val item = DownloadItem(
+            id = "a", contentType = "movie", parentMetaId = "tt1", parentMetaType = "movie", videoId = "tt1",
+            title = "Film", streamTitle = "RD+ 1080p", streamSubtitle = "[💾 0.1 GB]", providerName = "A",
+            sourceUrl = "https://example.com/a.mkv", fileName = "a.mkv", status = DownloadStatus.Downloading,
+            createdAtEpochMs = 1, updatedAtEpochMs = 1, expectedSizeBytes = 140_000_000L,
+        )
+        assertEquals(140_000_000L, item.oversizeBasisBytes())
+        assertEquals(150_000_000L, item.copy(expectedSizeBytes = 100_000_000L).oversizeBasisBytes())
+    }
+
+    @Test
     fun sizes_are_written_for_a_sentence_the_way_the_list_and_the_source_write_them() {
         assertEquals("8.5 MB", formatListedSize(8_509_628L))
         assertEquals("9.5 GB", formatClaimedSize(9_530_000_000L))

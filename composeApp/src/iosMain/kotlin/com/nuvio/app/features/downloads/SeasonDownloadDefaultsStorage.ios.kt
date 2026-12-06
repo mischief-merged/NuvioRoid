@@ -8,6 +8,25 @@ internal actual object SeasonDownloadDefaultsStorage {
     private const val setupAnswerKey = "preference_setup_answer"
     private const val batchRunsKey = "batch_runs_payload"
 
+    actual fun saveChoicesAndProfiles(profileId: Int, choices: String, profiles: String) {
+        NSUserDefaults.standardUserDefaults.setObject(choices, forKey = ProfileScopedKey.of(payloadKey, profileId))
+        NSUserDefaults.standardUserDefaults.setObject(profiles, forKey = ProfileScopedKey.of("download_profiles", profileId))
+    }
+
+    actual fun loadSizeTargetsPayload(profileId: Int): String? =
+        NSUserDefaults.standardUserDefaults.stringForKey(ProfileScopedKey.of("download_size_targets", profileId))
+
+    actual fun saveSizeTargetsPayload(profileId: Int, payload: String) {
+        NSUserDefaults.standardUserDefaults.setObject(payload, forKey = ProfileScopedKey.of("download_size_targets", profileId))
+    }
+
+    actual fun loadProfilesPayload(profileId: Int): String? =
+        NSUserDefaults.standardUserDefaults.stringForKey(ProfileScopedKey.of("download_profiles", profileId))
+
+    actual fun saveProfilesPayload(profileId: Int, payload: String) {
+        NSUserDefaults.standardUserDefaults.setObject(payload, forKey = ProfileScopedKey.of("download_profiles", profileId))
+    }
+
     actual fun loadPayload(profileId: Int): String? =
         NSUserDefaults.standardUserDefaults.stringForKey(ProfileScopedKey.of(payloadKey, profileId))
 

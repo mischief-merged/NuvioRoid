@@ -18,6 +18,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import com.nuvio.app.features.downloads.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,13 +78,22 @@ import com.nuvio.app.isDesktop
 import kotlinx.coroutines.flow.StateFlow
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.features.downloads.DownloadItem
+import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.downloads.KeepDownloadingLatestReleased
+import com.nuvio.app.features.downloads.isStillAiring
+import com.nuvio.app.features.downloads.shouldOfferKeepDownloading
+import com.nuvio.app.features.downloads.shouldShowNewEpisodesHint
+import com.nuvio.app.features.downloads.showHasDownloads
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * "Download" control for the season header. Desktop only. It opens a menu with two actions.
  *
- * "Download season" asks once for quality, maximum bitrate and audio language, starting from the
- * last saved choices, then adds every released episode of the season to the normal downloads queue.
- * "Auto-download" opens the show's automatic-download rule.
+ * "Download season" uses the default profile or opens the profile chooser, then adds every
+ * released episode of the season to the normal downloads queue.
+ * On a show that is still airing, and that has no automatic-download rule and has not already said
+ * no, that same step offers to keep downloading new episodes. "Auto-download" opens the show's rule.
  *
  * The control always opens the menu and itself shows what is going on: for a show with an
  * automatic-download rule its label and its state description say that the rule is on, and while
@@ -95,6 +114,8 @@ internal fun SeasonDownloadButton(
     running: StateFlow<Map<String, SeasonBatchProgress>> = SeasonBatchDownloads.running,
     cancelBatch: (parentMetaId: String, seasonNumber: Int) -> Unit = SeasonBatchDownloads::cancel,
     autoDownloads: AutoDownloadController = AutoDownloads,
+    /** The show's downloads. Null reads the app's download list. */
+    showDownloads: StateFlow<List<DownloadItem>>? = null,
 ) {
     if (!isDesktop || !AppFeaturePolicy.downloadsEnabled || meta.type != "series") return
 
@@ -111,7 +132,25 @@ internal fun SeasonDownloadButton(
     }
     val dialogTitle = stringResource(Res.string.downloads_season_dialog_title, seasonLabel)
     val autoDownloadRules by autoDownloads.rules.collectAsState()
-    val autoDownloadRule = autoDownloadRules.firstOrNull { it.key == autoDownloadRuleKey(meta.type, meta.id) }
+    val ruleKey = autoDownloadRuleKey(meta.type, meta.id)
+    val autoDownloadRule = autoDownloadRules.firstOrNull { it.key == ruleKey }
+    val declinedKeepDownloading by autoDownloads.declinedKeepDownloading.collectAsState()
+    val emptyDownloads = remember { MutableStateFlow(emptyList<DownloadItem>()) }
+    val providedSnapshot by (showDownloads ?: emptyDownloads).collectAsState()
+    val repositorySnapshot by DownloadsRepository.uiState.collectAsState()
+    val downloadItems = if (showDownloads != null) providedSnapshot else repositorySnapshot.items
+    val stillAiring = meta.isStillAiring()
+    val offerKeepDownloading = shouldOfferKeepDownloading(
+        stillAiring = stillAiring,
+        hasRule = autoDownloadRule != null,
+        declined = ruleKey in declinedKeepDownloading,
+    )
+    val showNewEpisodesHint = shouldShowNewEpisodesHint(
+        stillAiring = stillAiring,
+        hasDownloads = showHasDownloads(downloadItems, meta.id),
+        hasRule = autoDownloadRule != null,
+    )
+    var keepNewEpisodes by remember { mutableStateOf(false) }
     val autoDownloadLabel = stringResource(
         if (autoDownloadRule != null) Res.string.downloads_auto_button_on else Res.string.downloads_auto_button,
     )
@@ -134,58 +173,132 @@ internal fun SeasonDownloadButton(
     var menuOpen by remember { mutableStateOf(false) }
     // The profile the automatic-download dialog was opened for, while it is open.
     var autoDownloadDialogProfileId by remember { mutableStateOf<Int?>(null) }
+    val loadErrorText = stringResource(Res.string.download_profile_load_error)
     val startedText = stringResource(Res.string.downloads_season_started)
     val nothingToDownloadText = stringResource(Res.string.downloads_season_nothing)
     val alreadyRunningText = stringResource(Res.string.downloads_season_already_running)
 
-    Box(modifier = modifier) {
-        TextButton(
-            modifier = Modifier.semantics {
-                contentDescription = buttonLabel
-                stateDescription = buttonState
-            },
-            onClick = { menuOpen = true },
-            contentPadding = PaddingValues(horizontal = NuvioTokens.Space.s12, vertical = NuvioTokens.Space.s6),
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Download,
-                    contentDescription = null,
-                    modifier = Modifier.size(tokens.icons.sm),
+    fun startDownload(confirmed: SeasonDownloadDefaults, owner: Int = profileId, keep: Boolean? = null) {
+        val result = startBatch(
+            SeasonBatchRequest(
+                contentType = meta.type,
+                parentMetaId = meta.id,
+                parentMetaType = meta.type,
+                title = meta.name,
+                logo = meta.logo,
+                poster = meta.poster,
+                background = meta.background,
+                seasonNumber = seasonNumber,
+                episodes = meta.seasonBatchEpisodes(seasonNumber, CurrentDateProvider.todayIsoDate()),
+                quality = confirmed.quality,
+                maxBitrateMbps = confirmed.maxBitrateMbps,
+                audioLanguage = confirmed.audioLanguage,
+                sizePreference = confirmed.sizePreference,
+            ),
+        )
+        if (keep != null) {
+            if (keep) {
+                autoDownloads.saveMix(
+                    profileId = owner,
+                    meta = meta,
+                    mix = KeepDownloadingLatestReleased,
+                    deleteAfterWatching = false,
+                    shuffle = false,
                 )
-                Text(text = buttonLabel, style = MaterialTheme.typography.labelLarge)
+            } else {
+                autoDownloads.declineKeepDownloading(owner, ruleKey)
             }
         }
-        Menu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            MenuItem(
-                text = seasonActionLabel,
+        NuvioToastController.show(
+            when (result) {
+                SeasonBatchStart.Started -> startedText
+                SeasonBatchStart.NothingToDownload -> nothingToDownloadText
+                SeasonBatchStart.AlreadyRunning -> alreadyRunningText
+            },
+        )
+    }
+    val choiceScope = rememberCoroutineScope()
+    var loadingChoices by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        Box {
+            TextButton(
                 modifier = Modifier.semantics {
-                    role = Role.Button
-                    contentDescription = stopLabel ?: dialogTitle
+                    contentDescription = buttonLabel
+                    stateDescription = buttonState
                 },
-                onClick = {
-                    menuOpen = false
-                    if (progress != null) {
-                        cancelBatch(meta.id, seasonNumber)
-                    } else {
-                        openChoices = SeasonDownloadChoices(profileId)
-                    }
-                },
-            )
-            MenuItem(
-                text = autoDownloadLabel,
-                modifier = Modifier.semantics {
-                    role = Role.Button
-                    contentDescription = autoDownloadLabel
-                },
-                onClick = {
-                    menuOpen = false
-                    autoDownloadDialogProfileId = profileId
-                },
-            )
+                onClick = { menuOpen = true },
+                contentPadding = PaddingValues(horizontal = NuvioTokens.Space.s12, vertical = NuvioTokens.Space.s6),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(tokens.icons.sm),
+                    )
+                    Text(text = buttonLabel, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Menu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                MenuItem(
+                    text = seasonActionLabel,
+                    modifier = Modifier.semantics {
+                        role = Role.Button
+                        contentDescription = stopLabel ?: dialogTitle
+                    },
+                    onClick = {
+                        menuOpen = false
+                        if (progress != null) {
+                            cancelBatch(meta.id, seasonNumber)
+                        } else {
+                            keepNewEpisodes = false
+                            if (!loadingChoices) {
+                                loadingChoices = true
+                                choiceScope.launch {
+                                    try {
+                                        val choices = withContext(DownloadProfilesRepository.dispatcher) {
+                                            SeasonDownloadChoices(profileId, kind = DownloadKind.Shows)
+                                        }
+                                        if (choices.settings.askEachTime || offerKeepDownloading) openChoices = choices
+                                        else startDownload(choices.settings.defaultProfile(DownloadKind.Shows).choices)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        NuvioToastController.show(loadErrorText)
+                                    } finally {
+                                        loadingChoices = false
+                                    }
+                                }
+                            }
+                        }
+                    },
+                )
+                MenuItem(
+                    text = autoDownloadLabel,
+                    modifier = Modifier.semantics {
+                        role = Role.Button
+                        contentDescription = autoDownloadLabel
+                    },
+                    onClick = {
+                        menuOpen = false
+                        autoDownloadDialogProfileId = profileId
+                    },
+                )
+            }
+        }
+        if (showNewEpisodesHint) {
+            NewEpisodesNotAutomatic(onTurnOn = {
+                autoDownloads.saveMix(
+                    profileId = profileId,
+                    meta = meta,
+                    mix = KeepDownloadingLatestReleased,
+                    deleteAfterWatching = false,
+                    shuffle = false,
+                )
+            })
         }
     }
 
@@ -202,44 +315,76 @@ internal fun SeasonDownloadButton(
     openChoices?.let { choices ->
         DownloadChoicesDialog(
             choices = choices,
+            showProfiles = choices.settings.askEachTime,
+            previewEpisode = meta.seasonBatchEpisodes(seasonNumber, CurrentDateProvider.todayIsoDate()).firstOrNull(),
             title = dialogTitle,
             message = stringResource(Res.string.downloads_season_dialog_message),
             confirmLabel = stringResource(Res.string.downloads_season_button),
             onDismiss = { openChoices = null },
             onConfirm = { confirmed ->
+                val asked = offerKeepDownloading
+                val keep = keepNewEpisodes
+                val dialogProfileId = choices.profileId
                 openChoices = null
-                val result = startBatch(
-                    SeasonBatchRequest(
-                        contentType = meta.type,
-                        parentMetaId = meta.id,
-                        parentMetaType = meta.type,
-                        title = meta.name,
-                        logo = meta.logo,
-                        poster = meta.poster,
-                        background = meta.background,
-                        seasonNumber = seasonNumber,
-                        episodes = meta.seasonBatchEpisodes(seasonNumber, CurrentDateProvider.todayIsoDate()),
-                        quality = confirmed.quality,
-                        maxBitrateMbps = confirmed.maxBitrateMbps,
-                        audioLanguage = confirmed.audioLanguage,
-                    ),
-                )
-                NuvioToastController.show(
-                    when (result) {
-                        SeasonBatchStart.Started -> startedText
-                        SeasonBatchStart.NothingToDownload -> nothingToDownloadText
-                        SeasonBatchStart.AlreadyRunning -> alreadyRunningText
-                    },
-                )
+                // Register the season before saving the rule so its first check waits for it.
+                startDownload(confirmed, dialogProfileId, if (asked) keep else null)
+            },
+            content = {
+                if (offerKeepDownloading) {
+                    KeepDownloadingNewEpisodesOption(
+                        selected = keepNewEpisodes,
+                        onClick = { keepNewEpisodes = !keepNewEpisodes },
+                    )
+                }
             },
         )
     }
 }
 
+/** The offer on the season-download step. Off unless the user turns it on. */
+@Composable
+private fun KeepDownloadingNewEpisodesOption(selected: Boolean, onClick: () -> Unit) {
+    val label = stringResource(Res.string.downloads_season_keep_new)
+    DialogOption(
+        text = label,
+        description = stringResource(Res.string.downloads_season_keep_new_description),
+        selected = selected,
+        role = Role.Checkbox,
+        modifier = Modifier.semantics {
+            contentDescription = label
+            toggleableState = ToggleableState(selected)
+        },
+        onClick = onClick,
+    )
+}
+
+/** Shown on a show that has downloads and no rule, so new episodes can be turned on without another season download. */
+@Composable
+private fun NewEpisodesNotAutomatic(onTurnOn: () -> Unit) {
+    val tokens = MaterialTheme.nuvio
+    val turnOn = stringResource(Res.string.downloads_auto_turn_on)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(Res.string.downloads_season_not_automatic),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.colors.textMuted,
+        )
+        TextButton(
+            onClick = onTurnOn,
+            modifier = Modifier.semantics { contentDescription = turnOn },
+        ) {
+            Text(text = turnOn, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
 /**
- * Asks for quality, maximum bitrate and audio language, starting from [choices]. The choices are
- * saved, and handed to [onConfirm], only when the dialog is confirmed. [content] is shown between
- * the choices and the buttons.
+ * Lists profiles and rough sizes, with the existing controls under Advanced for a one-off choice.
+ * Only confirmation saves a default or changes the ask switch.
  */
 @Composable
 internal fun DownloadChoicesDialog(
@@ -250,32 +395,86 @@ internal fun DownloadChoicesDialog(
     onDismiss: () -> Unit,
     confirmLabel: String = stringResource(Res.string.downloads_season_start),
     confirmEnabled: Boolean = true,
+    showProfiles: Boolean = true,
+    movie: Boolean = false,
+    previewEpisode: com.nuvio.app.features.downloads.SeasonBatchEpisode? = null,
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     var picker by remember(choices) { mutableStateOf<DownloadPreferencePicker?>(null) }
+    val scope = rememberCoroutineScope()
+    var confirming by remember(choices) { mutableStateOf(false) }
+    var saveError by remember(choices) { mutableStateOf(false) }
+    var previewSizes by remember(choices) { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    LaunchedEffect(choices, previewEpisode) {
+        val episode = previewEpisode ?: return@LaunchedEffect
+        try {
+            previewSizes = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val streams = com.nuvio.app.features.details.MetaDetailsRepository.findEmbeddedStreams(episode.videoId)
+                choices.profiles.mapNotNull { profile ->
+                    val defaults = profile.choices
+                    rankBatchCandidates(streams, defaults.quality, defaults.maxBitrateMbps, defaults.audioLanguage,
+                        episode.runtimeMinutes, sizePreference = defaults.sizePreference, movie = movie)
+                        .firstOrNull()?.announcedSizeBytes()?.let { profile.id to it }
+                }.toMap()
+            }
+        } catch (error: CancellationException) { throw error } catch (_: Exception) { /* Rough sizes stay visible when sources cannot be checked. */ }
+    }
     DialogSurface(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!confirming) onDismiss() },
         title = title,
         message = message,
     ) {
-        DownloadPreferenceRows(
-            quality = choices.quality,
-            maxBitrateMbps = choices.maxBitrateMbps,
-            audioLanguage = choices.audioLanguage,
-            onPick = { picker = it },
-        )
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            if (!showProfiles) {
+                Text(downloadProfileName(choices.settings.defaultProfile(choices.kind)))
+            } else if (choices.advanced) {
+                DownloadPreferenceRows(
+                    quality = choices.quality,
+                    maxBitrateMbps = choices.maxBitrateMbps,
+                    audioLanguage = choices.audioLanguage,
+                    onPick = { picker = it },
+                    enabled = !confirming,
+                )
+                Text(stringResource(Res.string.download_profile_one_off), style = MaterialTheme.typography.bodySmall)
+            } else {
+                DownloadProfileRows(choices.profiles, choices.selectedId, choices::selectProfile,
+                    previewEpisode?.runtimeMinutes, movie, previewSizes, enabled = !confirming)
+                DialogOption(
+                    text = stringResource(Res.string.download_profile_dont_ask),
+                    selected = choices.dontAskAgain,
+                    enabled = !confirming,
+                    modifier = Modifier.semantics { toggleableState = ToggleableState(choices.dontAskAgain) },
+                    role = Role.Checkbox,
+                    onClick = { choices.dontAskAgain = !choices.dontAskAgain },
+                )
+            }
+            if (showProfiles) TextButton(enabled = !confirming, onClick = {
+                if (choices.advanced) choices.selectProfile(choices.selectedId) else choices.advanced = true
+            }) {
+                Text(stringResource(if (choices.advanced) Res.string.download_profiles_title else Res.string.download_profile_advanced))
+            }
+            if (saveError) Text(stringResource(Res.string.download_profile_save_error))
+        }
         content()
-        SavedChoicesNote(choices)
         DialogButtons {
             DialogButton(
                 text = stringResource(Res.string.action_cancel),
                 onClick = onDismiss,
+                enabled = !confirming,
             )
             DialogButton(
                 text = confirmLabel,
                 style = DialogButtonStyle.Primary,
-                enabled = confirmEnabled,
-                onClick = { onConfirm(choices.confirm()) },
+                enabled = confirmEnabled && !confirming,
+                onClick = {
+                    confirming = true
+                    scope.launch {
+                        try {
+                            val confirmed = withContext(DownloadProfilesRepository.dispatcher) { choices.confirm() }
+                            onConfirm(confirmed)
+                        } catch (error: CancellationException) { throw error } catch (_: Exception) { saveError = true } finally { confirming = false }
+                    }
+                },
             )
         }
     }
@@ -290,37 +489,6 @@ internal fun DownloadChoicesDialog(
         onAudioLanguageChange = { choices.audioLanguage = it },
         onDismiss = { picker = null },
     )
-}
-
-/**
- * Says that the choices above are saved, where they apply and where to change them, and offers
- * "Just this time" so that a one-off download leaves the saved choices alone.
- */
-@Composable
-private fun SavedChoicesNote(choices: SeasonDownloadChoices) {
-    val tokens = MaterialTheme.nuvio
-    Column(
-        modifier = Modifier.padding(top = NuvioTokens.Space.s8),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
-    ) {
-        Text(
-            text = stringResource(Res.string.downloads_choices_saved_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = tokens.colors.textMuted,
-        )
-        val label = stringResource(Res.string.downloads_choices_just_this_time)
-        DialogOption(
-            text = label,
-            description = stringResource(Res.string.downloads_choices_just_this_time_description),
-            selected = choices.justThisTime,
-            role = Role.Checkbox,
-            modifier = Modifier.semantics {
-                contentDescription = label
-                toggleableState = ToggleableState(choices.justThisTime)
-            },
-            onClick = { choices.justThisTime = !choices.justThisTime },
-        )
-    }
 }
 
 /** The three download preferences. Each one has a row and, once picked, a picker. */
@@ -339,21 +507,25 @@ internal fun DownloadPreferenceRows(
     onPick: (DownloadPreferencePicker) -> Unit,
     /** Added to the audio language row's help, for a language that was taken from playback and is not saved yet. */
     audioLanguageNote: String? = null,
+    enabled: Boolean = true,
 ) {
     val tokens = MaterialTheme.nuvio
     Column(verticalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap)) {
         SeasonDownloadChoiceRow(
+            enabled = enabled,
             title = stringResource(Res.string.downloads_season_quality_heading),
             value = batchQualityLabel(quality),
             onClick = { onPick(DownloadPreferencePicker.Quality) },
         )
         SeasonDownloadChoiceRow(
+            enabled = enabled,
             title = stringResource(Res.string.downloads_season_max_bitrate),
             description = stringResource(Res.string.downloads_season_max_bitrate_description),
             value = maxBitrateLabel(maxBitrateMbps),
             onClick = { onPick(DownloadPreferencePicker.MaxBitrate) },
         )
         SeasonDownloadChoiceRow(
+            enabled = enabled,
             title = stringResource(Res.string.downloads_season_audio_language),
             description = listOfNotNull(
                 stringResource(Res.string.downloads_season_audio_language_description),
@@ -432,9 +604,10 @@ internal fun DownloadPreferenceEditor(
     onMaxBitrateChange: (Int?) -> Unit,
     onAudioLanguageChange: (DebridStreamLanguage?) -> Unit,
     audioLanguageNote: String? = null,
+    enabled: Boolean = true,
 ) {
     var picker by remember { mutableStateOf<DownloadPreferencePicker?>(null) }
-    DownloadPreferenceRows(quality, maxBitrateMbps, audioLanguage, onPick = { picker = it }, audioLanguageNote = audioLanguageNote)
+    DownloadPreferenceRows(quality, maxBitrateMbps, audioLanguage, onPick = { picker = it }, audioLanguageNote = audioLanguageNote, enabled = enabled)
     DownloadPreferencePickers(
         picker = picker,
         quality = quality,
@@ -492,6 +665,7 @@ internal fun SeasonDownloadChoiceRow(
     value: String,
     onClick: () -> Unit,
     description: String? = null,
+    enabled: Boolean = true,
 ) {
     val tokens = MaterialTheme.nuvio
     Row(
@@ -499,7 +673,7 @@ internal fun SeasonDownloadChoiceRow(
             .fillMaxWidth()
             .clip(tokens.shapes.compactCard)
             .background(tokens.colors.textPrimary.copy(alpha = tokens.opacity.subtle))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = title
                 stateDescription = value

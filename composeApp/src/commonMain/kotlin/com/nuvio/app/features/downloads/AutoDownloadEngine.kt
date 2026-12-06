@@ -37,6 +37,7 @@ internal class AutoDownloadEngine(
     /** The released episodes of the rule's show, or null when they could not be fetched. */
     private val loadEpisodes: suspend (AutoDownloadRule) -> List<SeasonBatchEpisode>?,
     private val isWatched: (AutoDownloadRule, SeasonBatchEpisode) -> Boolean,
+    /** A settled list, without temporary row removals that may still be rolled back. */
     private val downloads: () -> List<DownloadItem>,
     private val seasonDefaults: (profileId: Int) -> SeasonDownloadDefaults,
     private val startBatch: (SeasonBatchRequest) -> SeasonBatchStart,
@@ -49,6 +50,7 @@ internal class AutoDownloadEngine(
     private val resumeDownload: (downloadId: String) -> Unit = {},
     /** The location that holds the rule's show is not connected, so nothing is queued for it. */
     private val locationAway: (AutoDownloadRule) -> Boolean = { false },
+    private val pickRandomEpisode: (List<String>) -> String = randomEpisodePicker(kotlin.random.Random.Default),
     private val fullCheckIntervalMs: Long = 6L * 60 * 60 * 1000,
 ) {
     private val checkMutex = Mutex()
@@ -60,6 +62,7 @@ internal class AutoDownloadEngine(
     private val episodesByRule = mutableMapOf<String, List<SeasonBatchEpisode>>()
     private val retriesByRule = mutableMapOf<String, MutableMap<String, Retry>>()
     private val runningBatches = mutableMapOf<String, SeasonBatchRequest>()
+    private val deferredRuleKeys = mutableSetOf<String>()
     private val privateSourceSkips = mutableMapOf<String, MutableSet<String>>()
     private val _statuses = MutableStateFlow<Map<String, AutoDownloadStatus>>(emptyMap())
 
@@ -100,10 +103,22 @@ internal class AutoDownloadEngine(
             setStatus(ruleKey, AutoDownloadStatus.CouldNotCheck)
             return
         }
-        synchronized(lock) { episodesByRule[ruleKey] = episodes }
+        synchronized(lock) {
+            episodesByRule[ruleKey] = episodes
+            deferredRuleKeys.remove(ruleKey)
+        }
 
         val items = downloads()
         recordOwnedEpisodes(profileId, items)
+        // Save picks before queueing: a failed save cannot start a different set of episodes.
+        val before = store.rule(profileId, ruleKey) ?: return
+        val updated = refillRandomEpisodes(
+            before, episodes, { isWatched(before, it) }, items,
+            store.removals(profileId).mapTo(mutableSetOf()) { it.downloadId }, pickRandomEpisode,
+        )
+        if (updated != before) {
+            if (!store.update(profileId, ruleKey) { if (it == before) updated else it }) return
+        }
         val plan = planAutoDownload(
             rule = store.rule(profileId, ruleKey) ?: return,
             released = episodes,
@@ -142,13 +157,17 @@ internal class AutoDownloadEngine(
                     quality = choices.quality,
                     maxBitrateMbps = choices.maxBitrateMbps,
                     audioLanguage = choices.audioLanguage,
+                    sizePreference = choices.sizePreference,
                     autoDownloadRuleKey = ruleKey,
                 )
                 val batchKey = seasonBatchKey(current.parentMetaId, seasonNumber)
                 // Registered before the batch starts, so a batch that finishes at once is still known.
                 // An earlier batch of this season that is still running keeps its registration.
                 val registered = synchronized(lock) {
-                    if (stateProfileId != profileId || batchKey in runningBatches) {
+                    if (stateProfileId != profileId) {
+                        false
+                    } else if (batchKey in runningBatches) {
+                        deferredRuleKeys += ruleKey
                         false
                     } else {
                         runningBatches[batchKey] = request
@@ -156,8 +175,11 @@ internal class AutoDownloadEngine(
                     }
                 }
                 if (!registered) return@forEach
-                val started = store.profileId() == profileId && startBatch(request) == SeasonBatchStart.Started
-                if (started) startedBatches += batchKey else synchronized(lock) { runningBatches.remove(batchKey) }
+                val result = if (store.profileId() == profileId) startBatch(request) else null
+                if (result == SeasonBatchStart.Started) startedBatches += batchKey else synchronized(lock) {
+                    runningBatches.remove(batchKey)
+                    if (result == SeasonBatchStart.AlreadyRunning) deferredRuleKeys += ruleKey
+                }
             }
             // The rule was turned off while its batches were being started.
             if (store.rule(profileId, ruleKey) == null) {
@@ -226,10 +248,12 @@ internal class AutoDownloadEngine(
         last == null || nowEpochMs() - last >= fullCheckIntervalMs
     }
 
-    /** The rules with an episode whose wait for another attempt is over. */
+    /** Rules ready to try again, including unqueued episodes released by a finished season batch. */
     fun rulesWithDueRetry(): List<String> = synchronized(lock) {
         val now = nowEpochMs()
-        retriesByRule.filterValues { retries -> retries.values.any { it.notBeforeEpochMs <= now } }.keys.toList()
+        val due = retriesByRule.filterValues { retries -> retries.values.any { it.notBeforeEpochMs <= now } }.keys
+        val released = deferredRuleKeys.filter { key -> runningBatches.values.none { it.autoDownloadRuleKey == key } }
+        (due + released).toList()
     }
 
     /** The downloads changed: notes the episodes the rules own and brings every status up to date. */
@@ -237,6 +261,17 @@ internal class AutoDownloadEngine(
         useProfile(profileId)
         recordOwnedEpisodes(profileId, items)
         synchronized(lock) { episodesByRule.keys.toList() }.forEach { refreshStatus(profileId, it) }
+    }
+
+    /** Rules with a changed random selection after a download disappeared or a slot opened. */
+    fun rulesNeedingRandomRefill(profileId: Int): List<String> {
+        val items = downloads()
+        val pending = store.removals(profileId).mapTo(mutableSetOf()) { it.downloadId }
+        return store.currentRules().filter { rule ->
+            if (rule.mix?.randomRewatch == null || rule.mix.randomRewatch == 0) return@filter false
+            val episodes = knownEpisodes(rule.key) ?: return@filter false
+            refillRandomEpisodes(rule, episodes, { isWatched(rule, it) }, items, pending, pick = { it.first() }) != rule
+        }.map { it.key }
     }
 
     /**
@@ -262,19 +297,27 @@ internal class AutoDownloadEngine(
     }
 
     /**
-     * The user deleted [item] from Downloads. When a rule queued it, the rule remembers the episode
+     * The user asked to delete [item] from Downloads. When a rule queued it, the rule remembers the episode
      * as one it had, also when the download was not finished, so that the next check does not
-     * fetch it again. Returns whether a rule was updated.
+     * fetch it again. A random pick stays until a settled downloads list confirms its last copy is gone.
+     * Returns whether a rule was updated.
      */
     fun onDeletedByUser(profileId: Int, item: DownloadItem): Boolean {
-        val ruleKey = item.autoDownloadRuleKey ?: return false
         val season = item.seasonNumber ?: return false
         val episode = item.episodeNumber ?: return false
         val key = autoDownloadEpisodeKey(season, episode)
-        if (store.rule(profileId, ruleKey) == null) return false
-        if (!store.update(profileId, ruleKey) { it.copy(ownedEpisodeKeys = it.ownedEpisodeKeys + key) }) return false
-        synchronized(lock) { retriesByRule[ruleKey]?.remove(key) }
-        refreshStatus(profileId, ruleKey)
+        val affected = store.currentRules().filter {
+            it.key == item.autoDownloadRuleKey ||
+                (it.parentMetaId.trim() == item.parentMetaId.trim() && key in it.randomEpisodeKeys)
+        }
+        if (affected.isEmpty()) return false
+        for (rule in affected) {
+            if (!store.update(profileId, rule.key) {
+                it.copy(ownedEpisodeKeys = it.ownedEpisodeKeys + key)
+            }) return false
+            synchronized(lock) { retriesByRule[rule.key]?.remove(key) }
+            refreshStatus(profileId, rule.key)
+        }
         return true
     }
 
@@ -404,6 +447,7 @@ internal class AutoDownloadEngine(
     fun forget(ruleKey: String) {
         val batches = synchronized(lock) {
             episodesByRule.remove(ruleKey)
+            deferredRuleKeys.remove(ruleKey)
             retriesByRule.remove(ruleKey)
             privateSourceSkips.remove(ruleKey)
             runningBatches.filterValues { it.autoDownloadRuleKey == ruleKey }.keys.toList().onEach(runningBatches::remove)
@@ -422,6 +466,7 @@ internal class AutoDownloadEngine(
             stateProfileId = profileId
             lastFullCheckEpochMs = null
             episodesByRule.clear()
+            deferredRuleKeys.clear()
             retriesByRule.clear()
             privateSourceSkips.clear()
             _statuses.value = emptyMap()

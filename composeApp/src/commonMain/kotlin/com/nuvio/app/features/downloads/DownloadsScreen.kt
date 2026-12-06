@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.network.NetworkStatusRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.StringResource
@@ -105,7 +106,7 @@ fun DownloadsScreen(
     onBrowse: (() -> Unit)? = null,
     /** Whether the empty state mentions downloading whole seasons and auto-download. Only where those exist. */
     showSeasonHint: Boolean = showAutoDownloads,
-    /** Called before a download the user deletes is removed, so that auto-download does not fetch it again. */
+    /** Records a removal request before touching the file. A failed save leaves the download in place. */
     rememberDeletion: suspend (DownloadItem) -> Unit = AutoDownloads::rememberUserDeletion,
     /** Opens the page of a show, from its auto-download rule. Null where the screen cannot: the action is not offered. */
     onOpenShowDetails: ((type: String, id: String, title: String) -> Unit)? = null,
@@ -151,12 +152,13 @@ internal fun DownloadsScreenContent(
     onBrowse: (() -> Unit)? = null,
     /** Whether the empty state mentions downloading whole seasons and auto-download. Only where those exist. */
     showSeasonHint: Boolean = showAutoDownloads,
-    /** Called before a download the user deletes is removed, so that auto-download does not fetch it again. */
+    /** Records a removal request before touching the file. A failed save leaves the download in place. */
     rememberDeletion: suspend (DownloadItem) -> Unit = AutoDownloads::rememberUserDeletion,
     onOpenShowDetails: ((type: String, id: String, title: String) -> Unit)? = null,
     episodeLinks: DownloadEpisodeLinks? = null,
     /** Where the episodes that are about to be deleted after watching come from. Null where there is no auto-download. */
     autoDownloads: AutoDownloadController? = if (showAutoDownloads) AutoDownloads else null,
+    surpriseMe: SurpriseMeController? = if (showAutoDownloads) SurpriseMe else null,
     /** Where downloads live. Where there are no locations the move actions and location notes are not shown. */
     folders: DownloadFolderController = DownloadFolders.controller,
     /** Looks again at finished downloads for a placeholder in place of the video. Null where that is not offered. */
@@ -282,6 +284,7 @@ internal fun DownloadsScreenContent(
         onKeep,
         onUndoKeep,
         searches,
+        activeProfileId,
     ) {
         RowClock(
             nowEpochMs = now,
@@ -294,6 +297,7 @@ internal fun DownloadsScreenContent(
             onKeep = onKeep,
             onUndoKeep = onUndoKeep,
             searches = searches,
+            profileId = activeProfileId,
         )
     }
     // What the list builder needs is read here, in composition, once. A list builder that reads state
@@ -656,6 +660,16 @@ internal fun DownloadsScreenContent(
                         AutoDownloadSection(onGoToShow = goToShow)
                     }
                 }
+                if (surpriseMe != null) {
+                    item(key = "surprise-me") {
+                        SurpriseMeSection(
+                            controller = surpriseMe,
+                            autoDownloads = autoDownloads ?: AutoDownloads,
+                            profileId = activeProfileId,
+                            onOpenDownload = onOpenDownload,
+                        )
+                    }
+                }
             }
             batchRunSummaries(
                 runs = batchRuns,
@@ -791,8 +805,17 @@ internal fun DownloadsScreenContent(
             onConfirm = {
                 downloadPendingDeletionId = null
                 deleteScope.launch {
-                    rememberDeletion(pendingDeletion)
-                    when (DownloadsRepository.deleteDownload(pendingDeletion.id)) {
+                    val result = withContext(Dispatchers.IO) {
+                        try {
+                            rememberDeletion(pendingDeletion)
+                            DownloadsRepository.deleteDownload(pendingDeletion.id)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Throwable) {
+                            DownloadDeleteResult.NotMoved
+                        }
+                    }
+                    when (result) {
                         // When the Trash is unavailable, keep the file and tell the user why.
                         DownloadDeleteResult.NotMoved -> NuvioToastController.show(deleteNotMovedText)
                         DownloadDeleteResult.NotReachable -> NuvioToastController.show(deleteNotConnectedText)
@@ -826,6 +849,7 @@ private data class RowClock(
     val onUndoKeep: ((String) -> Unit)? = null,
     /** The app's own searches for another source, by title. Null where the app does not search by itself. */
     val searches: Map<String, SourceSearchProgress>? = null,
+    val profileId: Int,
 )
 
 /** What the rows need to know about locations, selection and moving. Null where there are no locations. */
@@ -1404,6 +1428,7 @@ private fun DownloadRow(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
+                    DownloadSizeNotice(item, clock.profileId)
                     val activeSpeed = speedBytesPerSecond?.takeIf { it > 0L && rowStatus.phase == DownloadPhase.Downloading }
                     if (activeSpeed != null) {
                         val speedLabel = stringResource(Res.string.downloads_speed, formatBytes(activeSpeed))
@@ -1715,7 +1740,10 @@ internal fun statusText(
     }
 
     val line = when (status.phase) {
-        DownloadPhase.Failed -> stringResource(Res.string.downloads_status_failed_reason, failureReasonText(item))
+        // The stored sentence already says what arrived and what was chosen. "Failed:" in front of it
+        // repeats the point, and the row's next step is the size line, not a generic failure.
+        DownloadPhase.Failed -> item.errorMessage?.takeIf { item.rejectedAsTooLarge && it.isNotBlank() }
+            ?: stringResource(Res.string.downloads_status_failed_reason, failureReasonText(item))
         DownloadPhase.NotTheRealVideo -> placeholderRowReason(item)
         else -> if (status.phase.showsSize) {
             stringResource(status.phase.message, size)
@@ -1860,19 +1888,30 @@ private fun SourceSearchDetails(
             text = when (state) {
                 is SourceSearchRowState.Trying -> stringResource(Res.string.downloads_source_search_trying, state.attempt, state.of)
                 SourceSearchRowState.Waiting -> stringResource(Res.string.downloads_source_search_waiting)
-                SourceSearchRowState.NoneFound -> stringResource(Res.string.downloads_source_search_none_found)
+                SourceSearchRowState.NoneFound -> stringResource(
+                    if (item.rejectedAsTooLarge) {
+                        Res.string.downloads_source_search_none_fit
+                    } else {
+                        Res.string.downloads_source_search_none_found
+                    },
+                )
             },
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (state == SourceSearchRowState.NoneFound && onChooseAnotherSource != null) {
-            val pickDescription = stringResource(Res.string.downloads_pick_source_myself_description, name)
-            TextButton(
-                modifier = Modifier.semantics { contentDescription = pickDescription },
-                onClick = { onChooseAnotherSource(item) },
-            ) {
-                Text(text = stringResource(Res.string.downloads_pick_source_myself), style = MaterialTheme.typography.labelLarge)
+        if (state == SourceSearchRowState.NoneFound && (item.rejectedAsTooLarge || onChooseAnotherSource != null)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (item.rejectedAsTooLarge) DownloadAnywayButton(item)
+                if (onChooseAnotherSource != null) {
+                    val pickDescription = stringResource(Res.string.downloads_pick_source_myself_description, name)
+                    TextButton(
+                        modifier = Modifier.semantics { contentDescription = pickDescription },
+                        onClick = { onChooseAnotherSource(item) },
+                    ) {
+                        Text(text = stringResource(Res.string.downloads_pick_source_myself), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }
@@ -1888,7 +1927,11 @@ private fun FailureDetails(
     val name = item.nameForLabels()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = stringResource(failureNextStepMessage(item)),
+            text = if (item.rejectedAsTooLarge) {
+                stringResource(Res.string.downloads_source_search_none_fit)
+            } else {
+                stringResource(failureNextStepMessage(item))
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1903,22 +1946,39 @@ private fun FailureDetails(
                     Text(text = chooseText, style = MaterialTheme.typography.labelLarge)
                 }
             }
-            // A bad source is not fetched again without saying so: the button names what it does.
-            val retryText = stringResource(
-                if (item.needsAnotherSource) Res.string.downloads_try_source_again else Res.string.action_retry,
-            )
-            val retryDescription = if (item.needsAnotherSource) {
-                stringResource(Res.string.downloads_try_source_again_description, name)
+            if (item.rejectedAsTooLarge) {
+                // Trying the same source again would only reject it. The user can fetch it on purpose.
+                DownloadAnywayButton(item)
             } else {
-                stringResource(Res.string.downloads_retry_description, name)
-            }
-            TextButton(
-                modifier = Modifier.semantics { contentDescription = retryDescription },
-                onClick = onRetry,
-            ) {
-                Text(text = retryText, style = MaterialTheme.typography.labelLarge)
+                // A bad source is not fetched again without saying so: the button names what it does.
+                val retryText = stringResource(
+                    if (item.needsAnotherSource) Res.string.downloads_try_source_again else Res.string.action_retry,
+                )
+                val retryDescription = if (item.needsAnotherSource) {
+                    stringResource(Res.string.downloads_try_source_again_description, name)
+                } else {
+                    stringResource(Res.string.downloads_retry_description, name)
+                }
+                TextButton(
+                    modifier = Modifier.semantics { contentDescription = retryDescription },
+                    onClick = onRetry,
+                ) {
+                    Text(text = retryText, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
+    }
+}
+
+/** Fetches a source the size check stopped, with that check turned off for this try. */
+@Composable
+private fun DownloadAnywayButton(item: DownloadItem) {
+    val anywayDescription = stringResource(Res.string.downloads_oversized_download_anyway_description, item.nameForLabels())
+    TextButton(
+        modifier = Modifier.semantics { contentDescription = anywayDescription },
+        onClick = { DownloadsRepository.acceptOversizedDownload(item.id) },
+    ) {
+        Text(text = stringResource(Res.string.downloads_held_download_anyway), style = MaterialTheme.typography.labelLarge)
     }
 }
 

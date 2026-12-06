@@ -62,6 +62,8 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import kotlin.test.Test
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.DownloadProfile
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -82,7 +84,9 @@ class PlaybackPreferencesSettingsTest {
     @Before
     @After
     fun clear_test_profiles() {
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(profile, "")
         SeasonDownloadDefaultsStorage.savePayload(profile, "")
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(otherProfile, "")
         SeasonDownloadDefaultsStorage.savePayload(otherProfile, "")
     }
 
@@ -146,6 +150,7 @@ class PlaybackPreferencesSettingsTest {
         openPicker(Res.string.downloads_season_quality_heading)
         compose.onNodeWithText(text(Res.string.downloads_season_quality_720)).performClick()
 
+        compose.waitUntil { SeasonDownloadDefaultsRepository.load(profile).quality == BatchQuality.P720 }
         assertEquals(SeasonDownloadDefaults(BatchQuality.P720, audioLanguage = DebridStreamLanguage.FR), SeasonDownloadDefaultsRepository.load(profile))
         compose.onNodeWithText(text(Res.string.downloads_season_audio_language_prefilled), substring = true).assertDoesNotExist()
     }
@@ -171,25 +176,26 @@ class PlaybackPreferencesSettingsTest {
     }
 
     @Test
-    fun the_page_says_that_the_choices_are_used_for_downloads_and_for_play() {
+    fun the_page_explains_that_download_profiles_have_their_own_settings() {
         show()
 
         val explainer = text(Res.string.settings_preferences_explainer)
         compose.onNodeWithText(explainer).assertIsDisplayed()
-        assertTrue("downloads" in explainer && "Play" in explainer)
+        assertTrue("Download profiles" in explainer && "Play" in explainer && "Settings" in explainer)
     }
 
     @Test
-    fun changing_the_quality_saves_it_for_the_profile_and_the_season_dialog_starts_from_it() {
+    fun changing_playback_quality_preserves_the_download_profile() {
         SeasonDownloadDefaultsRepository.save(profile, saved)
         show()
 
         openPicker(Res.string.downloads_season_quality_heading)
         compose.onNodeWithText(text(Res.string.downloads_season_quality_720)).performClick()
 
+        compose.waitUntil { SeasonDownloadDefaultsRepository.load(profile).quality == BatchQuality.P720 }
         assertEquals(saved.copy(quality = BatchQuality.P720), SeasonDownloadDefaultsRepository.load(profile))
         compose.onNodeWithText(text(Res.string.downloads_season_quality_720)).assertIsDisplayed()
-        assertEquals(BatchQuality.P720, SeasonDownloadChoices(profile).quality)
+        assertEquals(saved.quality, SeasonDownloadChoices(profile).quality)
         assertEquals(SeasonDownloadDefaults(), SeasonDownloadDefaultsRepository.load(otherProfile))
     }
 
@@ -201,8 +207,9 @@ class PlaybackPreferencesSettingsTest {
         openPicker(Res.string.downloads_season_max_bitrate)
         compose.onNodeWithText(bitrate(25)).performClick()
 
+        compose.waitUntil { SeasonDownloadDefaultsRepository.load(profile).maxBitrateMbps == 25 }
         assertEquals(saved.copy(maxBitrateMbps = 25), SeasonDownloadDefaultsRepository.load(profile))
-        assertEquals(25, SeasonDownloadChoices(profile).maxBitrateMbps)
+        assertEquals(saved.maxBitrateMbps, SeasonDownloadChoices(profile).maxBitrateMbps)
     }
 
     @Test
@@ -213,8 +220,9 @@ class PlaybackPreferencesSettingsTest {
         openPicker(Res.string.downloads_season_audio_language)
         compose.onNodeWithText(DebridStreamLanguage.FR.label).performClick()
 
+        compose.waitUntil { SeasonDownloadDefaultsRepository.load(profile).audioLanguage == DebridStreamLanguage.FR }
         assertEquals(saved.copy(audioLanguage = DebridStreamLanguage.FR), SeasonDownloadDefaultsRepository.load(profile))
-        assertEquals(DebridStreamLanguage.FR, SeasonDownloadChoices(profile).audioLanguage)
+        assertEquals(saved.audioLanguage, SeasonDownloadChoices(profile).audioLanguage)
     }
 
     @Test
@@ -420,4 +428,14 @@ class PlaybackPreferencesSettingsTest {
 
     private fun text(resource: StringResource, vararg arguments: Any): String =
         runBlocking { getString(resource, *arguments) }
+
+    @Test
+    fun changing_playback_choices_keeps_the_tv_download_default_and_range() {
+        DownloadProfilesRepository.setDefault(profile, "tv")
+        show()
+        openPicker(Res.string.downloads_season_quality_heading)
+        compose.onNodeWithText(text(Res.string.downloads_season_quality_720)).performClick()
+        compose.waitUntil { SeasonDownloadDefaultsRepository.load(profile).quality == BatchQuality.P720 }
+        assertEquals(DownloadProfile.tv.choices, DownloadProfilesRepository.choices(profile))
+    }
 }

@@ -9,6 +9,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
@@ -263,6 +265,7 @@ private class IosDownloadDelegate(
     private val initialFreeBytes: Long?,
     private val limits: DownloadTransferLimits?,
     private val onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
+    private val isTransferActive: () -> Boolean = { true },
 ) : NSObject(), NSURLSessionDataDelegateProtocol {
     private val completion = CompletableDeferred<IosDownloadResult>()
     private var result: IosDownloadResult? = null
@@ -312,6 +315,13 @@ private class IosDownloadDelegate(
                 lastMeasuredFreeBytes = it
                 lastFreeMeasureTimestampSeconds = NSDate().timeIntervalSince1970
             }
+            // The announced size is judged before a storage hold, so a file that is far too large
+            // fails the source instead of waiting.
+            reportProgress(startingBytesForResponse, totalBytesForResponse)
+            if (!isTransferActive()) {
+                completionHandler(0L)
+                return
+            }
             limits?.stopBeforeBody(startingBytesForResponse, totalBytesForResponse, free)?.let { stop ->
                 stoppedByLimit = stop
                 completionHandler(0L)
@@ -322,8 +332,6 @@ private class IosDownloadDelegate(
                 fileError = IllegalStateException(runBlocking { getString(Res.string.downloads_error_open_partial_file_failed) })
                 null
             }
-
-            reportProgress(startingBytesForResponse, totalBytesForResponse)
         }
 
         completionHandler(1L)
@@ -520,6 +528,7 @@ private suspend fun performDownloadRequest(
         nativeRequest.setValue("bytes=$rangeStart-", forHTTPHeaderField = "Range")
     }
 
+    val transferJob = currentCoroutineContext().job
     val delegate = IosDownloadDelegate(
         attemptedRangeRequest = rangeStart != null && rangeStart > 0L,
         resumeFromBytes = resumeFromBytes,
@@ -528,6 +537,7 @@ private suspend fun performDownloadRequest(
         initialFreeBytes = initialFreeBytes,
         limits = request.limits,
         onProgress = onProgress,
+        isTransferActive = { transferJob.isActive },
     )
     val configuration = NSURLSessionConfiguration.defaultSessionConfiguration().apply {
         timeoutIntervalForRequest = DOWNLOAD_REQUEST_TIMEOUT_SECONDS

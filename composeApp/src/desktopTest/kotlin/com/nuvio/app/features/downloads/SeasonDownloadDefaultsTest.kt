@@ -21,6 +21,8 @@ class SeasonDownloadDefaultsTest {
     @BeforeTest
     @AfterTest
     fun clear_test_profiles() {
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(profile, "")
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(otherProfile, "")
         SeasonDownloadDefaultsStorage.savePayload(profile, "")
         SeasonDownloadDefaultsStorage.savePayload(otherProfile, "")
     }

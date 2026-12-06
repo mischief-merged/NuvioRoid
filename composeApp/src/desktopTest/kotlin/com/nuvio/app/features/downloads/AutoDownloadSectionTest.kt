@@ -29,6 +29,10 @@ import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.details.MetaDetails
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.downloads_auto_part_count
+import nuvio.composeapp.generated.resources.downloads_auto_scope_next
+import nuvio.composeapp.generated.resources.downloads_auto_scope_latest
+import nuvio.composeapp.generated.resources.downloads_auto_random
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.downloads_auto_check_now
@@ -165,9 +169,22 @@ class AutoDownloadSectionTest {
         compose.onNode(
             hasText(text(Res.string.downloads_auto_section_title)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),
         ).assertIsDisplayed()
-        val count = runBlocking { getPluralString(Res.plurals.downloads_auto_keep_option, 5, 5) }
+        val count = text(nuvio.composeapp.generated.resources.Res.string.downloads_auto_part_count,
+            text(nuvio.composeapp.generated.resources.Res.string.downloads_auto_scope_next), 5)
         compose.onNodeWithText(text(Res.string.downloads_auto_rule_summary, "Show", count)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).assertIsDisplayed()
+    }
+
+    @Test
+    fun a_mix_row_shows_each_parts_count() {
+        controller.rules.value = listOf(rule.copy(mix = AutoDownloadMix(3, 10, 20)))
+        show()
+        val parts = listOf(
+            text(Res.string.downloads_auto_part_count, text(Res.string.downloads_auto_scope_next), 3),
+            text(Res.string.downloads_auto_part_count, text(Res.string.downloads_auto_scope_latest), 10),
+            text(Res.string.downloads_auto_part_count, text(Res.string.downloads_auto_random), 20),
+        ).joinToString(" · ")
+        compose.onNodeWithText(text(Res.string.downloads_auto_rule_summary, "Show", parts)).assertIsDisplayed()
     }
 
     @Test

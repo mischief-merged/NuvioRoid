@@ -74,10 +74,15 @@ internal object SeasonBatchDownloads {
         verifyCompleted = { item -> DownloadsRepository.verifyCompletedDownload(item.id) },
         inspect = DownloadsRepository::inspectCompletedDownload,
         preferAudioLanguage = { item, language -> DownloadsRepository.setPreferredAudioLanguage(item.id, language) },
+        onQueued = ::recordSizeTarget,
         onSourceTried = { request, episode, attempt ->
             if (request.replacesBadSource) SourceReplacements.onSourceTried(request.titleKey(episode), attempt)
         },
     )
+
+    internal suspend fun recordSizeTarget(request: SeasonBatchRequest, episode: SeasonBatchEpisode, item: DownloadItem) {
+        recordDownloadSizeTarget(request.appProfileId, item.id, request.sizePreference, episode.runtimeMinutes, episode.movie != null)
+    }
 
     internal fun discardSource(item: DownloadItem) = DownloadsRepository.rejectBatchSource(item.id)
 
@@ -89,7 +94,7 @@ internal object SeasonBatchDownloads {
     fun start(request: SeasonBatchRequest): SeasonBatchStart {
         DownloadsRepository.ensureLoaded()
         downloader.adoptRunning(DownloadsRepository.takeDownloadsResumedAtLoad())
-        return downloader.start(request)
+        return downloader.start(request.copy(appProfileId = DownloadsRepository.loadedProfile()))
     }
 
     fun cancel(parentMetaId: String, seasonNumber: Int) = downloader.cancel(parentMetaId, seasonNumber)
@@ -128,6 +133,9 @@ internal object SeasonBatchDownloads {
             episodeThumbnail = episode.thumbnail,
             stream = stream,
             autoDownloadRuleKey = request.autoDownloadRuleKey,
+            stopIfFarTooLarge = true,
+            maxBitrateMbps = request.maxBitrateMbps,
+            knownRuntimeMinutes = episode.runtimeMinutes,
         )
         // A single movie has no summary worth waiting for: the user is told as soon as it is queued.
         val queued = result == DownloadEnqueueResult.Started || result == DownloadEnqueueResult.Replaced
@@ -141,6 +149,7 @@ internal object SeasonBatchDownloads {
         maxBitrateMbps: Int?,
         audioLanguage: DebridStreamLanguage?,
         wanted: WantedContent?,
+        sizePreference: DownloadSizePreference? = null,
     ): List<StreamItem> {
         val embedded = rankBatchCandidates(
             streams = MetaDetailsRepository.findEmbeddedStreams(episode.videoId),
@@ -149,6 +158,8 @@ internal object SeasonBatchDownloads {
             audioLanguage = audioLanguage,
             runtimeMinutes = episode.runtimeMinutes,
             wanted = wanted,
+            sizePreference = sizePreference,
+            movie = episode.movie != null,
         )
         if (embedded.isNotEmpty()) return embedded
         return rankBatchCandidates(
@@ -158,6 +169,8 @@ internal object SeasonBatchDownloads {
             audioLanguage = audioLanguage,
             runtimeMinutes = episode.runtimeMinutes,
             wanted = wanted,
+            sizePreference = sizePreference,
+            movie = episode.movie != null,
         )
     }
 

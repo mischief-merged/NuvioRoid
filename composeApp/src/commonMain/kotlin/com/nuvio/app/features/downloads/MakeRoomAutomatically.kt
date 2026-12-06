@@ -263,7 +263,7 @@ internal class MakeRoomAutomatically(
         }
     }
 
-    private fun DownloadItem.isAutoOrTripItem(): Boolean = autoDownloadRuleKey != null || tripFill
+    private fun DownloadItem.isAutoOrTripItem(): Boolean = autoDownloadRuleKey != null || tripFill || surprisePick
 
     private fun DownloadItem.requiredBytes(): Long =
         maxOf(totalBytes ?: waitingSizeBytes ?: expectedSizeBytes ?: 0L, downloadedBytes)
