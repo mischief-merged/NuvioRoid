@@ -77,6 +77,8 @@ internal class DeleteAfterWatching(
      * [preserveKeep] refuses the schedule when Keep or a cancellation newer than [afterCancelEpoch]
      * has already won, and does not clear them. An explicit skip passes [keptAtDecision] so a
      * Keep that appears after Skip was chosen is left in place as well.
+     * A file that is not finished yet has no removal to schedule. An explicit skip of that file
+     * still uses the same rule, and clears an earlier Keep only when the skip still stands.
      */
     fun scheduleSkipRemoval(
         profileId: Int,
@@ -86,7 +88,16 @@ internal class DeleteAfterWatching(
         afterCancelEpoch: Long? = null,
         keptAtDecision: Boolean? = null,
     ): Boolean {
-        if (item.status != DownloadStatus.Completed || item.isPlaceholder) return false
+        if (item.isPlaceholder) return false
+        if (item.status != DownloadStatus.Completed) {
+            if (preserveKeep) return false
+            return store.releaseKeptForExplicitSkip(
+                profileId = profileId,
+                downloadId = item.id,
+                afterCancelEpoch = afterCancelEpoch,
+                keptAtDecision = keptAtDecision,
+            )
+        }
         return store.scheduleSkipRemoval(
             profileId = profileId,
             removal = AutoDownloadRemoval(
@@ -194,7 +205,10 @@ internal class DeleteAfterWatching(
             // A file marked as not the real video is the user's to remove, never removed by this.
             item.isPlaceholder ||
             store.hasPendingKeep(profileId, item.id) ||
-            store.isKept(profileId, item.id)
+            store.isKept(profileId, item.id) ||
+            // The epoch is recorded before the removal list is saved. A due pass that still
+            // sees this row must not move the file.
+            store.wasRemovalCancelledAfter(profileId, item.id, 0L)
         ) {
             return cancel(profileId, scheduled)
         }
@@ -205,9 +219,10 @@ internal class DeleteAfterWatching(
         }
         // Things may change while this runs: the episode is opened, Keep, a new time after a rewatch,
         // the option turned off, another profile. All of that is asked again right before the file
-        // is touched.
+        // is touched. A cancellation that has not published yet is visible through its epoch.
         val stillWanted = {
-            !isInPlayer(item) &&
+            !store.wasRemovalCancelledAfter(profileId, item.id, 0L) &&
+                !isInPlayer(item) &&
                 removal in store.removals(profileId) &&
                 !store.hasPendingKeep(profileId, item.id) &&
                 !store.isKept(profileId, item.id) &&

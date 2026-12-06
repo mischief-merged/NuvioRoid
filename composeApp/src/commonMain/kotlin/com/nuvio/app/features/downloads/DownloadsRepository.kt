@@ -1567,6 +1567,7 @@ object DownloadsRepository {
     internal fun deleteDownload(
         downloadId: String,
         stillWanted: () -> Boolean = { true },
+        restoreFileIfUnwanted: Boolean = false,
     ): DownloadDeleteResult {
         ensureLoaded()
         // LOCK ORDER (see stateLock): per-video lock, then the state lock, then the list lock.
@@ -1574,9 +1575,11 @@ object DownloadsRepository {
         repeat(LockAttempts) {
             val locked = finishedFileUriOf(downloadId)
             val result = if (locked != null) {
-                SidecarLocks.withLock(locked) { deleteWithLocksHeld(downloadId, locked, stillWanted) }
+                SidecarLocks.withLock(locked) {
+                    deleteWithLocksHeld(downloadId, locked, stillWanted, restoreFileIfUnwanted)
+                }
             } else {
-                deleteWithLocksHeld(downloadId, null, stillWanted)
+                deleteWithLocksHeld(downloadId, null, stillWanted, restoreFileIfUnwanted)
             }
             if (result != null) {
                 if (result == DownloadDeleteResult.Removed) resumeWaitingForStorageLimit()
@@ -1591,6 +1594,7 @@ object DownloadsRepository {
         downloadId: String,
         lockedUri: String?,
         stillWanted: () -> Boolean,
+        restoreFileIfUnwanted: Boolean,
     ): DownloadDeleteResult? = synchronized(stateLock) {
         val items = _uiState.value.items
         val item = items.firstOrNull { it.id == downloadId } ?: return DownloadDeleteResult.Gone
@@ -1602,7 +1606,7 @@ object DownloadsRepository {
         if (!ItemLocks.tryAcquire(downloadId)) return DownloadDeleteResult.Moving
         try {
             // The ownership check, the file and the record change under the lock every save of a list takes.
-            return backend.withListLock { deleteLocked(item, items, stillWanted) }
+            return backend.withListLock { deleteLocked(item, items, stillWanted, restoreFileIfUnwanted) }
         } finally {
             ItemLocks.release(downloadId)
         }
@@ -1612,6 +1616,7 @@ object DownloadsRepository {
         item: DownloadItem,
         items: List<DownloadItem>,
         stillWanted: () -> Boolean,
+        restoreFileIfUnwanted: Boolean,
     ): DownloadDeleteResult {
         val downloadId = item.id
         val lookup = if (item.status == DownloadStatus.Completed || item.localFileUri != null) backend.locate(item) else FileLookup.Missing
@@ -1634,7 +1639,7 @@ object DownloadsRepository {
                     restoreRecord(retained)
                     return DownloadDeleteResult.NotMoved
                 }
-                val moved = trashFinishedFile(fileUri, stillWanted)
+                val moved = trashFinishedFile(fileUri, stillWanted, restoreFileIfUnwanted)
                 if (moved == null) {
                     restoreRecord(retained)
                     return DownloadDeleteResult.NotMoved
@@ -1672,9 +1677,18 @@ object DownloadsRepository {
     /**
      * Moves a finished file to the Trash. Null when it is still in place, including when a late
      * cancellation put it back. The returned address is what Undo uses to roll the move back.
+     *
+     * A manual delete uses the plain Trash move, which works on a volume that cannot make a
+     * recovery link. Only a caller that asked to put the file back, on a Mac that can, uses the
+     * guarded move. A guarded move that does not finish is not followed by the plain move:
+     * that would trash the file again with no address to restore.
      */
-    private fun trashFinishedFile(fileUri: String, stillWanted: () -> Boolean): TrashedWatchedFile? {
-        if (backend.restoresFinishedFileOnCancel) {
+    private fun trashFinishedFile(
+        fileUri: String,
+        stillWanted: () -> Boolean,
+        restoreFileIfUnwanted: Boolean,
+    ): TrashedWatchedFile? {
+        if (restoreFileIfUnwanted && backend.restoresFinishedFileOnCancel) {
             val outcome = backend.trashWatchedFileWithUndo(
                 localFileUri = fileUri,
                 allowHoldingWhenNoSystemTrash = false,

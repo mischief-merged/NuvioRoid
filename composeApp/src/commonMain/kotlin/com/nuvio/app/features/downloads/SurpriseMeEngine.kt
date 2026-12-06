@@ -361,11 +361,12 @@ internal class SurpriseMeEngine(
     /** Keep on the download row cancels a pending skip. It does not schedule the file for removal. */
     fun onDownloadKept(profileId: Int, downloadId: String) {
         val pick = store.currentPicks(profileId).firstOrNull { it.downloadId == downloadId } ?: return
+        // Signal first. The pick save is the slow part, and a due removal must already see the cancel.
+        cancelSkipRemoval(profileId, downloadId)
         if (pick.status == SurprisePickStatus.PendingSkip) {
             store.undoPendingSkip(profileId, pick.pickKey)
         }
         store.markKept(profileId, pick.pickKey)
-        cancelSkipRemoval(profileId, downloadId)
     }
 
     fun skipPick(profileId: Int, pickKey: String): SurprisePick? {
@@ -384,11 +385,17 @@ internal class SurpriseMeEngine(
             cancelEpoch = cancelEpoch,
         ) ?: return null
         val item = pending.downloadId?.let { id -> downloads().firstOrNull { it.id == id } }
-        if (item != null && item.status == DownloadStatus.Completed && !item.isPlaceholder) {
+        if (item != null && !item.isPlaceholder) {
             // The epoch and the kept flag are from before Pending was published. A Keep or
             // Undo that finishes before this schedule returns must not be cleared by it.
+            // An unfinished file has nothing to schedule yet; the same call still clears an
+            // earlier Keep, and only then is a running transfer paused.
             val scheduled = scheduleSkipRemoval(profileId, item, skipHoldMs, false, cancelEpoch, keptAtDecision)
-            if (!scheduled) adoptNewerSkipIntent(profileId, pickKey, item.id, cancelEpoch)
+            if (!scheduled) {
+                adoptNewerSkipIntent(profileId, pickKey, item.id, cancelEpoch)
+            } else if (item.status == DownloadStatus.Downloading) {
+                pauseDownload(item.id)
+            }
         } else if (item != null && item.status == DownloadStatus.Downloading) {
             pauseDownload(item.id)
         }
@@ -410,9 +417,14 @@ internal class SurpriseMeEngine(
     fun undoSkip(profileId: Int, pickKey: String): Boolean {
         val existing = store.currentPicks(profileId).firstOrNull { it.pickKey == pickKey } ?: return false
         val downloadId = existing.downloadId
-        val restored = store.undoPendingSkip(profileId, pickKey) ?: return false
+        // The cancel epoch is visible before this returns, including while its own list save
+        // is still writing. The restored pick is saved only after that, so a due removal
+        // cannot trash the file during the pick save.
         if (downloadId != null) {
             cancelSkipRemoval(profileId, downloadId)
+        }
+        val restored = store.undoPendingSkip(profileId, pickKey) ?: return false
+        if (downloadId != null) {
             val item = downloads().firstOrNull { it.id == downloadId }
             if (item != null && item.status == DownloadStatus.Paused && !item.pausedByConnection && !item.pausedByFreeSpace && item.autoDownloadStop == null) {
                 resumeDownload(downloadId)
@@ -541,9 +553,9 @@ internal class SurpriseMeEngine(
         if (pick.status != SurprisePickStatus.PendingSkip) return null
         val downloadId = pick.downloadId
         if (downloadId != null && isDownloadKept(profileId, downloadId)) {
+            cancelSkipRemoval(profileId, downloadId)
             store.undoPendingSkip(profileId, pickKey)
             store.markKept(profileId, pickKey)
-            cancelSkipRemoval(profileId, downloadId)
             return null
         }
         return store.currentPicks(profileId).firstOrNull {
@@ -558,8 +570,8 @@ internal class SurpriseMeEngine(
     private fun skipWasWithdrawn(profileId: Int, pickKey: String, downloadId: String, epoch: Long): Boolean {
         if (livePendingSkip(profileId, pickKey) == null) return true
         if (!wasRemovalCancelledAfter(profileId, downloadId, epoch)) return false
-        store.undoPendingSkip(profileId, pickKey)
         cancelSkipRemoval(profileId, downloadId)
+        store.undoPendingSkip(profileId, pickKey)
         return true
     }
 

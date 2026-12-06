@@ -524,18 +524,10 @@ internal class AutoDownloadStore(
         keptAtDecision: Boolean? = null,
     ): Boolean = synchronized(lock) {
         if (!removal.isSurpriseSkip || ensureLoaded() != profileId) return false
-        val key = profileId to removal.downloadId
-        val newerCancel = afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch
-        val keepInProgress = hasPendingKeep(profileId, removal.downloadId)
-        val keptNow = removal.downloadId in state.keptDownloadIds
-        if (preserveKeep && (keepInProgress || keptNow || newerCancel)) {
+        if (!explicitSkipStands(profileId, removal.downloadId, preserveKeep, afterCancelEpoch, keptAtDecision)) {
             return false
         }
-        // Keep or Undo finished after Pending was published. Leave that protection in place.
-        if (!preserveKeep && keptAtDecision != null && (keepInProgress || newerCancel || (keptNow && !keptAtDecision))) {
-            return false
-        }
-        cancelledRemovalEpochs.remove(key)
+        cancelledRemovalEpochs.remove(profileId to removal.downloadId)
         save(
             profileId,
             state.copy(
@@ -549,6 +541,57 @@ internal class AutoDownloadStore(
             ),
         )
         true
+    }
+
+    /**
+     * Applies an explicit Skip to a download that is not ready for a removal yet.
+     * The same newer-intent rule as [scheduleSkipRemoval] decides. When the skip still
+     * stands, an earlier Keep is cleared and no removal is added. A Keep or Undo that
+     * landed after the decision is left in place.
+     */
+    fun releaseKeptForExplicitSkip(
+        profileId: Int,
+        downloadId: String,
+        afterCancelEpoch: Long? = null,
+        keptAtDecision: Boolean? = null,
+    ): Boolean = synchronized(lock) {
+        if (ensureLoaded() != profileId) return false
+        if (!explicitSkipStands(profileId, downloadId, preserveKeep = false, afterCancelEpoch, keptAtDecision)) {
+            return false
+        }
+        cancelledRemovalEpochs.remove(profileId to downloadId)
+        val nextKeptIds = state.keptDownloadIds - downloadId
+        val nextKeptRemovals = state.keptRemovals.filterNot { it.downloadId == downloadId }
+        if (nextKeptIds != state.keptDownloadIds || nextKeptRemovals != state.keptRemovals) {
+            save(
+                profileId,
+                state.copy(
+                    keptDownloadIds = nextKeptIds,
+                    keptRemovals = nextKeptRemovals,
+                ),
+            )
+        }
+        true
+    }
+
+    /** Caller holds [lock]. */
+    private fun explicitSkipStands(
+        profileId: Int,
+        downloadId: String,
+        preserveKeep: Boolean,
+        afterCancelEpoch: Long?,
+        keptAtDecision: Boolean?,
+    ): Boolean {
+        val key = profileId to downloadId
+        val newerCancel = afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch
+        val keepInProgress = hasPendingKeep(profileId, downloadId)
+        val keptNow = downloadId in state.keptDownloadIds
+        if (preserveKeep && (keepInProgress || keptNow || newerCancel)) return false
+        // Keep or Undo finished after Pending was published. Leave that protection in place.
+        if (!preserveKeep && keptAtDecision != null && (keepInProgress || newerCancel || (keptNow && !keptAtDecision))) {
+            return false
+        }
+        return true
     }
 
     /** Drops [removal] if it is still the one scheduled for its download. */

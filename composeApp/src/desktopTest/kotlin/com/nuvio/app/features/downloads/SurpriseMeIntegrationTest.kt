@@ -471,10 +471,14 @@ class SurpriseMeIntegrationTest {
         val trashedCopy = systemTrashDir.resolve(item.fileName)
         var seenInTrash = false
 
-        val result = DownloadsRepository.deleteDownload(downloadId) {
-            if (trashedCopy.exists()) seenInTrash = true
-            !seenInTrash || realFile.exists()
-        }
+        val result = DownloadsRepository.deleteDownload(
+            downloadId,
+            stillWanted = {
+                if (trashedCopy.exists()) seenInTrash = true
+                !seenInTrash || realFile.exists()
+            },
+            restoreFileIfUnwanted = true,
+        )
 
         assertEquals(DownloadDeleteResult.NotMoved, result)
         assertTrue(seenInTrash, "the finished file reached the Trash before the cancel")

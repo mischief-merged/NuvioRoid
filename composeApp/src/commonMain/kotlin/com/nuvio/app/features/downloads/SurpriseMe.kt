@@ -105,7 +105,11 @@ internal object SurpriseMe : SurpriseMeController {
         pauseDownload = DownloadsRepository::pauseDownload,
         resumeDownload = DownloadsRepository::resumeDownload,
         deleteIncompleteDownload = { downloadId, stillWanted ->
-            DownloadsRepository.deleteDownload(downloadId, stillWanted)
+            DownloadsRepository.deleteDownload(
+                downloadId,
+                stillWanted,
+                restoreFileIfUnwanted = true,
+            )
         },
         hasAutoDownloadRule = { type, id ->
             val key = autoDownloadRuleKey(type, id)
