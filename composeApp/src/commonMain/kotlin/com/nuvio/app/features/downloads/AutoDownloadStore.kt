@@ -64,6 +64,7 @@ internal enum class DeletedDownloadReason {
     AfterWatching,
     CleanedUp,
     MadeRoom,
+    Skipped,
 }
 
 /** A watched download that was moved to the Trash. Kept for [AutoDownloadStore.RecentlyDeletedMs] so that the user can see it and undo while still in the Trash. */
@@ -82,7 +83,7 @@ internal data class AutoDownloadDeleted(
         get() = restorableItem != null && trashed?.canRestore == true
 }
 
-/** A watched download that is removed once [dueAtEpochMs] has passed. */
+/** A watched download that is removed once [dueAtEpochMs] has passed, or a skipped Surprise me pick. */
 @Serializable
 internal data class AutoDownloadRemoval(
     val downloadId: String,
@@ -90,6 +91,7 @@ internal data class AutoDownloadRemoval(
     val dueAtEpochMs: Long,
     /** This completion retired a random pick, so it need not wait for a later released episode. */
     val randomRewatch: Boolean = false,
+    val isSurpriseSkip: Boolean = false,
 )
 
 internal data class ScheduledAutoDownloadRemoval(
@@ -183,6 +185,13 @@ internal class AutoDownloadStore(
     fun allowsRemoval(profileId: Int, ruleKey: String?): Boolean = synchronized(lock) {
         ensureLoaded() == profileId && state.allowsRemoval(ruleKey)
     }
+
+    fun allowsRemoval(profileId: Int, removal: AutoDownloadRemoval): Boolean = synchronized(lock) {
+        ensureLoaded() == profileId && state.allowsRemoval(removal)
+    }
+
+    private fun StoredAutoDownloads.allowsRemoval(removal: AutoDownloadRemoval): Boolean =
+        removal.isSurpriseSkip || allowsRemoval(removal.ruleKey)
 
     private fun StoredAutoDownloads.allowsRemoval(ruleKey: String?): Boolean =
         deleteAfterWatchingMode != DeleteAfterWatchingMode.Off &&
@@ -449,6 +458,12 @@ internal class AutoDownloadStore(
         profileId, AutoDownloadRemoval(item.id, item.autoDownloadRuleKey, dueAtEpochMs), afterCancelEpoch, item,
     )
 
+    /** True when [downloadId] was cancelled after [afterEpoch]. Absent means it was not. */
+    fun wasRemovalCancelledAfter(profileId: Int, downloadId: String, afterEpoch: Long): Boolean =
+        synchronized(lock) {
+            (cancelledRemovalEpochs[profileId to downloadId] ?: 0L) > afterEpoch
+        }
+
     /** Schedules [removal], replacing an earlier one of the same download. Refused for a kept or newly unwatched download. */
     fun scheduleRemoval(
         profileId: Int,
@@ -494,6 +509,91 @@ internal class AutoDownloadStore(
         allowed
     }
 
+    /**
+     * Schedules a Surprise me skip removal regardless of delete-after-watching settings.
+     * An explicit skip ([preserveKeep] false) replaces a Keep that was already recorded.
+     * It does not replace a Keep or Undo that landed after that decision: pass the cancel
+     * epoch from the start of Skip as [afterCancelEpoch], and whether the download was
+     * already kept as [keptAtDecision]. A due skip ([preserveKeep] true) never clears either.
+     */
+    fun scheduleSkipRemoval(
+        profileId: Int,
+        removal: AutoDownloadRemoval,
+        preserveKeep: Boolean = false,
+        afterCancelEpoch: Long? = null,
+        keptAtDecision: Boolean? = null,
+    ): Boolean = synchronized(lock) {
+        if (!removal.isSurpriseSkip || ensureLoaded() != profileId) return false
+        if (!explicitSkipStands(profileId, removal.downloadId, preserveKeep, afterCancelEpoch, keptAtDecision)) {
+            return false
+        }
+        cancelledRemovalEpochs.remove(profileId to removal.downloadId)
+        save(
+            profileId,
+            state.copy(
+                removals = state.removals.filterNot { it.downloadId == removal.downloadId } + removal,
+                keptDownloadIds = if (preserveKeep) state.keptDownloadIds else state.keptDownloadIds - removal.downloadId,
+                keptRemovals = if (preserveKeep) {
+                    state.keptRemovals
+                } else {
+                    state.keptRemovals.filterNot { it.downloadId == removal.downloadId }
+                },
+            ),
+        )
+        true
+    }
+
+    /**
+     * Applies an explicit Skip to a download that is not ready for a removal yet.
+     * The same newer-intent rule as [scheduleSkipRemoval] decides. When the skip still
+     * stands, an earlier Keep is cleared and no removal is added. A Keep or Undo that
+     * landed after the decision is left in place.
+     */
+    fun releaseKeptForExplicitSkip(
+        profileId: Int,
+        downloadId: String,
+        afterCancelEpoch: Long? = null,
+        keptAtDecision: Boolean? = null,
+    ): Boolean = synchronized(lock) {
+        if (ensureLoaded() != profileId) return false
+        if (!explicitSkipStands(profileId, downloadId, preserveKeep = false, afterCancelEpoch, keptAtDecision)) {
+            return false
+        }
+        cancelledRemovalEpochs.remove(profileId to downloadId)
+        val nextKeptIds = state.keptDownloadIds - downloadId
+        val nextKeptRemovals = state.keptRemovals.filterNot { it.downloadId == downloadId }
+        if (nextKeptIds != state.keptDownloadIds || nextKeptRemovals != state.keptRemovals) {
+            save(
+                profileId,
+                state.copy(
+                    keptDownloadIds = nextKeptIds,
+                    keptRemovals = nextKeptRemovals,
+                ),
+            )
+        }
+        true
+    }
+
+    /** Caller holds [lock]. */
+    private fun explicitSkipStands(
+        profileId: Int,
+        downloadId: String,
+        preserveKeep: Boolean,
+        afterCancelEpoch: Long?,
+        keptAtDecision: Boolean?,
+    ): Boolean {
+        val key = profileId to downloadId
+        val newerCancel = afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch
+        val keepInProgress = hasPendingKeep(profileId, downloadId)
+        val keptNow = downloadId in state.keptDownloadIds
+        if (preserveKeep && (keepInProgress || keptNow || newerCancel)) return false
+        // Keep or Undo finished after Pending was published. Leave that protection in place.
+        if (!preserveKeep && keptAtDecision != null && (keepInProgress || newerCancel || (keptNow && !keptAtDecision))) {
+            return false
+        }
+        return true
+    }
+
     /** Drops [removal] if it is still the one scheduled for its download. */
     fun dropRemoval(profileId: Int, removal: AutoDownloadRemoval): Boolean = synchronized(lock) {
         if (ensureLoaded() != profileId) return false
@@ -517,16 +617,18 @@ internal class AutoDownloadStore(
     fun cancelRemovals(profileId: Int, downloadIds: Set<String>): Boolean = WatchedRemovalGuard.change {
         if (downloadIds.isEmpty() || ensureLoaded() != profileId) return@change false
         val epoch = cancelEpoch.incrementAndGet()
-        downloadIds.forEach { id ->
-            val key = profileId to id
-            cancelledRemovalEpochs.remove(key)
-            cancelledRemovalEpochs[key] = epoch
-        }
-        while (cancelledRemovalEpochs.size > MaxTrackedCancelledRemovals) {
-            val iterator = cancelledRemovalEpochs.entries.iterator()
-            if (!iterator.hasNext()) break
-            iterator.next()
-            iterator.remove()
+        synchronized(lock) {
+            downloadIds.forEach { id ->
+                val key = profileId to id
+                cancelledRemovalEpochs.remove(key)
+                cancelledRemovalEpochs[key] = epoch
+            }
+            while (cancelledRemovalEpochs.size > MaxTrackedCancelledRemovals) {
+                val iterator = cancelledRemovalEpochs.entries.iterator()
+                if (!iterator.hasNext()) break
+                iterator.next()
+                iterator.remove()
+            }
         }
         val nextRemovals = state.removals.filterNot { it.downloadId in downloadIds }
         val nextKeptRemovals = state.keptRemovals.filterNot { it.downloadId in downloadIds }
@@ -918,12 +1020,13 @@ internal class AutoDownloadStore(
             storageLimitGb = if (storageLimitGb in storageLimitOptionsGb) storageLimitGb else DefaultStorageLimitGb,
             totalStorageLimitGb = if (totalStorageLimitGb in totalStorageLimitOptionsGb) totalStorageLimitGb else null,
             // Changing the setting or a rule drops removals immediately, including before they are due.
+            // A Surprise me skip stays even when delete-after-watching would drop a normal removal.
             removals = removals
                 .distinctBy { it.downloadId }
-                .filter { it.downloadId !in keptDownloadIds && allowsRemoval(it.ruleKey) },
+                .filter { it.downloadId !in keptDownloadIds && allowsRemoval(it) },
             keptRemovals = keptRemovals
                 .distinctBy { it.downloadId }
-                .filter { it.downloadId in keptDownloadIds && allowsRemoval(it.ruleKey) },
+                .filter { it.downloadId in keptDownloadIds && allowsRemoval(it) },
         )
     }
 

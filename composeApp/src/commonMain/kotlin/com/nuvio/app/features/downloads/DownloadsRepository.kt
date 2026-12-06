@@ -770,6 +770,7 @@ object DownloadsRepository {
         /** The user picked this source for a title that has a finished download: it replaces that download's file. */
         userChoseReplacement: Boolean = false,
         tripFill: Boolean = false,
+        surprisePick: Boolean = false,
         expectedProfileId: Int? = null,
         onlyIfAbsent: Boolean = false,
         allowedExistingIds: Set<String> = emptySet(),
@@ -797,6 +798,7 @@ object DownloadsRepository {
                 autoDownloadRuleKey = autoDownloadRuleKey,
                 userChoseReplacement = userChoseReplacement,
                 tripFill = tripFill,
+                surprisePick = surprisePick,
                 expectedProfileId = expectedProfileId,
                 onlyIfAbsent = onlyIfAbsent,
                 allowedExistingIds = allowedExistingIds,
@@ -824,6 +826,7 @@ object DownloadsRepository {
         autoDownloadRuleKey: String? = null,
         userChoseReplacement: Boolean = false,
         tripFill: Boolean = false,
+        surprisePick: Boolean = false,
         expectedProfileId: Int? = null,
         onlyIfAbsent: Boolean = false,
         allowedExistingIds: Set<String> = emptySet(),
@@ -846,7 +849,7 @@ object DownloadsRepository {
         }
         // Nobody looks at the address of a download that starts by itself, so it may only go to a
         // public host.
-        if (autoDownloadRuleKey != null && !sourceUrl.hasPublicDownloadHost()) {
+        if ((autoDownloadRuleKey != null || surprisePick) && !sourceUrl.hasPublicDownloadHost()) {
             return DownloadEnqueueResult.UnsupportedFormat
         }
 
@@ -935,6 +938,7 @@ object DownloadsRepository {
             expectedVideoHash = stream.behaviorHints.videoHash.asVideoHash(),
             autoDownloadRuleKey = autoDownloadRuleKey,
             tripFill = tripFill,
+            surprisePick = surprisePick,
             triedSources = history.triedSources,
             autoSourceAttempts = history.autoSourceAttempts,
             sourceInfoHash = (stream.p2pInfoHash ?: stream.clientResolve?.infoHash)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
@@ -1021,6 +1025,71 @@ object DownloadsRepository {
         val locationId = backend.placementFor(_uiState.value.items, parentMetaId, true)
         val location = state.location(locationId)
         return TripDestination(location?.volumeKey ?: locationId.orEmpty(), location?.freeBytes)
+    }
+
+    internal fun surpriseDestination(parentMetaId: String, isEpisode: Boolean): Pair<String?, Long?> {
+        val state = DownloadFolders.controller.state.value
+        val locationId = backend.placementFor(_uiState.value.items, parentMetaId, isEpisode)
+        val location = state.location(locationId)
+        return locationId to location?.freeBytes
+    }
+
+    internal fun enqueueSurprisePick(
+        contentType: String,
+        videoId: String,
+        parentMetaId: String,
+        parentMetaType: String,
+        title: String,
+        logo: String?,
+        poster: String?,
+        background: String?,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        episodeTitle: String?,
+        episodeThumbnail: String?,
+        stream: StreamItem,
+        profileId: Int,
+        stopIfFarTooLarge: Boolean = true,
+        maxBitrateMbps: Int? = null,
+        knownRuntimeMinutes: Int? = null,
+    ): String? {
+        ensureLoaded()
+        return synchronized(stateLock) {
+            val logicalKey = buildLogicalKey(parentMetaId, seasonNumber, episodeNumber)
+            // A failed surprise pick with no partial and no finished file can be replaced.
+            // A partial, a finished file, or someone else's download stays where it is.
+            val reusableFailedIds = _uiState.value.items.mapNotNullTo(mutableSetOf()) { item ->
+                item.id.takeIf { item.logicalContentKey == logicalKey && item.isReplaceableFailedSurprise() }
+            }
+            val result = enqueueFromStreamLocked(
+                contentType = contentType,
+                videoId = videoId,
+                parentMetaId = parentMetaId,
+                parentMetaType = parentMetaType,
+                title = title,
+                logo = logo,
+                poster = poster,
+                background = background,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                episodeTitle = episodeTitle,
+                episodeThumbnail = episodeThumbnail,
+                stream = stream,
+                surprisePick = true,
+                expectedProfileId = profileId,
+                onlyIfAbsent = true,
+                allowedExistingIds = reusableFailedIds,
+                stopIfFarTooLarge = stopIfFarTooLarge,
+                maxBitrateMbps = maxBitrateMbps,
+                knownRuntimeMinutes = knownRuntimeMinutes,
+            )
+            if (result != DownloadEnqueueResult.Started && result != DownloadEnqueueResult.Replaced) {
+                return@synchronized null
+            }
+            _uiState.value.items.firstOrNull {
+                it.surprisePick && it.logicalContentKey == logicalKey
+            }?.id
+        }
     }
 
     /**
@@ -1494,16 +1563,22 @@ object DownloadsRepository {
      * far is removed. A file that another download also uses stays where it is. When the file cannot
      * be moved nothing is removed: the entry stays, so that the file is not lost from view.
      */
-    internal fun deleteDownload(downloadId: String): DownloadDeleteResult {
+    internal fun deleteDownload(
+        downloadId: String,
+        stillWanted: () -> Boolean = { true },
+        restoreFileIfUnwanted: Boolean = false,
+    ): DownloadDeleteResult {
         ensureLoaded()
         // LOCK ORDER (see stateLock): per-video lock, then the state lock, then the list lock.
         // If the file moved between the look and the locks, look again.
         repeat(LockAttempts) {
             val locked = finishedFileUriOf(downloadId)
             val result = if (locked != null) {
-                SidecarLocks.withLock(locked) { deleteWithLocksHeld(downloadId, locked) }
+                SidecarLocks.withLock(locked) {
+                    deleteWithLocksHeld(downloadId, locked, stillWanted, restoreFileIfUnwanted)
+                }
             } else {
-                deleteWithLocksHeld(downloadId, null)
+                deleteWithLocksHeld(downloadId, null, stillWanted, restoreFileIfUnwanted)
             }
             if (result != null) {
                 if (result == DownloadDeleteResult.Removed) resumeWaitingForStorageLimit()
@@ -1514,7 +1589,12 @@ object DownloadsRepository {
     }
 
     /** Null when the file is no longer where [lockedUri] said: the caller starts again with the right lock. */
-    private fun deleteWithLocksHeld(downloadId: String, lockedUri: String?): DownloadDeleteResult? = synchronized(stateLock) {
+    private fun deleteWithLocksHeld(
+        downloadId: String,
+        lockedUri: String?,
+        stillWanted: () -> Boolean,
+        restoreFileIfUnwanted: Boolean,
+    ): DownloadDeleteResult? = synchronized(stateLock) {
         val items = _uiState.value.items
         val item = items.firstOrNull { it.id == downloadId } ?: return DownloadDeleteResult.Gone
         val current = if (item.status == DownloadStatus.Completed || item.localFileUri != null) backend.resolveLocalFileUri(item.localFileUri, item.fileName) else null
@@ -1525,40 +1605,102 @@ object DownloadsRepository {
         if (!ItemLocks.tryAcquire(downloadId)) return DownloadDeleteResult.Moving
         try {
             // The ownership check, the file and the record change under the lock every save of a list takes.
-            return backend.withListLock { deleteLocked(item, items) }
+            return backend.withListLock { deleteLocked(item, items, stillWanted, restoreFileIfUnwanted) }
         } finally {
             ItemLocks.release(downloadId)
         }
     }
 
-    private fun deleteLocked(item: DownloadItem, items: List<DownloadItem>): DownloadDeleteResult {
+    private fun deleteLocked(
+        item: DownloadItem,
+        items: List<DownloadItem>,
+        stillWanted: () -> Boolean,
+        restoreFileIfUnwanted: Boolean,
+    ): DownloadDeleteResult {
         val downloadId = item.id
         val lookup = if (item.status == DownloadStatus.Completed || item.localFileUri != null) backend.locate(item) else FileLookup.Missing
         // A file whose location is away is not gone. Nothing is touched, and the entry stays.
         if (lookup is FileLookup.Unreachable) return DownloadDeleteResult.NotReachable
+        if (!stillWanted()) return DownloadDeleteResult.NotMoved
         val fileUri = (lookup as? FileLookup.Found)?.uri
         if (fileUri != null) {
             val usedByAnother = usedByAnother(item, items, fileUri) ?: return DownloadDeleteResult.NotMoved
+            if (!stillWanted()) return DownloadDeleteResult.NotMoved
             removeTransfer(downloadId)?.cancel()
             // The record goes first, durably; then the file. A failure after that leaves a file, never a dangling record.
             val retained = if (item.awaitingCheck && item.status == DownloadStatus.Downloading) {
                 item.copy(status = DownloadStatus.Paused, pausedByFolder = false, pausedByConnection = false)
             } else item
             if (!removeRecordDurably(retained)) return DownloadDeleteResult.NotMoved
+            var trashedFile: TrashedWatchedFile? = null
             if (!usedByAnother) {
-                val gone = runCatching { backend.trashFile(fileUri) }.getOrDefault(false)
-                if (!gone) {
+                if (!stillWanted()) {
                     restoreRecord(retained)
                     return DownloadDeleteResult.NotMoved
                 }
+                val moved = trashFinishedFile(fileUri, stillWanted, restoreFileIfUnwanted)
+                if (moved == null) {
+                    restoreRecord(retained)
+                    return DownloadDeleteResult.NotMoved
+                }
+                trashedFile = moved
             }
-            if (!item.awaitingCheck) backend.removePartialOf(item)
+            if (!item.awaitingCheck) {
+                if (!stillWanted()) {
+                    // The file is already in the Trash. Put it back before the record returns,
+                    // or the entry would point at a path that is no longer there.
+                    val token = trashedFile
+                    if (token != null && token.canRestore) {
+                        runCatching { backend.restoreTrashedFile(token) }
+                    }
+                    restoreRecord(retained)
+                    return DownloadDeleteResult.NotMoved
+                }
+                backend.removePartialOf(item)
+            }
             return DownloadDeleteResult.Removed
         }
+        if (!stillWanted()) return DownloadDeleteResult.NotMoved
         removeTransfer(downloadId)?.cancel()
         if (!removeRecordDurably(item)) return DownloadDeleteResult.NotMoved
-        if (!item.awaitingCheck) backend.removePartialOf(item)
+        if (!item.awaitingCheck) {
+            if (!stillWanted()) {
+                restoreRecord(item)
+                return DownloadDeleteResult.NotMoved
+            }
+            backend.removePartialOf(item)
+        }
         return DownloadDeleteResult.Removed
+    }
+
+    /**
+     * Moves a finished file to the Trash. Null when it is still in place, including when a late
+     * cancellation put it back. The returned address is what Undo uses to roll the move back.
+     *
+     * A manual delete uses the plain Trash move, which works on a volume that cannot make a
+     * recovery link. Only a caller that asked to put the file back, on a Mac that can, uses the
+     * guarded move. A guarded move that does not finish is not followed by the plain move:
+     * that would trash the file again with no address to restore.
+     */
+    private fun trashFinishedFile(
+        fileUri: String,
+        stillWanted: () -> Boolean,
+        restoreFileIfUnwanted: Boolean,
+    ): TrashedWatchedFile? {
+        if (restoreFileIfUnwanted && backend.restoresFinishedFileOnCancel) {
+            val outcome = backend.trashWatchedFileWithUndo(
+                localFileUri = fileUri,
+                allowHoldingWhenNoSystemTrash = false,
+                stillWanted = stillWanted,
+                onMoved = { stillWanted() },
+            )
+            if (outcome.result != AutoDownloadRemovalResult.Removed) return null
+            return outcome.trashed ?: TrashedWatchedFile(originalFileUri = fileUri)
+        }
+        if (!stillWanted()) return null
+        val gone = runCatching { backend.trashFile(fileUri) }.getOrDefault(false)
+        if (!gone) return null
+        return TrashedWatchedFile(originalFileUri = fileUri)
     }
 
     /** Whether deleted downloads go to the system Trash. When they do not, the files stay in the holding folder. */
@@ -1911,7 +2053,7 @@ object DownloadsRepository {
 
     /** Why this download waits for the connection now: some reasons hold automatic downloads only. */
     private fun DownloadItem.connectionHoldReason(): LimitedConnectionReason? =
-        connectionHold.holdReasonFor(automatic = autoDownloadRuleKey != null)
+        connectionHold.holdReasonFor(automatic = autoDownloadRuleKey != null || surprisePick)
 
     private fun DownloadItem.waitingForConnection(): DownloadItem =
         if (status != DownloadStatus.Downloading) {
@@ -3000,7 +3142,7 @@ object DownloadsRepository {
     internal fun autoDownloadBytes(exceptDownloadId: String? = null): Long =
         _uiState.value.items
             // Locations that are away are not counted; nothing is ever deleted to make room because of them.
-            .filter { it.autoDownloadRuleKey != null || it.tripFill }
+            .filter { it.autoDownloadRuleKey != null || it.tripFill || it.surprisePick }
             .sumOf { item ->
                 val retained = item.connectedSupersededBytes()
                 if (item.id == exceptDownloadId || !backend.isConnected(item)) {
@@ -3117,7 +3259,7 @@ object DownloadsRepository {
                         val required = candidate.knownRequiredBytes()
                         if (usedAll >= totalLimit || usedAll + required > totalLimit) continue
                     }
-                    if (candidate.autoDownloadRuleKey != null || candidate.tripFill) {
+                    if (candidate.autoDownloadRuleKey != null || candidate.tripFill || candidate.surprisePick) {
                         val autoLimit = autoDownloadLimits.storageLimitBytes()
                         if (autoLimit != null) {
                             val usedAuto = autoDownloadBytes(exceptDownloadId = candidate.id)
@@ -3154,7 +3296,7 @@ object DownloadsRepository {
         )
 
     private fun transferLimits(item: DownloadItem, transfer: ActiveTransfer): DownloadTransferLimits? {
-        val isAutoOrTrip = item.autoDownloadRuleKey != null || item.tripFill
+        val isAutoOrTrip = item.autoDownloadRuleKey != null || item.tripFill || item.surprisePick
         val limits = autoDownloadLimits
         val finishing = finishingSteps
         val userFloor = effectiveUserFreeSpaceFloorBytes()
@@ -3956,6 +4098,14 @@ object DownloadsRepository {
             (backend.locate(this) as? FileLookup.Found)?.uri != null
 }
 
+/** A failed surprise download with nothing saved can be replaced by the next source. */
+internal fun DownloadItem.isReplaceableFailedSurprise(): Boolean =
+    surprisePick &&
+        status == DownloadStatus.Failed &&
+        !hasTripPartial &&
+        localFileUri == null &&
+        !awaitingCheck
+
 private class ActiveTransfer {
     val checkJob = Job()
     private var handle: DownloadsTaskHandle? = null
@@ -4175,6 +4325,12 @@ internal interface DownloadsBackend {
     /** True when [trashFile] puts files in the trash of the system, false when it only holds them for days. */
     val usesSystemTrash: Boolean get() = true
     val usesUndoableSystemTrash: Boolean get() = usesSystemTrash
+
+    /**
+     * True when [trashWatchedFileWithUndo] can move a finished file and put it back.
+     * A stand-in that only implements [trashFile] leaves this false.
+     */
+    val restoresFinishedFileOnCancel: Boolean get() = false
     val supportsWatchedCleanup: Boolean get() = true
 
     /** Whether two addresses name the same file, however they are spelled. */
@@ -4408,6 +4564,7 @@ private object PlatformDownloadsBackend : DownloadsBackend {
 
     override val usesSystemTrash: Boolean get() = DownloadsTrash.usesSystemTrash
     override val usesUndoableSystemTrash: Boolean get() = DownloadsTrash.usesUndoableSystemTrash
+    override val restoresFinishedFileOnCancel: Boolean get() = DownloadsTrash.usesUndoableSystemTrash
     override val supportsWatchedCleanup: Boolean get() = DownloadsTrash.supportsWatchedCleanup
 
     override fun isSameFile(firstFileUri: String, secondFileUri: String): Boolean =

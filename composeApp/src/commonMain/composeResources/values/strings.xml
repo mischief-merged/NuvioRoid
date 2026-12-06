@@ -3667,4 +3667,44 @@
     <string name="download_profile_save_error">Could not save. Try again.</string>
     <string name="downloads_above_size_range">Above size range</string>
     <string name="downloads_size_notice_not_saved">Could not save the size notice. The download will continue.</string>
+    <string name="downloads_surprise_title">Surprise me</string>
+    <string name="downloads_surprise_switch_title">Download picks for you</string>
+    <string name="downloads_surprise_switch_description">Keeps a few unwatched titles ready to watch offline.</string>
+    <plurals name="downloads_surprise_count_option">
+        <item quantity="one">%1$d pick</item>
+        <item quantity="other">%1$d picks</item>
+    </plurals>
+    <string name="downloads_surprise_count_title">How many picks to keep</string>
+    <string name="downloads_surprise_change_count">Change</string>
+    <string name="downloads_surprise_checking_toast">Looking for new picks</string>
+    <string name="downloads_surprise_watch">Watch</string>
+    <string name="downloads_surprise_skip">Skip</string>
+    <string name="downloads_surprise_watch_description">Watch %1$s</string>
+    <string name="downloads_surprise_skip_description">Skip %1$s</string>
+    <string name="downloads_surprise_undo_description">Undo skipping %1$s</string>
+    <string name="downloads_surprise_reason_trakt">Recommended on Trakt</string>
+    <string name="downloads_surprise_reason_trakt_detail">Recommended on Trakt • %1$s</string>
+    <string name="downloads_surprise_reason_watchlist">From your watchlist</string>
+    <string name="downloads_surprise_reason_library">From your library</string>
+    <string name="downloads_surprise_status_checking">Looking for picks…</string>
+    <string name="downloads_surprise_status_connection_hold">Waiting for a better connection</string>
+    <string name="downloads_surprise_status_storage_limit">Paused: storage limit reached</string>
+    <string name="downloads_surprise_status_low_disk_space">Paused: not enough free disk space</string>
+    <string name="downloads_surprise_status_no_picks">No new picks found</string>
+    <string name="downloads_surprise_status_could_not_check">Couldn't check for new picks</string>
+    <string name="downloads_surprise_pick_ready">Ready to watch</string>
+    <string name="downloads_surprise_pick_kept">Kept</string>
+    <string name="downloads_surprise_pick_downloading">Downloading</string>
+    <string name="downloads_surprise_pick_paused">Paused</string>
+    <string name="downloads_surprise_pick_removing_soon">Moving to the Trash in a moment</string>
+    <string name="downloads_surprise_skipped_toast">Skipped %1$s</string>
+    <string name="downloads_surprise_offer_auto_title">Auto-download %1$s?</string>
+    <string name="downloads_surprise_offer_auto_message">You finished S%1$d E%2$d. Keep new episodes downloaded automatically?</string>
+    <string name="downloads_surprise_offer_auto_action">Set up</string>
+    <string name="downloads_surprise_offer_dismiss">Not now</string>
+    <string name="downloads_recent_skipped_today">skipped today</string>
+    <plurals name="downloads_recent_skipped_days_ago">
+        <item quantity="one">skipped %1$d day ago</item>
+        <item quantity="other">skipped %1$d days ago</item>
+    </plurals>
 </resources>

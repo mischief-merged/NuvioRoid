@@ -207,6 +207,8 @@ internal object AutoDownloads : AutoDownloadController {
     // The local file the player has open, if any.
     private val playingFileUri = PlayingLocalFile.uri
 
+    internal var onSurpriseSkipCommitted: ((profileId: Int, item: DownloadItem) -> Unit)? = null
+
     private val deleteAfterWatching = DeleteAfterWatching(
         store = store,
         downloads = { DownloadsRepository.uiState.value.items },
@@ -224,6 +226,7 @@ internal object AutoDownloads : AutoDownloadController {
         nowEpochMs = { DownloadsClock.nowEpochMs() },
         removeDownloadWithUndo = DownloadsRepository::removeWatchedAutoDownloadWithUndo,
         usesUndoableTrash = { DownloadsRepository.usesUndoableSystemTrash },
+        onSkipCommitted = { profileId, item -> onSurpriseSkipCommitted?.invoke(profileId, item) },
     )
 
     private val makeRoom = MakeRoomAutomatically(
@@ -278,6 +281,7 @@ internal object AutoDownloads : AutoDownloadController {
 
     fun start() {
         if (!isAvailable || !started.compareAndSet(expect = false, update = true)) return
+        SurpriseMe.start()
         scope.launch {
             delay(StartupDelayMs)
             while (true) {
@@ -450,6 +454,11 @@ internal object AutoDownloads : AutoDownloadController {
      * selection only retires after the last copy is absent from a settled repository snapshot.
      */
     suspend fun rememberUserDeletion(item: DownloadItem) {
+        if (item.surprisePick) {
+            withContext(Dispatchers.Default) {
+                runCatching { SurpriseMe.onDeletedByUser(item) }
+            }
+        }
         withContext(Dispatchers.Default) {
             engine.onDeletedByUser(store.profileId(), item)
         }
@@ -468,7 +477,10 @@ internal object AutoDownloads : AutoDownloadController {
     }
 
     override fun keepDownload(profileId: Int, downloadId: String) {
-        launchTrackedAction { runCatching { deleteAfterWatching.keep(profileId, downloadId) } }
+        launchTrackedAction {
+            val kept = runCatching { deleteAfterWatching.keep(profileId, downloadId) }.getOrDefault(false)
+            if (kept) runCatching { SurpriseMe.onDownloadKept(profileId, downloadId) }
+        }
     }
 
     override fun deleteDownloadNow(profileId: Int, downloadId: String) {
@@ -520,10 +532,18 @@ internal object AutoDownloads : AutoDownloadController {
                 .getOrDefault(UndoTrashResult.NotRestored)
             val label = entry.restorableItem?.nameForLabels() ?: entry.title
             when (result) {
-                UndoTrashResult.Restored ->
+                UndoTrashResult.Restored -> {
+                    if (entry.reason == DeletedDownloadReason.Skipped) {
+                        SurpriseMe.onSkipRestoredFromTrash(profileId, entry.restorableItem)
+                    }
                     NuvioToastController.show(getString(Res.string.downloads_undo_restored_toast, label))
-                UndoTrashResult.PartiallyRestored ->
+                }
+                UndoTrashResult.PartiallyRestored -> {
+                    if (entry.reason == DeletedDownloadReason.Skipped) {
+                        SurpriseMe.onSkipRestoredFromTrash(profileId, entry.restorableItem)
+                    }
                     NuvioToastController.show(getString(Res.string.downloads_undo_subtitles_not_restored_toast, label))
+                }
                 UndoTrashResult.FileGone ->
                     NuvioToastController.show(getString(Res.string.downloads_undo_file_gone_toast))
                 UndoTrashResult.NotReachable ->
@@ -545,6 +565,7 @@ internal object AutoDownloads : AutoDownloadController {
     /** Record playback and cancel a removal without waiting for its disk work. */
     fun onLocalFileOpened(localFileUri: String) = WatchedRemovalGuard.signalChange {
         playingFileUri.value = localFileUri
+        SurpriseMe.onLocalFileOpened(localFileUri)
     }
 
     fun onLocalFileClosed(localFileUri: String) {
@@ -562,6 +583,7 @@ internal object AutoDownloads : AutoDownloadController {
      */
     fun onProfileChanged() {
         if (!started.value) return
+        SurpriseMe.onProfileChanged()
         scope.launch { runCatching { engine.useProfile(store.profileId()) } }
     }
 
@@ -576,10 +598,16 @@ internal object AutoDownloads : AutoDownloadController {
         val completionEpoch = store.currentCancelEpoch()
         launchTrackedAction {
             val item = DownloadsRepository.findCompletedDownloadByLocalFile(localFileUri) ?: return@launchTrackedAction
+            if (item.surprisePick) {
+                runCatching { SurpriseMe.keepDownloadedFile(profileId, item.id) }
+            }
             val scheduled = runCatching {
                 deleteAfterWatching.onLocalPlaybackCompleted(profileId, item, completionEpoch)
             }.getOrDefault(false)
             if (scheduled) runCatching { announceScheduledDeletion(profileId, item) }
+            if (item.surprisePick) {
+                runCatching { SurpriseMe.onLocalPlaybackCompleted(profileId, item) }
+            }
             // The watched state is saved by the player after it reports the end of playback.
             scope.launch {
                 delay(PlaybackCheckDelayMs)
@@ -587,6 +615,43 @@ internal object AutoDownloads : AutoDownloadController {
             }
         }
     }
+
+    internal fun scheduleSurpriseSkipRemoval(
+        profileId: Int,
+        item: DownloadItem,
+        holdMs: Long = DeleteAfterWatching.DefaultSkipHoldMs,
+        preserveKeep: Boolean = false,
+        afterCancelEpoch: Long? = null,
+        keptAtDecision: Boolean? = null,
+    ): Boolean = deleteAfterWatching.scheduleSkipRemoval(
+        profileId,
+        item,
+        holdMs,
+        preserveKeep,
+        afterCancelEpoch,
+        keptAtDecision,
+    )
+
+    /** Marks [downloadId] kept so delete-after-watching and make-room leave the file alone. */
+    internal fun rememberKeep(profileId: Int, downloadId: String): Boolean =
+        deleteAfterWatching.keep(profileId, downloadId)
+
+    internal fun isDownloadKept(profileId: Int, downloadId: String): Boolean =
+        store.isKept(profileId, downloadId) || store.hasPendingKeep(profileId, downloadId)
+
+    internal fun removalCancelEpoch(): Long = store.currentCancelEpoch()
+
+    internal fun wasRemovalCancelledAfter(profileId: Int, downloadId: String, afterEpoch: Long): Boolean =
+        store.wasRemovalCancelledAfter(profileId, downloadId, afterEpoch)
+
+    internal fun cancelSurpriseSkipRemoval(profileId: Int, downloadId: String): Boolean =
+        deleteAfterWatching.cancelSkipRemoval(profileId, downloadId)
+
+    internal fun runDueRemovalsNow(profileId: Int = store.profileId()): Map<String, AutoDownloadRemovalOutcome> =
+        deleteAfterWatching.runDue(profileId)
+
+    internal fun deleteScheduledNow(profileId: Int, downloadId: String): AutoDownloadRemovalOutcome? =
+        deleteAfterWatching.deleteNow(profileId, downloadId)
 
     /** Cancels pending watched removals when content is unwatched or its playback progress is cleared. */
     fun cancelPendingRemovals(

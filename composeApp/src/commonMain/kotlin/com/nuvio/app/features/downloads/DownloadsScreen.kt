@@ -158,6 +158,7 @@ internal fun DownloadsScreenContent(
     episodeLinks: DownloadEpisodeLinks? = null,
     /** Where the episodes that are about to be deleted after watching come from. Null where there is no auto-download. */
     autoDownloads: AutoDownloadController? = if (showAutoDownloads) AutoDownloads else null,
+    surpriseMe: SurpriseMeController? = if (showAutoDownloads) SurpriseMe else null,
     /** Where downloads live. Where there are no locations the move actions and location notes are not shown. */
     folders: DownloadFolderController = DownloadFolders.controller,
     /** Looks again at finished downloads for a placeholder in place of the video. Null where that is not offered. */
@@ -657,6 +658,16 @@ internal fun DownloadsScreenContent(
                         AutoDownloadSection(controller = autoDownloads, onGoToShow = goToShow)
                     } else {
                         AutoDownloadSection(onGoToShow = goToShow)
+                    }
+                }
+                if (surpriseMe != null) {
+                    item(key = "surprise-me") {
+                        SurpriseMeSection(
+                            controller = surpriseMe,
+                            autoDownloads = autoDownloads ?: AutoDownloads,
+                            profileId = activeProfileId,
+                            onOpenDownload = onOpenDownload,
+                        )
                     }
                 }
             }

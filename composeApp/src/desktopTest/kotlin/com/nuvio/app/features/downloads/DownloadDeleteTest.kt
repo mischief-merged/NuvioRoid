@@ -21,6 +21,36 @@ class DownloadDeleteTest {
         val files = mutableSetOf<String>()
         var trashSucceeds = true
         var trashThrows = false
+        var undoFinishedTrash = false
+        var cancelAfterAcceptedMove = false
+        var guardedMoveRefuses = false
+        var guardedMoveCalls = 0
+        val restoredFromTrash = mutableListOf<String>()
+
+        override val restoresFinishedFileOnCancel: Boolean get() = undoFinishedTrash
+
+        override fun trashWatchedFileWithUndo(
+            localFileUri: String,
+            allowHoldingWhenNoSystemTrash: Boolean,
+            stillWanted: () -> Boolean,
+            onMoved: (TrashedWatchedFile?) -> Boolean,
+        ): WatchedTrashOutcome {
+            guardedMoveCalls += 1
+            if (guardedMoveRefuses) return WatchedTrashOutcome(AutoDownloadRemovalResult.NotMoved)
+            if (!stillWanted()) return WatchedTrashOutcome(AutoDownloadRemovalResult.Changed)
+            val trashed = TrashedWatchedFile(
+                originalFileUri = localFileUri,
+                trashedFileUri = "trash:$localFileUri",
+            )
+            if (!onMoved(trashed)) return WatchedTrashOutcome(AutoDownloadRemovalResult.NotMoved)
+            cancelAfterAcceptedMove = true
+            return WatchedTrashOutcome(AutoDownloadRemovalResult.Removed, trashed)
+        }
+
+        override fun restoreTrashedFile(trashed: TrashedWatchedFile): UndoTrashResult {
+            restoredFromTrash += trashed.originalFileUri
+            return UndoTrashResult.Restored
+        }
 
         override fun loadPayload(): String? = payload
         override fun savePayload(payload: String) {
@@ -189,5 +219,54 @@ class DownloadDeleteTest {
 
         assertEquals(listOf("b"), ids())
         assertEquals(listOf("file:/a.mkv"), backend.trashed)
+    }
+
+    @Test
+    fun a_cancel_after_the_file_reaches_the_trash_restores_the_file_and_the_entry() {
+        load(stored("a", "Completed", file = "file:/a.mkv"))
+        backend.undoFinishedTrash = true
+
+        assertEquals(
+            DownloadDeleteResult.NotMoved,
+            DownloadsRepository.deleteDownload(
+                "a",
+                stillWanted = { !backend.cancelAfterAcceptedMove },
+                restoreFileIfUnwanted = true,
+            ),
+        )
+
+        assertEquals(listOf("a"), ids())
+        assertEquals(listOf("file:/a.mkv"), backend.restoredFromTrash)
+        assertTrue(backend.trashed.isEmpty(), "the plain trash path was used")
+        assertTrue(backend.payload!!.contains("\"localFileUri\":\"file:/a.mkv\""))
+    }
+
+    @Test
+    fun a_manual_delete_still_trashes_when_recovery_links_cannot_be_made() {
+        load(stored("a", "Completed", file = "file:/a.mkv"))
+        backend.undoFinishedTrash = true
+        backend.guardedMoveRefuses = true
+
+        assertEquals(DownloadDeleteResult.Removed, DownloadsRepository.deleteDownload("a"))
+
+        assertEquals(0, backend.guardedMoveCalls)
+        assertEquals(listOf("file:/a.mkv"), backend.trashed)
+        assertTrue(ids().isEmpty())
+    }
+
+    @Test
+    fun a_rollback_delete_leaves_the_file_when_recovery_links_cannot_be_made() {
+        load(stored("a", "Completed", file = "file:/a.mkv"))
+        backend.undoFinishedTrash = true
+        backend.guardedMoveRefuses = true
+
+        assertEquals(
+            DownloadDeleteResult.NotMoved,
+            DownloadsRepository.deleteDownload("a", restoreFileIfUnwanted = true),
+        )
+
+        assertEquals(1, backend.guardedMoveCalls)
+        assertTrue(backend.trashed.isEmpty(), "the plain trash path ran after the guarded move refused")
+        assertEquals(listOf("a"), ids())
     }
 }
