@@ -17,6 +17,7 @@ actual object AvatarStorage {
         preferences?.getString(payloadKey, null)
 
     actual fun savePayload(payload: String) {
+        if (!AvatarRepository.saveStillCurrent()) return
         preferences
             ?.edit()
             ?.putString(payloadKey, payload)

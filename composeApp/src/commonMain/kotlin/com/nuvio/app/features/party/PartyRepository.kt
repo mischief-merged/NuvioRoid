@@ -109,7 +109,7 @@ object PartyRepository {
     }
 
     val isSupported: Boolean
-        get() = available.value
+        get() = ServerConfigurationRepository.active.value.capabilities.watchParty && _enabled.value
 
     val canUse: Boolean
         get() = isSupported && AuthRepository.isRemoteAccountAuthenticated()
@@ -168,6 +168,17 @@ object PartyRepository {
                 stopSession()
             }
         }
+    }
+
+    private val enabledLock = Any()
+    private var enabledGeneration = 0L
+
+    internal suspend fun resetForTest() {
+        synchronized(enabledLock) {
+            enabledGeneration += 1L
+            _enabled.value = true
+        }
+        stopForSignOut()
     }
 
     fun end() {
@@ -586,10 +597,18 @@ object PartyRepository {
     }
 
     private suspend fun refreshEnabled() {
+        val generation = synchronized(enabledLock) { enabledGeneration }
         if (!ServerConfigurationRepository.active.value.capabilities.watchParty) return
         val enabled = runRemote { PartyApi.enabled() } ?: return
-        _enabled.value = enabled
-        if (!enabled) finish(PartyEvent.Ended)
+        val applied = synchronized(enabledLock) {
+            if (generation != enabledGeneration) {
+                false
+            } else {
+                _enabled.value = enabled
+                true
+            }
+        }
+        if (applied && !enabled) finish(PartyEvent.Ended)
     }
 
     private suspend fun refineClock() {

@@ -405,6 +405,12 @@ object DownloadsRepository {
         _hasUnseenCompleted.value = false
     }
 
+    internal suspend fun resetForTest() {
+        val job = synchronized(stateLock) { progressJob }
+        clearLocalState()
+        job?.join()
+    }
+
     fun clearLocalState(): Unit = synchronized(stateLock) {
         val transfers = activeTransfers.values.toList()
         activeTransfers.clear()

@@ -106,6 +106,12 @@ object AddonRepository {
         _uiState.value = AddonsUiState()
     }
 
+    internal suspend fun resetForTest() {
+        val jobs = activeRefreshJobs.values.toList() + pushJobsByProfile.values.toList()
+        clearLocalState()
+        jobs.forEach { it.join() }
+    }
+
     fun clearLocalState() {
         cancelActiveRefreshes()
         pushJobsByProfile.values.forEach(Job::cancel)

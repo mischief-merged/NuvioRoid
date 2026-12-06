@@ -9,6 +9,7 @@ actual object AvatarStorage {
         NSUserDefaults.standardUserDefaults.stringForKey(payloadKey)
 
     actual fun savePayload(payload: String) {
+        if (!AvatarRepository.saveStillCurrent()) return
         NSUserDefaults.standardUserDefaults.setObject(payload, forKey = payloadKey)
     }
 }

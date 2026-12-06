@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -185,6 +186,18 @@ object WatchedRepository {
     fun onProfileChanged(profileId: Int) {
         if (profileId == currentProfileId && hasLoaded) return
         loadFromDisk(profileId)
+    }
+
+    internal fun resetForTest() {
+        val previousAccountJob = synchronized(accountScopeLock) {
+            accountScopeJob.also {
+                accountScopeJob = SupervisorJob()
+                accountScope = CoroutineScope(accountScopeJob + Dispatchers.Default)
+            }
+        }
+        previousAccountJob.cancel()
+        runBlocking { previousAccountJob.join() }
+        clearLocalState()
     }
 
     fun clearLocalState() {

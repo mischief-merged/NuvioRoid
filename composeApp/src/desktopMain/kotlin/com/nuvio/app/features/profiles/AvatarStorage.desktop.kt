@@ -8,6 +8,9 @@ internal actual object AvatarStorage {
     actual fun loadPayload(): String? = store.getString("avatars")
 
     actual fun savePayload(payload: String) {
-        store.putString("avatars", payload)
+        DesktopStorage.withStoreFlight {
+            if (!AvatarRepository.saveStillCurrent()) return@withStoreFlight
+            store.putString("avatars", payload)
+        }
     }
 }

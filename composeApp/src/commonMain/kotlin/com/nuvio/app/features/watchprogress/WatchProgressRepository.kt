@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.sync.Mutex
@@ -373,6 +374,14 @@ object WatchProgressRepository {
 
     internal fun resetForTest() {
         beforePersistWriteForTest = null
+        val previousAccountJob = synchronized(accountScopeLock) {
+            accountScopeJob.also {
+                accountScopeJob = SupervisorJob()
+                accountScope = CoroutineScope(accountScopeJob + Dispatchers.Default)
+            }
+        }
+        previousAccountJob.cancel()
+        runBlocking { previousAccountJob.join() }
         val jobs = synchronized(persistLock) {
             pendingPersists.clear()
             persistedSequenceByProfile.clear()
@@ -381,6 +390,7 @@ object WatchProgressRepository {
             activePersistJobs.toList().also { activePersistJobs.clear() }
         }
         jobs.forEach(Job::cancel)
+        runBlocking { jobs.forEach { it.join() } }
         clearLocalState()
     }
 

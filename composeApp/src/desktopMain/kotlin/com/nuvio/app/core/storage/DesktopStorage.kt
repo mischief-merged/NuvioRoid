@@ -31,16 +31,63 @@ internal object DesktopStorage {
     @Volatile
     private var overrideCacheDir: Path? = null
 
+    /**
+     * Test seam. Runs after a store has written its temporary file and before that file takes the
+     * real name. The path is the store file the write started with.
+     */
+    internal var beforeStoreReplaceForTest: ((Path) -> Unit)? = null
+
+    private val flightLock = Object()
+
+    @Volatile
+    private var storeFlights = 0
+
     val rootDir: Path
         get() = overrideRootDir ?: defaultRootDir
 
     val cacheDir: Path
         get() = overrideCacheDir ?: defaultCacheDir
 
+    /**
+     * A save already writing keeps the folder it started in. The folder changes only after that
+     * save has finished. The lock is not held while the file itself is written.
+     */
     internal fun setRootDirForTest(root: Path?, cache: Path? = null) {
-        overrideRootDir = root?.also { Files.createDirectories(it) }
-        overrideCacheDir = cache?.also { Files.createDirectories(it) }
+        root?.let { Files.createDirectories(it) }
+        cache?.let { Files.createDirectories(it) }
+        synchronized(flightLock) {
+            while (storeFlights > 0) {
+                try {
+                    flightLock.wait()
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IllegalStateException("Wait for store writes was interrupted", interrupted)
+                }
+            }
+            overrideRootDir = root
+            overrideCacheDir = cache
+        }
         resetInMemoryStores()
+    }
+
+    internal fun <T> withStoreFlight(block: () -> T): T {
+        enterStoreFlight()
+        try {
+            return block()
+        } finally {
+            leaveStoreFlight()
+        }
+    }
+
+    private fun enterStoreFlight() {
+        synchronized(flightLock) { storeFlights++ }
+    }
+
+    private fun leaveStoreFlight() {
+        synchronized(flightLock) {
+            storeFlights--
+            if (storeFlights == 0) flightLock.notifyAll()
+        }
     }
 
     internal fun resetInMemoryStores() {
@@ -208,9 +255,23 @@ internal object DesktopStorage {
             get() = file.resolveSibling("${file.fileName}.bak")
 
         /** Runs [block] holding the lock of this store file across processes. Re-entrant. */
-        fun <T> exclusive(block: () -> T): T = gate.exclusive(block)
+        fun <T> exclusive(block: () -> T): T {
+            enterStoreFlight()
+            try {
+                return gate.exclusive(block)
+            } finally {
+                leaveStoreFlight()
+            }
+        }
 
-        private inline fun <T> local(block: () -> T): T = gate.local(block)
+        private inline fun <T> local(block: () -> T): T {
+            enterStoreFlight()
+            try {
+                return gate.local(block)
+            } finally {
+                leaveStoreFlight()
+            }
+        }
 
         fun contains(key: String): Boolean = local {
             ensureLoaded()
@@ -392,6 +453,7 @@ internal object DesktopStorage {
                     write(properties, output)
                     output.flush()
                 }
+                beforeStoreReplaceForTest?.invoke(file)
             } finally { if (cacheEntries != null) properties.remove(cacheOrderKey) }
             if (fileIsGood) keepPreviousCopy()
             try {

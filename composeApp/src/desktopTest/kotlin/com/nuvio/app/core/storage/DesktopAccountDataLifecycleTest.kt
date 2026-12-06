@@ -64,6 +64,7 @@ import com.nuvio.app.features.downloads.MoveJournal
 import com.nuvio.app.features.downloads.MoveKind
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibraryRepository
+import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.party.PartyApi
 import com.nuvio.app.features.party.PartyMedia
 import com.nuvio.app.features.party.PartyRepository
@@ -103,6 +104,7 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -120,6 +122,8 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -134,6 +138,17 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+private fun deleteTestTree(path: Path) {
+    val file = path.toFile()
+    repeat(3) {
+        if (!file.exists()) return
+        if (file.isDirectory) {
+            file.listFiles()?.forEach { child -> deleteTestTree(child.toPath()) }
+        }
+        if (file.delete() || !file.exists()) return
+    }
+}
+
 class DesktopAccountDataLifecycleTest {
     private lateinit var tempBase: Path
     private lateinit var rootDir: Path
@@ -146,17 +161,7 @@ class DesktopAccountDataLifecycleTest {
         rootDir = tempBase.resolve("data").also { it.createDirectories() }
         cacheDir = tempBase.resolve("cache").also { it.createDirectories() }
         DesktopStorage.setRootDirForTest(scratchDir, cacheDir)
-        ServerConnectionController.resetDiscovery()
-        DeviceLinkAuthRepository.cancel()
-        AuthRepository.resetForTest()
-        ProfileRepository.clearInMemory()
-        AddonRepository.clearLocalState()
-        PluginRepository.setLocalPluginSearchPaused(false)
-        LibraryRepository.clearLocalState()
-        WatchProgressRepository.resetForTest()
-        DesktopDownloads.resetForTest()
-        DesktopAccountDataLifecycle.resetForTest()
-        SupabaseProvider.resetForTest()
+        quiesceSharedWork()
         DesktopStorage.setRootDirForTest(rootDir, cacheDir)
         ServerConfigurationRepository.saveCustom(
             ServerConfiguration(
@@ -178,6 +183,7 @@ class DesktopAccountDataLifecycleTest {
 
     @AfterTest
     fun tearDown(): Unit = runBlocking {
+        quiesceSharedWork()
         val scratchDir = if (::tempBase.isInitialized) {
             tempBase.resolve("scratch").also { it.createDirectories() }
         } else {
@@ -186,24 +192,33 @@ class DesktopAccountDataLifecycleTest {
         if (scratchDir != null) {
             DesktopStorage.setRootDirForTest(scratchDir, cacheDir)
         }
-        ServerConnectionController.resetDiscovery()
-        DeviceLinkAuthRepository.cancel()
-        PartyRepository.stopForSignOut()
+        ServerConfigurationRepository.useOfficial()
+        ServerConnectionController.resetForTest()
+        DesktopStorage.setRootDirForTest(null, null)
+        if (::tempBase.isInitialized) {
+            deleteTestTree(tempBase)
+        }
+    }
+
+    /** Stop shared background work before the data folder changes, so a late save cannot land in the next test. */
+    private suspend fun quiesceSharedWork() {
+        DesktopStorage.beforeStoreReplaceForTest = null
+        WatchProgressRepository.beforePersistWriteForTest = null
+        AvatarRepository.resetForTest()
+        ServerConnectionController.resetForTest()
+        DeviceLinkAuthRepository.cancelAndWait()
+        PartyRepository.resetForTest()
         AuthRepository.resetForTest()
         ProfileRepository.clearInMemory()
-        AddonRepository.clearLocalState()
+        AddonRepository.resetForTest()
         PluginRepository.setLocalPluginSearchPaused(false)
-        LibraryRepository.clearLocalState()
+        LibraryRepository.resetForTest()
+        WatchedRepository.resetForTest()
         WatchProgressRepository.resetForTest()
+        DownloadsRepository.resetForTest()
         DesktopDownloads.resetForTest()
         DesktopAccountDataLifecycle.resetForTest()
         SupabaseProvider.resetForTest()
-        ServerConfigurationRepository.useOfficial()
-        ServerConnectionController.resetDiscovery()
-        DesktopStorage.setRootDirForTest(null, null)
-        if (::tempBase.isInitialized) {
-            tempBase.toFile().deleteRecursively()
-        }
     }
 
     @Test
@@ -2683,7 +2698,7 @@ class DesktopAccountDataLifecycleTest {
             }
         } finally {
             downloadRuntimeLookup = previousRuntime
-            wpTmpBlocker.toFile().deleteRecursively()
+            wpTmpBlocker.also(::deleteTestTree)
             DownloadsRepository.clearLocalState()
             DownloadsRepository.backend = realBackend
             DownloadsRepository.connectionHold = realHold
@@ -2890,7 +2905,7 @@ class DesktopAccountDataLifecycleTest {
             }
         } finally {
             WatchProgressRepository.beforePersistWriteForTest = null
-            wpTmpBlocker.toFile().deleteRecursively()
+            wpTmpBlocker.also(::deleteTestTree)
         }
     }
 
@@ -3203,7 +3218,7 @@ class DesktopAccountDataLifecycleTest {
                         "Confirmed Start fresh after dialog + recompositions must write account_transition.json",
                     )
                 } finally {
-                    wpBlocker.toFile().deleteRecursively()
+                    wpBlocker.also(::deleteTestTree)
                     unregisterRetryFlush()
                 }
             }
@@ -3443,7 +3458,7 @@ class DesktopAccountDataLifecycleTest {
             assertFalse(AuthStorage.loadFlag("had_account_session"))
             assertTrue(rootDir.resolve(DesktopStorage.TransitionJournalFileName).exists())
         } finally {
-            wpTmpBlocker.toFile().deleteRecursively()
+            wpTmpBlocker.also(::deleteTestTree)
             DesktopAccountDataLifecycle.bindWindowRequestQuitHandler(null)
             unregisterFlush()
         }
@@ -3956,8 +3971,54 @@ class DesktopAccountDataLifecycleTest {
                 assertTrue("tt6666666" in profile2Raw && "2250000" in profile2Raw)
             }
         } finally {
-            wpTmpBlocker.toFile().deleteRecursively()
+            wpTmpBlocker.also(::deleteTestTree)
         }
+    }
+
+    @Test
+    fun a_party_turned_off_does_not_stick_for_the_next_test(): Unit = runBlocking {
+        val user = TestUser("user-a", "a@example.com", "token-party")
+        val harness = installMockBackend(activeUser = user)
+        installDesktopLifecycle(harness)
+        AuthRepository.initialize()
+        SupabaseProvider.engineFactory = {
+            MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/auth/v1/token") -> respondJson(tokenSessionJson(user))
+                    path.endsWith("/auth/v1/user") -> respondJson(userJson(user))
+                    path.contains("/rpc/watch_party_join") -> respondJson("""{"error":"unavailable"}""")
+                    else -> respondJson("[]")
+                }
+            }
+        }
+        assertTrue(AuthRepository.signInWithEmail(user.email, "pw").isSuccess)
+        PartyRepository.join("JOINME")
+        quiesceSharedWork()
+        SupabaseProvider.engineFactory = {
+            MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    request.url.encodedQuery.contains("refresh_token") -> respond(
+                        """{"error":"invalid_grant","error_description":"Invalid Refresh Token: Refresh Token Not Found"}""",
+                        HttpStatusCode.BadRequest,
+                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    path.endsWith("/auth/v1/token") -> respondJson(
+                        tokenSessionJson(user).replace("\"expires_in\":3600", "\"expires_in\":0"),
+                    )
+                    path.endsWith("/auth/v1/user") -> respondJson(userJson(user))
+                    else -> respondJson("[]")
+                }
+            }
+        }
+        assertTrue(AuthRepository.signInWithEmail(user.email, "pw").isSuccess)
+        PartyRepository.join("JOINME")
+        assertEquals(
+            AuthState.Unauthenticated,
+            AuthRepository.state.value,
+            "Party turned off for an earlier folder must not skip the next sign-out",
+        )
     }
 
     @Test
@@ -4758,6 +4819,106 @@ class DesktopAccountDataLifecycleTest {
             activeUser = userRef,
             rejectRefresh = rejectRefreshRef,
         )
+    }
+
+    @Test
+    fun a_save_already_writing_stays_in_the_folder_it_started_in(): Unit = runBlocking {
+        WatchProgressRepository.ensureLoaded()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        DesktopStorage.beforeStoreReplaceForTest = { path ->
+            if (path.fileName.toString() == "nuvio_watch_progress.properties") {
+                entered.countDown()
+                release.await()
+            }
+        }
+        val profileId = ProfileRepository.activeProfileId
+        val save = async(Dispatchers.Default) {
+            WatchProgressRepository.upsertPlaybackProgress(
+                session = WatchProgressPlaybackSession(
+                    profileId = profileId,
+                    contentType = "movie",
+                    parentMetaId = "tt-folder-pin",
+                    parentMetaType = "movie",
+                    videoId = "tt-folder-pin",
+                    title = "Folder Pin",
+                ),
+                snapshot = PlayerPlaybackSnapshot(
+                    isLoading = false,
+                    isPlaying = true,
+                    isEnded = false,
+                    durationMs = 3_600_000L,
+                    positionMs = 120_000L,
+                ),
+                syncRemote = false,
+            )
+        }
+        val nextRoot = tempBase.resolve("next-folder").also { it.createDirectories() }
+        val swapped = AtomicBoolean(false)
+        val swapperStarted = CountDownLatch(1)
+        val swapper = Thread {
+            swapperStarted.countDown()
+            DesktopStorage.setRootDirForTest(nextRoot, cacheDir)
+            swapped.set(true)
+        }.apply { isDaemon = true }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "Save did not reach the store")
+            swapper.start()
+            assertTrue(swapperStarted.await(5, TimeUnit.SECONDS))
+            delay(300)
+            assertFalse(swapped.get(), "Changing the data folder must wait for the save already writing")
+            release.countDown()
+            swapper.join(5_000)
+            assertFalse(swapper.isAlive, "Folder change did not finish")
+            assertTrue(swapped.get())
+            save.await()
+            val saved = Files.readString(rootDir.resolve("nuvio_watch_progress.properties"))
+            assertTrue(saved.contains("tt-folder-pin"), "Save must stay in the folder it started in: $saved")
+            assertFalse(
+                Files.exists(nextRoot.resolve("nuvio_watch_progress.properties")),
+                "Save must not appear in the folder that replaced it",
+            )
+        } finally {
+            DesktopStorage.beforeStoreReplaceForTest = null
+            release.countDown()
+            runCatching { save.cancelAndJoin() }
+            DesktopStorage.setRootDirForTest(rootDir, cacheDir)
+        }
+    }
+
+    @Test
+    fun a_loaded_avatar_catalog_does_not_answer_the_next_folders_fetch(): Unit = runBlocking {
+        fun useCatalog(id: String) {
+            SupabaseProvider.engineFactory = {
+                MockEngine { request ->
+                    val path = request.url.encodedPath
+                    if (path.contains("/rpc/get_avatar_catalog")) {
+                        respondJson(
+                            """[{"id":"$id","display_name":"Fox","storage_path":"avatars/fox.png","category":"animals","sort_order":1}]""",
+                        )
+                    } else {
+                        respondJson("[]")
+                    }
+                }
+            }
+        }
+        useCatalog("stale-avatar")
+        AvatarRepository.fetchAvatars()
+        assertTrue(AvatarRepository.avatars.value.any { it.id == "stale-avatar" })
+        val nextRoot = tempBase.resolve("avatar-next").also { it.createDirectories() }
+        try {
+            DesktopStorage.setRootDirForTest(nextRoot, cacheDir)
+            quiesceSharedWork()
+            useCatalog("av-1")
+            AvatarRepository.fetchAvatars()
+            assertTrue(
+                AvatarRepository.avatars.value.any { it.id == "av-1" },
+                "A catalog loaded for the previous folder must not answer the next folder",
+            )
+            assertFalse(AvatarRepository.avatars.value.any { it.id == "stale-avatar" })
+        } finally {
+            DesktopStorage.setRootDirForTest(rootDir, cacheDir)
+        }
     }
 }
 
