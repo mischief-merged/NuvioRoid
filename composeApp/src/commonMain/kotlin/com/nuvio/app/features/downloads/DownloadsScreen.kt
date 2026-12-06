@@ -283,6 +283,7 @@ internal fun DownloadsScreenContent(
         onKeep,
         onUndoKeep,
         searches,
+        activeProfileId,
     ) {
         RowClock(
             nowEpochMs = now,
@@ -295,6 +296,7 @@ internal fun DownloadsScreenContent(
             onKeep = onKeep,
             onUndoKeep = onUndoKeep,
             searches = searches,
+            profileId = activeProfileId,
         )
     }
     // What the list builder needs is read here, in composition, once. A list builder that reads state
@@ -836,6 +838,7 @@ private data class RowClock(
     val onUndoKeep: ((String) -> Unit)? = null,
     /** The app's own searches for another source, by title. Null where the app does not search by itself. */
     val searches: Map<String, SourceSearchProgress>? = null,
+    val profileId: Int,
 )
 
 /** What the rows need to know about locations, selection and moving. Null where there are no locations. */
@@ -1414,6 +1417,7 @@ private fun DownloadRow(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
+                    DownloadSizeNotice(item, clock.profileId)
                     val activeSpeed = speedBytesPerSecond?.takeIf { it > 0L && rowStatus.phase == DownloadPhase.Downloading }
                     if (activeSpeed != null) {
                         val speedLabel = stringResource(Res.string.downloads_speed, formatBytes(activeSpeed))

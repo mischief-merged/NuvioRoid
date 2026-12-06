@@ -36,6 +36,10 @@ import com.nuvio.app.features.downloads.isSingleMovie
 import com.nuvio.app.features.downloads.seasonBatchKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.download_profile_advanced
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.DownloadProfile
+import com.nuvio.app.features.downloads.DownloadKind
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.details_actions_menu_label
@@ -86,6 +90,7 @@ class MovieDownloadActionTest {
     @Before
     @After
     fun clear_the_test_profile() {
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(profile, "")
         SeasonDownloadDefaultsStorage.savePayload(profile, "")
         NuvioToastController.dismiss()
     }
@@ -97,8 +102,10 @@ class MovieDownloadActionTest {
 
         downloadAction().assertIsDisplayed().assert(isButton()).assertHasClickAction().performClick()
 
+        waitForDialog()
         compose.onNodeWithText(dialogTitle).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_movie_dialog_message)).assertIsDisplayed()
+        compose.onNodeWithText(text(Res.string.download_profile_advanced)).performClick()
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_quality_heading))
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(Res.string.downloads_season_quality_1080)))
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_max_bitrate))
@@ -107,14 +114,18 @@ class MovieDownloadActionTest {
     }
 
     @Test
-    fun confirming_saves_the_choices_and_starts_a_download_of_this_one_movie_with_them() {
+    fun advanced_starts_a_download_of_this_one_movie_without_changing_the_profile() {
         SeasonDownloadDefaultsRepository.save(profile, saved)
         show(movie)
         downloadAction().performClick()
+        waitForDialog()
+        compose.onNodeWithText(text(Res.string.download_profile_advanced)).performClick()
 
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_max_bitrate)).performClick()
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_bitrate_value, 25)).performClick()
+        waitForDialog()
         confirmButton().performClick()
+        waitForStart()
 
         val request = requests.single()
         assertEquals(true, request.isSingleMovie)
@@ -123,7 +134,7 @@ class MovieDownloadActionTest {
         assertEquals(BatchQuality.P1080, request.quality)
         assertEquals(25, request.maxBitrateMbps)
         assertEquals(DebridStreamLanguage.EN, request.audioLanguage)
-        assertEquals(saved.copy(maxBitrateMbps = 25), SeasonDownloadDefaultsRepository.load(profile))
+        assertEquals(saved, SeasonDownloadDefaultsRepository.load(profile))
         assertEquals(text(Res.string.downloads_movie_started), NuvioToastController.currentToast.value?.message)
         compose.onNodeWithText(dialogTitle).assertDoesNotExist()
     }
@@ -133,6 +144,8 @@ class MovieDownloadActionTest {
         SeasonDownloadDefaultsRepository.save(profile, saved)
         show(movie)
         downloadAction().performClick()
+        waitForDialog()
+        compose.onNodeWithText(text(Res.string.download_profile_advanced)).performClick()
 
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_max_bitrate)).performClick()
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_bitrate_value, 25)).performClick()
@@ -170,7 +183,9 @@ class MovieDownloadActionTest {
         show(movie)
         downloadAction().performClick()
 
+        waitForDialog()
         confirmButton().performClick()
+        waitForStart()
 
         assertEquals(text(Res.string.downloads_movie_already_running), NuvioToastController.currentToast.value?.message)
     }
@@ -180,8 +195,10 @@ class MovieDownloadActionTest {
         show(movie)
 
         downloadAction().requestFocus().performKeyInput { pressKey(Key.Enter) }
+        waitForDialog()
         compose.onNodeWithText(dialogTitle).assertIsDisplayed()
         confirmButton().requestFocus().performKeyInput { pressKey(Key.Enter) }
+        waitForStart()
 
         assertEquals(1, requests.size)
     }
@@ -200,6 +217,7 @@ class MovieDownloadActionTest {
 
         downloadAction().assertIsDisplayed().performClick()
 
+        waitForDialog()
         compose.onNodeWithText(dialogTitle).assertIsDisplayed()
     }
 
@@ -211,7 +229,30 @@ class MovieDownloadActionTest {
         compose.onNodeWithContentDescription(text(Res.string.details_actions_menu_label)).performClick()
 
         downloadAction().assertIsDisplayed().performClick()
+        waitForDialog()
         compose.onNodeWithText(dialogTitle).assertIsDisplayed()
+    }
+
+    @Test
+    fun turning_ask_off_uses_the_film_default_without_a_dialog() {
+        DownloadProfilesRepository.setDefault(profile, "tv", DownloadKind.Films)
+        DownloadProfilesRepository.setAsk(profile, false)
+        show(movie)
+        downloadAction().performClick()
+        waitForStart()
+        assertEquals(DownloadProfile.tv.choices.sizePreference, requests.single().sizePreference)
+        compose.onNodeWithText(dialogTitle).assertDoesNotExist()
+    }
+
+    private fun waitForDialog() {
+        compose.waitUntil { compose.onAllNodes(hasText(dialogTitle)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun waitForStart() {
+        val message = text(if (startResult == SeasonBatchStart.AlreadyRunning) Res.string.downloads_movie_already_running
+            else Res.string.downloads_movie_started)
+        compose.waitUntil { NuvioToastController.currentToast.value?.message == message }
+        compose.waitForIdle()
     }
 
     private fun showPageActions(shuffleEnabled: Boolean) {

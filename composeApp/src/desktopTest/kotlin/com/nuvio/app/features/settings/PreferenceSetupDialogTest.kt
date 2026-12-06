@@ -48,6 +48,8 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import kotlin.test.Test
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.DownloadProfile
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -66,6 +68,7 @@ class PreferenceSetupDialogTest {
     @Before
     @After
     fun clear_test_profile() {
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(profile, "")
         SeasonDownloadDefaultsStorage.savePayload(profile, "")
         SeasonDownloadDefaultsStorage.saveSetupAnswer(profile, "")
     }
@@ -92,8 +95,10 @@ class PreferenceSetupDialogTest {
         assertEquals(false, SeasonDownloadDefaultsRepository.hasSaved(profile))
 
         compose.onNodeWithText(text(Res.string.action_save)).performClick()
+        compose.waitUntil { PreferenceSetupRepository.answer(profile) == PreferenceSetupAnswer.Saved }
 
         assertEquals(DebridStreamLanguage.ES, SeasonDownloadDefaultsRepository.load(profile).audioLanguage)
+        assertEquals(DownloadProfile.laptop.choices, DownloadProfilesRepository.choices(profile))
     }
 
     @Test
@@ -113,7 +118,7 @@ class PreferenceSetupDialogTest {
         val message = text(Res.string.settings_preferences_setup_message)
         compose.onNodeWithText(message).assertIsDisplayed()
         assertTrue("Settings" in message && "Quality and language preferences" in message)
-        assertTrue("downloads" in message && "Play" in message)
+        assertTrue("Download profiles" in message && "Downloads" in message && "Play" in message && "Playback" in message)
     }
 
     @Test
@@ -126,6 +131,7 @@ class PreferenceSetupDialogTest {
         compose.onNodeWithText(DebridStreamLanguage.EN.label).performClick()
         radio(Res.string.settings_preferences_play_best).performClick()
         compose.onNodeWithText(text(Res.string.action_save)).performClick()
+        compose.waitUntil { PreferenceSetupRepository.answer(profile) == PreferenceSetupAnswer.Saved }
 
         assertEquals(
             SeasonDownloadDefaults(BatchQuality.P1080, null, DebridStreamLanguage.EN),
@@ -142,6 +148,7 @@ class PreferenceSetupDialogTest {
         show()
 
         compose.onNodeWithText(text(Res.string.action_save)).performClick()
+        compose.waitUntil { PreferenceSetupRepository.answer(profile) == PreferenceSetupAnswer.Saved }
 
         assertEquals(true, SeasonDownloadDefaultsRepository.hasSaved(profile))
         assertEquals(SeasonDownloadDefaults(), SeasonDownloadDefaultsRepository.load(profile))
@@ -215,6 +222,7 @@ class PreferenceSetupDialogTest {
         radio(Res.string.settings_preferences_play_ask).assertIsNotSelected()
         radio(Res.string.settings_preferences_play_best).assertIsNotSelected()
         compose.onNodeWithText(text(Res.string.action_save)).performClick()
+        compose.waitUntil { PreferenceSetupRepository.answer(profile) == PreferenceSetupAnswer.Saved }
 
         assertEquals(emptyList(), modeChanges)
         assertEquals(PreferenceSetupAnswer.Saved, PreferenceSetupRepository.answer(profile))
@@ -227,6 +235,7 @@ class PreferenceSetupDialogTest {
 
         radio(Res.string.settings_preferences_play_ask).performClick()
         compose.onNodeWithText(text(Res.string.action_save)).performClick()
+        compose.waitUntil { PreferenceSetupRepository.answer(profile) == PreferenceSetupAnswer.Saved }
 
         assertEquals(listOf(StreamAutoPlayMode.MANUAL), modeChanges)
     }

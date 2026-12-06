@@ -31,6 +31,8 @@ import com.nuvio.app.features.downloads.SeasonBatchProgress
 import com.nuvio.app.features.downloads.seasonBatchKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.download_profile_advanced
+import androidx.compose.ui.test.hasText
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.downloads_season_button
 import nuvio.composeapp.generated.resources.downloads_season_dialog_title
@@ -291,6 +293,8 @@ class SeasonDownloadButtonTest {
     private fun openSeasonDialog() {
         pageButton(text(Res.string.downloads_season_start)).performClick()
         compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.waitUntil { compose.onAllNodes(hasText(text(Res.string.download_profile_advanced))).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(text(Res.string.download_profile_advanced)).performClick()
     }
 
     private class FakeAutoDownloads : AutoDownloadController {

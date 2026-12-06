@@ -2,6 +2,7 @@ package com.nuvio.app.features.details
 
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -11,6 +12,13 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.nuvio.app.core.storage.DesktopStorage
+import java.nio.file.Files
+import org.junit.Before
+import org.junit.After
+import com.nuvio.app.features.downloads.DownloadProfile
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.DownloadKind
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.features.details.components.SeasonDownloadButton
 import com.nuvio.app.features.downloads.AutoDownloadController
@@ -48,6 +56,12 @@ import kotlin.test.assertTrue
 class KeepDownloadingOfferTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @Before fun use_test_storage() {
+        DesktopStorage.setRootDirForTest(Files.createTempDirectory("keep-downloading-profiles-test"))
+    }
+
+    @After fun restore_storage() { DesktopStorage.setRootDirForTest(null) }
 
     private val profileId = 9_900_158
     private val autoDownloads = FakeAutoDownloads()
@@ -115,6 +129,7 @@ class KeepDownloadingOfferTest {
         compose.onNodeWithText(keepLabel).performClick()
         compose.onNodeWithContentDescription(keepLabel).assertIsSelected()
         compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.waitUntil { autoDownloads.mixes.isNotEmpty() }
 
         assertEquals(listOf(KeepDownloadingLatestReleased), autoDownloads.mixes)
         assertEquals(listOf(false), autoDownloads.deleteAfterWatching)
@@ -123,6 +138,8 @@ class KeepDownloadingOfferTest {
         assertTrue(autoDownloads.declines.isEmpty())
         assertEquals(1, requests.size)
         assertEquals(1, requests.single().episodes.size)
+        assertEquals(DownloadProfile.laptop.choices.sizePreference, requests.single().sizePreference)
+        assertEquals(listOf("batch", "rule"), autoDownloads.events)
     }
 
     @Test
@@ -131,6 +148,7 @@ class KeepDownloadingOfferTest {
         showButton(show(status = "Continuing"))
         openDialog()
         compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.waitUntil { requests.isNotEmpty() }
 
         assertTrue(autoDownloads.mixes.isEmpty())
         assertEquals(listOf(autoDownloadRuleKey("series", "show")), autoDownloads.declines)
@@ -186,9 +204,51 @@ class KeepDownloadingOfferTest {
         compose.onNodeWithText(hint).assertDoesNotExist()
     }
 
+    @Test
+    fun skipping_profile_questions_still_offers_new_episodes_and_uses_the_show_default() {
+        DownloadProfilesRepository.confirm(profileId, "tv", false, DownloadKind.Shows)
+        DownloadProfilesRepository.setAsk(profileId, false)
+        showButton(show(status = "Continuing"))
+        openDialog()
+
+        compose.onNodeWithText("TV").assertIsDisplayed()
+        compose.onNodeWithText("Advanced").assertDoesNotExist()
+        compose.onNodeWithText("Don't ask again").assertDoesNotExist()
+        compose.onNodeWithText(keepLabel).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.waitUntil { autoDownloads.mixes.isNotEmpty() }
+
+        assertEquals(DownloadProfile.tv.choices.sizePreference, requests.single().sizePreference)
+        assertEquals(listOf("batch", "rule"), autoDownloads.events)
+        assertEquals(false, DownloadProfilesRepository.load(profileId).askEachTime)
+    }
+
+    @Test
+    fun skipping_profile_questions_can_cancel_or_decline_the_new_episode_offer() {
+        DownloadProfilesRepository.setAsk(profileId, false)
+        showButton(show(status = "Continuing"))
+        openDialog()
+        compose.onNodeWithText(text(Res.string.action_cancel)).performClick()
+        assertTrue(requests.isEmpty())
+        assertTrue(autoDownloads.declines.isEmpty())
+
+        openDialog()
+        compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.waitUntil { autoDownloads.declines.isNotEmpty() }
+        assertEquals(DownloadProfile.laptop.choices.sizePreference, requests.single().sizePreference)
+        assertEquals(false, DownloadProfilesRepository.load(profileId).askEachTime)
+
+        compose.onNodeWithContentDescription(text(Res.string.downloads_season_start)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.waitUntil { requests.size == 2 }
+        compose.onNodeWithText(dialogTitle).assertDoesNotExist()
+        assertEquals(1, autoDownloads.declines.size)
+    }
+
     private fun openDialog() {
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_start)).performClick()
         compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.waitUntil { compose.onAllNodes(hasText(dialogTitle)).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun showButton(meta: MetaDetails) {
@@ -199,6 +259,7 @@ class KeepDownloadingOfferTest {
                     seasonNumber = 1,
                     profileId = profileId,
                     startBatch = { request ->
+                        autoDownloads.events += "batch"
                         requests += request
                         SeasonBatchStart.Started
                     },
@@ -216,6 +277,7 @@ class KeepDownloadingOfferTest {
         override val removals = MutableStateFlow(emptyList<AutoDownloadRemoval>())
         override val declinedKeepDownloading = MutableStateFlow(emptySet<String>())
         override val usesSystemTrash = true
+        val events = mutableListOf<String>()
         val mixes = mutableListOf<AutoDownloadMix>()
         val declines = mutableListOf<String>()
         val profileIds = mutableListOf<Int>()
@@ -231,6 +293,7 @@ class KeepDownloadingOfferTest {
         override fun save(profileId: Int, meta: MetaDetails, keepCount: Int, scope: AutoDownloadScope, deleteAfterWatching: Boolean) = Unit
 
         override fun saveMix(profileId: Int, meta: MetaDetails, mix: AutoDownloadMix, deleteAfterWatching: Boolean, shuffle: Boolean) {
+            events += "rule"
             this.profileIds += profileId
             mixes += mix
             this.deleteAfterWatching += deleteAfterWatching
