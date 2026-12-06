@@ -205,6 +205,7 @@ class DesktopAccountDataLifecycleTest {
         DesktopStorage.beforeStoreReplaceForTest = null
         WatchProgressRepository.beforePersistWriteForTest = null
         AvatarRepository.beforeAvatarPayloadSaveForTest = null
+        PartyRepository.beforePartyDispatchForTest = null
         AvatarRepository.resetForTest()
         ServerConnectionController.resetForTest()
         DeviceLinkAuthRepository.cancelAndWait()
@@ -4058,6 +4059,52 @@ class DesktopAccountDataLifecycleTest {
             PartyRepository.available.value,
             "A join still in flight must not turn party off after reset",
         )
+    }
+
+    @Test
+    fun a_successful_party_join_counted_before_reset_does_not_leave_a_party(): Unit = runBlocking {
+        val user = TestUser("user-a", "a@example.com", "token-party-success")
+        val harness = installMockBackend(activeUser = user)
+        installDesktopLifecycle(harness)
+        AuthRepository.initialize()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        PartyRepository.beforePartyDispatchForTest = {
+            if (!entered.isCompleted) entered.complete(Unit)
+            release.await()
+        }
+        SupabaseProvider.engineFactory = {
+            MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/auth/v1/token") -> respondJson(tokenSessionJson(user))
+                    path.endsWith("/auth/v1/user") -> respondJson(userJson(user))
+                    path.contains("/rpc/watch_party_join") -> respondJson(
+                        """{"party":{"id":"party-1","code":"JOINME","host_member_id":"m1","host_only":false,"max_members":8,"media":{"type":"movie","meta_id":"tt1","meta_type":"movie","video_id":"tt1","title":"Film"}},"member_id":"m1","members":[{"id":"m1","display_name":"Owner A"}],"server_time_ms":1700000000000}""",
+                    )
+                    else -> respondJson("[]")
+                }
+            }
+        }
+        assertTrue(AuthRepository.signInWithEmail(user.email, "pw").isSuccess)
+        val joining = async { PartyRepository.join("JOINME") }
+        try {
+            withTimeout(5.seconds) { entered.await() }
+            val resetting = async { PartyRepository.resetForTest() }
+            delay(300)
+            assertTrue(resetting.isActive, "Reset must wait for the join already counted")
+            release.complete(Unit)
+            joining.await()
+            resetting.await()
+            assertNull(
+                PartyRepository.state.value.party,
+                "A join counted before reset must not leave its party running",
+            )
+        } finally {
+            release.complete(Unit)
+            PartyRepository.beforePartyDispatchForTest = null
+            runCatching { joining.cancelAndJoin() }
+        }
     }
 
     @Test

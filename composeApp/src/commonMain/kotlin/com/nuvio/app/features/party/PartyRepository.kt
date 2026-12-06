@@ -180,6 +180,9 @@ object PartyRepository {
     private var carriedRequests = 0
     private val carriedInFlight = MutableStateFlow(0)
 
+    /** Runs after a join or create is counted and before it enters the party dispatcher. */
+    internal var beforePartyDispatchForTest: (suspend () -> Unit)? = null
+
     private fun beginPartyRequest(): Long = synchronized(enabledLock) {
         openRequests += 1
         enabledGeneration
@@ -196,6 +199,10 @@ object PartyRepository {
         }
     }
 
+    private fun requestStillCurrent(generation: Long): Boolean = synchronized(enabledLock) {
+        generation == enabledGeneration
+    }
+
     internal suspend fun resetForTest() {
         synchronized(enabledLock) {
             enabledGeneration += 1L
@@ -203,9 +210,13 @@ object PartyRepository {
             openRequests = 0
             carriedInFlight.value = carriedRequests
         }
-        stopForSignOut()
-        withTimeout(5.seconds) {
-            carriedInFlight.first { it == 0 }
+        try {
+            withTimeout(5.seconds) {
+                carriedInFlight.first { it == 0 }
+            }
+        } finally {
+            // Stop after counted joins finish, so one of them cannot start a party once reset has returned.
+            stopForSignOut()
         }
         synchronized(enabledLock) {
             _enabled.value = true
@@ -304,6 +315,7 @@ object PartyRepository {
     private suspend fun start(request: suspend (PartyIdentity) -> PartySnapshot): PartyError? {
         val generation = beginPartyRequest()
         try {
+            beforePartyDispatchForTest?.invoke()
             if (!isSupported) return PartyError.Unavailable
             if (!canUse) return PartyError.SignInRequired
             return withContext(dispatcher) {
@@ -324,11 +336,13 @@ object PartyRepository {
                             return@withLock error
                         }
                         val party = snapshot.toActiveParty() ?: return@withLock PartyError.Network
+                        if (!requestStillCurrent(generation)) return@withLock PartyError.Unavailable
                         PartyCompanion.stop()
                         stopSession()
                         clock.reset()
                         snapshot.serverTimeMs?.let { clock.addSample(it, sentAt) }
                         if (!canUse || AuthRepository.currentAuthEpoch() != authEpoch) return@withLock PartyError.SignInRequired
+                        if (!requestStillCurrent(generation)) return@withLock PartyError.Unavailable
                         startSession(party, snapshot.party?.playback, authEpoch)
                         null
                     } catch (error: CancellationException) {
