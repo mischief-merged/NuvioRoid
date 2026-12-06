@@ -135,6 +135,9 @@ object DownloadsRepository {
     private val loadLock = SynchronizedObject()
     private val stateLock = SynchronizedObject()
 
+    /** Background rule checks wait for a removal and any rollback before deciding a copy is gone. */
+    internal fun itemsForAutoDownload(): List<DownloadItem> = synchronized(stateLock) { _uiState.value.items }
+
     @Volatile
     internal var quitCancelTimeoutMs: Long = DefaultQuitCancelTimeoutMs
 
@@ -1412,7 +1415,7 @@ object DownloadsRepository {
             } else item
             if (!removeRecordDurably(retained)) return DownloadDeleteResult.NotMoved
             if (!usedByAnother) {
-                val gone = backend.trashFile(fileUri)
+                val gone = runCatching { backend.trashFile(fileUri) }.getOrDefault(false)
                 if (!gone) {
                     restoreRecord(retained)
                     return DownloadDeleteResult.NotMoved

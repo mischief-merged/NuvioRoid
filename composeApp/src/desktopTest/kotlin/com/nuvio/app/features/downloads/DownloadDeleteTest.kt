@@ -20,6 +20,7 @@ class DownloadDeleteTest {
         val cancelled = mutableListOf<String>()
         val files = mutableSetOf<String>()
         var trashSucceeds = true
+        var trashThrows = false
 
         override fun loadPayload(): String? = payload
         override fun savePayload(payload: String) {
@@ -54,6 +55,7 @@ class DownloadDeleteTest {
             localFileUri?.takeIf { it in files }
 
         override fun trashFile(localFileUri: String): Boolean {
+            check(!trashThrows) { "The Trash is unavailable" }
             if (trashSucceeds) trashed += localFileUri
             return trashSucceeds
         }
@@ -108,6 +110,18 @@ class DownloadDeleteTest {
         assertEquals(DownloadDeleteResult.NotMoved, DownloadsRepository.deleteDownload("a"))
 
         assertEquals(listOf("a"), ids())
+        assertTrue(backend.removedOutright.isEmpty())
+        assertTrue(backend.partialsRemoved.isEmpty())
+    }
+
+    @Test
+    fun a_trash_error_restores_the_download_row_and_leaves_the_file_alone() {
+        load(stored("a", "Completed", file = "file:/a.mkv"))
+        backend.trashThrows = true
+        assertEquals(DownloadDeleteResult.NotMoved, DownloadsRepository.deleteDownload("a"))
+        assertEquals(listOf("a"), ids())
+        assertTrue("file:/a.mkv" in backend.files)
+        assertTrue(backend.trashed.isEmpty())
         assertTrue(backend.removedOutright.isEmpty())
         assertTrue(backend.partialsRemoved.isEmpty())
     }

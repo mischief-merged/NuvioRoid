@@ -83,6 +83,8 @@ internal data class AutoDownloadRemoval(
     val downloadId: String,
     val ruleKey: String? = null,
     val dueAtEpochMs: Long,
+    /** This completion retired a random pick, so it need not wait for a later released episode. */
+    val randomRewatch: Boolean = false,
 )
 
 internal data class ScheduledAutoDownloadRemoval(
@@ -427,25 +429,59 @@ internal class AutoDownloadStore(
 
     fun currentCancelEpoch(): Long = cancelEpoch.value
 
+    /** Retires random picks and schedules their removal together so a failed save can be retried. */
+    fun completePlayback(
+        profileId: Int,
+        item: DownloadItem,
+        dueAtEpochMs: Long,
+        afterCancelEpoch: Long? = null,
+    ): Boolean = scheduleRemoval(
+        profileId, AutoDownloadRemoval(item.id, item.autoDownloadRuleKey, dueAtEpochMs), afterCancelEpoch, item,
+    )
+
     /** Schedules [removal], replacing an earlier one of the same download. Refused for a kept or newly unwatched download. */
     fun scheduleRemoval(
         profileId: Int,
         removal: AutoDownloadRemoval,
         afterCancelEpoch: Long? = null,
+    ): Boolean = scheduleRemoval(profileId, removal, afterCancelEpoch, completedItem = null)
+
+    private fun scheduleRemoval(
+        profileId: Int,
+        removal: AutoDownloadRemoval,
+        afterCancelEpoch: Long?,
+        completedItem: DownloadItem?,
     ): Boolean = synchronized(lock) {
+        if (ensureLoaded() != profileId) return false
         val key = profileId to removal.downloadId
-        if (
-            ensureLoaded() != profileId ||
+        // A later unwatch rejects the whole completion, including its random turn.
+        if (afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch) return false
+        val episodeKey = completedItem?.seasonNumber?.let { season ->
+            completedItem.episodeNumber?.let { autoDownloadEpisodeKey(season, it) }
+        }
+        val randomRules = if (completedItem == null || episodeKey == null) emptyList() else state.rules.filter {
+            it.parentMetaId.trim() == completedItem.parentMetaId.trim() && episodeKey in it.randomEpisodeKeys
+        }
+        val nextRules = state.rules.map { rule ->
+            if (rule in randomRules) rule.retireRandom(setOf(requireNotNull(episodeKey))) else rule
+        }
+        val randomRewatch = removal.randomRewatch || (completedItem != null && (
+            randomRules.any { it.key == removal.ruleKey && (it.mix?.randomRewatch ?: 0) > 0 } ||
+                state.removals.any { it.downloadId == removal.downloadId && it.ruleKey == removal.ruleKey && it.randomRewatch }
+            ))
+        val scheduled = removal.copy(randomRewatch = randomRewatch)
+        val allowed = !(
             hasPendingKeep(profileId, removal.downloadId) ||
             removal.downloadId in state.keptDownloadIds ||
-            !state.allowsRemoval(removal.ruleKey) ||
-            (afterCancelEpoch != null && (cancelledRemovalEpochs[key] ?: 0L) > afterCancelEpoch)
-        ) {
-            return false
-        }
-        cancelledRemovalEpochs.remove(key)
-        save(profileId, state.copy(removals = state.removals.filterNot { it.downloadId == removal.downloadId } + removal))
-        true
+            !state.allowsRemoval(removal.ruleKey)
+        )
+        val updated = state.copy(
+            rules = nextRules,
+            removals = if (allowed) state.removals.filterNot { it.downloadId == removal.downloadId } + scheduled else state.removals,
+        )
+        if (updated != state) save(profileId, updated)
+        if (allowed) cancelledRemovalEpochs.remove(key)
+        allowed
     }
 
     /** Drops [removal] if it is still the one scheduled for its download. */
@@ -714,11 +750,17 @@ internal class AutoDownloadStore(
     }
 
     /** Adds [rule] or replaces the rule of the same show. What the earlier rule downloaded is kept. */
-    fun upsert(profileId: Int, rule: AutoDownloadRule): Boolean {
+    fun upsert(profileId: Int, rule: AutoDownloadRule, shuffleRandom: Boolean = false): Boolean {
         val saveRule = {
             change(profileId) { rules ->
                 val existing = rules.firstOrNull { it.key == rule.key }
-                val saved = rule.normalized().copy(ownedEpisodeKeys = rule.ownedEpisodeKeys + existing?.ownedEpisodeKeys.orEmpty())
+                val randomState = if (shuffleRandom) existing?.retireRandom(existing.randomEpisodeKeys.toSet()) else existing
+                val saved = rule.normalized().copy(
+                    ownedEpisodeKeys = rule.ownedEpisodeKeys + existing?.ownedEpisodeKeys.orEmpty(),
+                    randomEpisodeKeys = randomState?.randomEpisodeKeys ?: rule.randomEpisodeKeys,
+                    randomHistory = randomState?.randomHistory ?: rule.randomHistory,
+                    randomRetiredKeys = randomState?.randomRetiredKeys ?: rule.randomRetiredKeys,
+                )
                 if (existing == null) rules + saved else rules.map { if (it.key == saved.key) saved else it }
             }
         }

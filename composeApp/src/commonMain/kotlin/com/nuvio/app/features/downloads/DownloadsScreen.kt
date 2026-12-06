@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.network.NetworkStatusRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.StringResource
@@ -105,7 +106,7 @@ fun DownloadsScreen(
     onBrowse: (() -> Unit)? = null,
     /** Whether the empty state mentions downloading whole seasons and auto-download. Only where those exist. */
     showSeasonHint: Boolean = showAutoDownloads,
-    /** Called before a download the user deletes is removed, so that auto-download does not fetch it again. */
+    /** Records a removal request before touching the file. A failed save leaves the download in place. */
     rememberDeletion: suspend (DownloadItem) -> Unit = AutoDownloads::rememberUserDeletion,
     /** Opens the page of a show, from its auto-download rule. Null where the screen cannot: the action is not offered. */
     onOpenShowDetails: ((type: String, id: String, title: String) -> Unit)? = null,
@@ -151,7 +152,7 @@ internal fun DownloadsScreenContent(
     onBrowse: (() -> Unit)? = null,
     /** Whether the empty state mentions downloading whole seasons and auto-download. Only where those exist. */
     showSeasonHint: Boolean = showAutoDownloads,
-    /** Called before a download the user deletes is removed, so that auto-download does not fetch it again. */
+    /** Records a removal request before touching the file. A failed save leaves the download in place. */
     rememberDeletion: suspend (DownloadItem) -> Unit = AutoDownloads::rememberUserDeletion,
     onOpenShowDetails: ((type: String, id: String, title: String) -> Unit)? = null,
     episodeLinks: DownloadEpisodeLinks? = null,
@@ -791,8 +792,17 @@ internal fun DownloadsScreenContent(
             onConfirm = {
                 downloadPendingDeletionId = null
                 deleteScope.launch {
-                    rememberDeletion(pendingDeletion)
-                    when (DownloadsRepository.deleteDownload(pendingDeletion.id)) {
+                    val result = withContext(Dispatchers.IO) {
+                        try {
+                            rememberDeletion(pendingDeletion)
+                            DownloadsRepository.deleteDownload(pendingDeletion.id)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Throwable) {
+                            DownloadDeleteResult.NotMoved
+                        }
+                    }
+                    when (result) {
                         // When the Trash is unavailable, keep the file and tell the user why.
                         DownloadDeleteResult.NotMoved -> NuvioToastController.show(deleteNotMovedText)
                         DownloadDeleteResult.NotReachable -> NuvioToastController.show(deleteNotConnectedText)
