@@ -51,6 +51,7 @@ internal fun MetaDetails.movieBatchRequest(choices: SeasonDownloadDefaults): Sea
         quality = choices.quality,
         maxBitrateMbps = choices.maxBitrateMbps,
         audioLanguage = choices.audioLanguage,
+        sizePreference = choices.sizePreference,
     )
 
 /** True for a request that downloads several movies of a set. */
@@ -173,4 +174,5 @@ internal fun movieSetBatchRequest(
         quality = choices.quality,
         maxBitrateMbps = choices.maxBitrateMbps,
         audioLanguage = choices.audioLanguage,
+        sizePreference = choices.sizePreference,
     )

@@ -198,6 +198,9 @@ internal fun settingsSearchEntries(
             target = SettingsSearchTarget.SwitchProfile,
         )
     }
+    if (com.nuvio.app.core.build.AppFeaturePolicy.downloadsEnabled) {
+        addPage(SettingsPage.Downloads, "download_profiles", stringResource(Res.string.download_settings_title), stringResource(Res.string.download_settings_description))
+    }
     addPage(
         page = SettingsPage.Account,
         key = "account",

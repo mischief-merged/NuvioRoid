@@ -157,6 +157,7 @@ internal class AutoDownloadEngine(
                     quality = choices.quality,
                     maxBitrateMbps = choices.maxBitrateMbps,
                     audioLanguage = choices.audioLanguage,
+                    sizePreference = choices.sizePreference,
                     autoDownloadRuleKey = ruleKey,
                 )
                 val batchKey = seasonBatchKey(current.parentMetaId, seasonNumber)

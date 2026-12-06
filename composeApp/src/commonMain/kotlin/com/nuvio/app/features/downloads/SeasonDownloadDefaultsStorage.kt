@@ -1,6 +1,14 @@
 package com.nuvio.app.features.downloads
 
 internal expect object SeasonDownloadDefaultsStorage {
+    fun saveChoicesAndProfiles(profileId: Int, choices: String, profiles: String)
+
+    fun loadSizeTargetsPayload(profileId: Int): String?
+    fun saveSizeTargetsPayload(profileId: Int, payload: String)
+
+    fun loadProfilesPayload(profileId: Int): String?
+    fun saveProfilesPayload(profileId: Int, payload: String)
+
     fun loadPayload(profileId: Int): String?
     fun savePayload(profileId: Int, payload: String)
 

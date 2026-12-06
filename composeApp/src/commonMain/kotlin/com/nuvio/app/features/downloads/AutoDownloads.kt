@@ -194,7 +194,7 @@ internal object AutoDownloads : AutoDownloadController {
         },
         isWatched = ::isEpisodeWatchedForAutoDownload,
         downloads = DownloadsRepository::itemsForAutoDownload,
-        seasonDefaults = SeasonDownloadDefaultsRepository::load,
+        seasonDefaults = { DownloadProfilesRepository.choices(it, DownloadKind.Automatic) },
         startBatch = SeasonBatchDownloads::start,
         cancelBatch = SeasonBatchDownloads::cancel,
         nowEpochMs = { DownloadsClock.nowEpochMs() },

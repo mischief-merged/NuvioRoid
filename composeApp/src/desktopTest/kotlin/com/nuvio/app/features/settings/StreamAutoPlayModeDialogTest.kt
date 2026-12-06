@@ -44,13 +44,13 @@ class StreamAutoPlayModeDialogTest {
     private fun text(res: org.jetbrains.compose.resources.StringResource) = runBlocking { getString(res) }
 
     @Test
-    fun the_preferred_option_is_listed_with_a_description_that_names_the_download_choices() {
+    fun the_preferred_option_names_the_playback_choices() {
         show(StreamAutoPlayMode.MANUAL)
 
         compose.onNodeWithText(text(Res.string.settings_playback_stream_selection_mode_preferred)).assertIsDisplayed()
         val description = text(Res.string.settings_playback_stream_selection_mode_preferred_description)
         compose.onNodeWithText(description).assertIsDisplayed()
-        listOf("quality", "bitrate", "language", "download").forEach { word -> assertTrue(word in description, word) }
+        listOf("quality", "bitrate", "language", "Playback").forEach { word -> assertTrue(word in description, word) }
     }
 
     @Test

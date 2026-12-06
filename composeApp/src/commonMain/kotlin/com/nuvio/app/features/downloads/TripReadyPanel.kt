@@ -1,5 +1,6 @@
 package com.nuvio.app.features.downloads
 
+import com.nuvio.app.features.profiles.ProfileRepository
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -1118,6 +1119,7 @@ private fun TripDownloadingRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            DownloadSizeNotice(entry.item, ProfileRepository.activeProfileId)
             Text(
                 text = name,
                 style = MaterialTheme.typography.bodyLarge,
@@ -1160,6 +1162,7 @@ private fun TripPausedRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            DownloadSizeNotice(item, ProfileRepository.activeProfileId)
             Text(
                 text = name,
                 style = MaterialTheme.typography.bodyLarge,
@@ -1257,6 +1260,7 @@ private fun TripAttentionRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            DownloadSizeNotice(entry.item, ProfileRepository.activeProfileId)
             Text(
                 text = name,
                 style = MaterialTheme.typography.bodyLarge,
@@ -1394,6 +1398,7 @@ private fun TripTitleRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            DownloadSizeNotice(entry.items, ProfileRepository.activeProfileId)
             Text(
                 text = entry.title,
                 style = MaterialTheme.typography.bodyLarge,

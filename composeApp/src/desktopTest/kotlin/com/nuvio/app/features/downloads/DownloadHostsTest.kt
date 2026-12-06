@@ -1,10 +1,24 @@
 package com.nuvio.app.features.downloads
 
+import com.nuvio.app.core.storage.DesktopStorage
+import java.nio.file.Files
+import kotlin.test.BeforeTest
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DownloadHostsTest : com.nuvio.app.core.network.UntrustedLocalServerTest() {
+    @BeforeTest
+    fun use_test_storage() {
+        DesktopStorage.setRootDirForTest(Files.createTempDirectory("download-hosts-test"))
+    }
+
+    @AfterTest
+    fun restore_storage() {
+        DesktopStorage.setRootDirForTest(null)
+    }
+
     @Test
     fun public_hosts_are_accepted() {
         listOf(

@@ -14,6 +14,7 @@ class DownloadAudioLanguagePrefillTest {
     @BeforeTest
     @AfterTest
     fun clear_test_profile() {
+        SeasonDownloadDefaultsStorage.saveProfilesPayload(profile, "")
         SeasonDownloadDefaultsStorage.savePayload(profile, "")
     }
 

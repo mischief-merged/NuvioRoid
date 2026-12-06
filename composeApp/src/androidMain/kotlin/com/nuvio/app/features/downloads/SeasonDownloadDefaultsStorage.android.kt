@@ -16,6 +16,33 @@ internal actual object SeasonDownloadDefaultsStorage {
         preferences = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
     }
 
+    actual fun saveChoicesAndProfiles(profileId: Int, choices: String, profiles: String) {
+        preferences?.edit()
+            ?.putString(ProfileScopedKey.of(payloadKey, profileId), choices)
+            ?.putString(ProfileScopedKey.of("download_profiles", profileId), profiles)
+            ?.apply()
+    }
+
+    actual fun loadSizeTargetsPayload(profileId: Int): String? =
+        preferences?.getString(ProfileScopedKey.of("download_size_targets", profileId), null)
+
+    actual fun saveSizeTargetsPayload(profileId: Int, payload: String) {
+        preferences
+            ?.edit()
+            ?.putString(ProfileScopedKey.of("download_size_targets", profileId), payload)
+            ?.apply()
+    }
+
+    actual fun loadProfilesPayload(profileId: Int): String? =
+        preferences?.getString(ProfileScopedKey.of("download_profiles", profileId), null)
+
+    actual fun saveProfilesPayload(profileId: Int, payload: String) {
+        preferences
+            ?.edit()
+            ?.putString(ProfileScopedKey.of("download_profiles", profileId), payload)
+            ?.apply()
+    }
+
     actual fun loadPayload(profileId: Int): String? =
         preferences?.getString(ProfileScopedKey.of(payloadKey, profileId), null)
 

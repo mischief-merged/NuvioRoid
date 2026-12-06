@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.nuvio.app.features.debrid.DebridStreamLanguage
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /** What the user last chose for a season download. A null bitrate or language means no preference. */
@@ -14,6 +13,7 @@ internal data class SeasonDownloadDefaults(
     val quality: BatchQuality = BatchQuality.BestAvailable,
     val maxBitrateMbps: Int? = null,
     val audioLanguage: DebridStreamLanguage? = null,
+    val sizePreference: DownloadSizePreference? = null,
 ) {
     fun normalized(): SeasonDownloadDefaults = copy(
         maxBitrateMbps = maxBitrateMbps?.takeIf { it in maxBitrateOptions },
@@ -44,29 +44,76 @@ internal object SeasonDownloadDefaultsRepository {
     fun hasSaved(profileId: Int): Boolean =
         !SeasonDownloadDefaultsStorage.loadPayload(profileId).isNullOrBlank()
 
+    /** Playback preferences are independent of download profiles after the legacy snapshot. */
+    fun savePlaybackChoices(profileId: Int, defaults: SeasonDownloadDefaults) {
+        DownloadProfilesRepository.savePlaybackChoices(profileId, defaults)
+    }
+
+    /** Only for a caller explicitly changing legacy download choices. */
     fun save(profileId: Int, defaults: SeasonDownloadDefaults) {
-        SeasonDownloadDefaultsStorage.savePayload(profileId, json.encodeToString(defaults.normalized()))
+        DownloadProfilesRepository.saveLegacyChoices(profileId, defaults)
     }
 }
 
-/**
- * The choices shown in the season download dialog, starting from what [profileId] last confirmed.
- * They are saved only when the download is confirmed, and always for that same profile, unless
- * [justThisTime] is set: then they apply to this download only and the saved ones stay as they were.
- */
+/** A dialog snapshot stays tied to the app profile that opened it. */
 internal class SeasonDownloadChoices(
     val profileId: Int,
-    saved: SeasonDownloadDefaults = SeasonDownloadDefaultsRepository.load(profileId),
+    saved: SeasonDownloadDefaults? = null,
+    val kind: DownloadKind? = null,
+    val settings: DownloadProfileSettings = DownloadProfilesRepository.load(profileId),
 ) {
-    var quality by mutableStateOf(saved.quality)
-    var maxBitrateMbps by mutableStateOf(saved.maxBitrateMbps)
-    var audioLanguage by mutableStateOf(saved.audioLanguage)
-
-    /** When true, [confirm] hands the choices on without saving them. Off unless the user turns it on. */
+    private val playbackEditor = saved != null
+    private val initial = saved ?: settings.defaultProfile(kind).choices
+    val profiles get() = settings.profiles
+    var selectedId by mutableStateOf(settings.defaultProfile(kind).id)
+        private set
+    private var qualitySelected = false
+    private var selectedQuality by mutableStateOf(initial.quality)
+    var quality: BatchQuality
+        get() = selectedQuality
+        set(value) {
+            selectedQuality = value
+            // Picking Best available explicitly also overrides a profile with that quality value.
+            qualitySelected = true
+        }
+    var maxBitrateMbps by mutableStateOf(initial.maxBitrateMbps)
+    var audioLanguage by mutableStateOf(initial.audioLanguage)
     var justThisTime by mutableStateOf(false)
+    var dontAskAgain by mutableStateOf(false)
+    var advanced by mutableStateOf(false)
 
-    fun confirm(): SeasonDownloadDefaults =
-        SeasonDownloadDefaults(quality, maxBitrateMbps, audioLanguage)
-            .normalized()
-            .also { if (!justThisTime) SeasonDownloadDefaultsRepository.save(profileId, it) }
+    fun selectProfile(id: String) {
+        val profile = profiles.firstOrNull { it.id == id } ?: return
+        selectedId = id
+        quality = profile.choices.quality
+        qualitySelected = false
+        maxBitrateMbps = profile.choices.maxBitrateMbps
+        audioLanguage = profile.choices.audioLanguage
+        advanced = false
+    }
+
+    fun confirm(): SeasonDownloadDefaults {
+        val selected = profiles.first { it.id == selectedId }.choices
+        val edited = quality != selected.quality || maxBitrateMbps != selected.maxBitrateMbps || audioLanguage != selected.audioLanguage
+        if (advanced) {
+            val preference = if (!qualitySelected && maxBitrateMbps == selected.maxBitrateMbps && selected.sizePreference != null) {
+                selected.sizePreference
+            } else when {
+                quality == BatchQuality.BestAvailable -> DownloadSizePreference(largestFirst = true, preferNormalEncode = false)
+                maxBitrateMbps == null -> DownloadSizePreference()
+                else -> null
+            }
+            return SeasonDownloadDefaults(quality, maxBitrateMbps, audioLanguage, preference).normalized()
+        }
+        if (edited || playbackEditor) {
+            val choices = SeasonDownloadDefaults(quality, maxBitrateMbps, audioLanguage).normalized()
+            if (!justThisTime) {
+                if (playbackEditor) SeasonDownloadDefaultsRepository.savePlaybackChoices(profileId, choices)
+                else DownloadProfilesRepository.saveLegacyChoices(profileId, choices)
+            }
+            return choices
+        }
+        if (!justThisTime) DownloadProfilesRepository.confirm(profileId, selectedId, dontAskAgain, kind)
+        return selected
+    }
 }

@@ -8,6 +8,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,8 +50,7 @@ import org.jetbrains.compose.resources.stringResource
 
 /**
  * Settings > Playback > Quality and language preferences. Edits, for the active profile, the
- * quality, maximum bitrate and audio language that downloads start from and that the "best match"
- * Play mode uses, and the choice between asking and picking the best match when Play is pressed.
+ * quality, maximum bitrate and audio language that the "best match" Play mode uses, and the choice between asking and picking the best match when Play is pressed.
  */
 @Composable
 internal fun PlaybackPreferencesSettings(
@@ -81,8 +85,7 @@ internal fun PlaybackPreferencesContent(
     autoDownloads: AutoDownloadController = AutoDownloads,
     showStorageLimit: Boolean = isDesktop && AppFeaturePolicy.downloadsEnabled,
 ) {
-    // What is shown is read again for each profile, and every change is saved at once, so the
-    // season download dialog, which reads the same saved choices, shows what was chosen here.
+    // These controls edit playback choices. Download profiles keep their own choices.
     // A profile that never saved choices starts with the download language that goes with its
     // playback audio language. That is shown, not saved: the first change saves everything shown.
     val start = remember(profileId, playbackAudioLanguage, deviceLanguages) {
@@ -90,14 +93,25 @@ internal fun PlaybackPreferencesContent(
     }
     var saved by remember(start) { mutableStateOf(start.defaults) }
     var languageFromPlayback by remember(start) { mutableStateOf(start.languageFromPlayback) }
+    val saveScope = rememberCoroutineScope()
+    var saveError by remember(start) { mutableStateOf(false) }
+    var saving by remember(start) { mutableStateOf(false) }
     fun change(updated: SeasonDownloadDefaults) {
+        if (saving) return
+        saving = true
         val normalized = updated.normalized()
-        saved = normalized
-        languageFromPlayback = false
-        SeasonDownloadDefaultsRepository.save(profileId, normalized)
+        saveScope.launch {
+            try {
+                withContext(DownloadProfilesRepository.dispatcher) { SeasonDownloadDefaultsRepository.savePlaybackChoices(profileId, normalized) }
+                saved = normalized
+                languageFromPlayback = false
+                saveError = false
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { saveError = true } finally { saving = false }
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(if (isTablet) 18.dp else 12.dp)) {
+        if (saveError) Text(stringResource(Res.string.download_profile_save_error))
         SettingsSection(
             title = stringResource(Res.string.settings_preferences_section_choices),
             isTablet = isTablet,
@@ -116,6 +130,7 @@ internal fun PlaybackPreferencesContent(
                     )
                     DownloadPreferenceEditor(
                         quality = saved.quality,
+                        enabled = !saving,
                         maxBitrateMbps = saved.maxBitrateMbps,
                         audioLanguage = saved.audioLanguage,
                         onQualityChange = { change(saved.copy(quality = it)) },

@@ -3,6 +3,12 @@ package com.nuvio.app.features.details.components
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.DownloadKind
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,23 +54,32 @@ internal fun rememberMovieDownloadAction(
     val isRunning = seasonBatchKey(meta.id, MovieBatchSeasonNumber) in runningBatches
     // The open dialog. It keeps the profile it was opened for.
     var openChoices by remember(meta.id) { mutableStateOf<SeasonDownloadChoices?>(null) }
+    val loadErrorText = stringResource(Res.string.download_profile_load_error)
     val startedText = stringResource(Res.string.downloads_movie_started)
     val alreadyRunningText = stringResource(Res.string.downloads_movie_already_running)
+
+    val choiceScope = rememberCoroutineScope()
+    var loadingChoices by remember { mutableStateOf(false) }
+    fun startDownload(confirmed: com.nuvio.app.features.downloads.SeasonDownloadDefaults) {
+        when (startBatch(meta.movieBatchRequest(confirmed))) {
+            SeasonBatchStart.Started -> NuvioToastController.show(startedText)
+            SeasonBatchStart.AlreadyRunning -> NuvioToastController.show(alreadyRunningText)
+            SeasonBatchStart.NothingToDownload -> Unit
+        }
+    }
 
     openChoices?.let { choices ->
         DownloadChoicesDialog(
             choices = choices,
+            movie = true,
+            previewEpisode = meta.movieBatchRequest(choices.settings.defaultProfile(DownloadKind.Films).choices).episodes.first(),
             title = stringResource(Res.string.downloads_season_dialog_title, meta.name),
             message = stringResource(Res.string.downloads_movie_dialog_message),
             confirmLabel = stringResource(Res.string.downloads_movie_button),
             onDismiss = { openChoices = null },
             onConfirm = { confirmed ->
                 openChoices = null
-                when (startBatch(meta.movieBatchRequest(confirmed))) {
-                    SeasonBatchStart.Started -> NuvioToastController.show(startedText)
-                    SeasonBatchStart.AlreadyRunning -> NuvioToastController.show(alreadyRunningText)
-                    SeasonBatchStart.NothingToDownload -> Unit
-                }
+                startDownload(confirmed)
             },
         )
     }
@@ -77,7 +92,18 @@ internal fun rememberMovieDownloadAction(
             if (isRunning) {
                 cancelBatch(meta.id, MovieBatchSeasonNumber)
             } else {
-                openChoices = SeasonDownloadChoices(profileId)
+                if (!loadingChoices) {
+                    loadingChoices = true
+                    choiceScope.launch {
+                        try {
+                            val choices = withContext(DownloadProfilesRepository.dispatcher) {
+                                SeasonDownloadChoices(profileId, kind = DownloadKind.Films)
+                            }
+                            if (choices.settings.askEachTime) openChoices = choices
+                            else startDownload(choices.settings.defaultProfile(DownloadKind.Films).choices)
+                        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { NuvioToastController.show(loadErrorText) } finally { loadingChoices = false }
+                    }
+                }
             }
         },
     )
