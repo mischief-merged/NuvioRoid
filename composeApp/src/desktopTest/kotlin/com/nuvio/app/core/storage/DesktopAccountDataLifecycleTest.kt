@@ -204,6 +204,7 @@ class DesktopAccountDataLifecycleTest {
     private suspend fun quiesceSharedWork() {
         DesktopStorage.beforeStoreReplaceForTest = null
         WatchProgressRepository.beforePersistWriteForTest = null
+        AvatarRepository.beforeAvatarPayloadSaveForTest = null
         AvatarRepository.resetForTest()
         ServerConnectionController.resetForTest()
         DeviceLinkAuthRepository.cancelAndWait()
@@ -4019,6 +4020,96 @@ class DesktopAccountDataLifecycleTest {
             AuthRepository.state.value,
             "Party turned off for an earlier folder must not skip the next sign-out",
         )
+    }
+
+    @Test
+    fun a_party_join_still_in_flight_does_not_turn_party_off_after_reset(): Unit = runBlocking {
+        val user = TestUser("user-a", "a@example.com", "token-party-flight")
+        val harness = installMockBackend(activeUser = user)
+        installDesktopLifecycle(harness)
+        AuthRepository.initialize()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        SupabaseProvider.engineFactory = {
+            MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/auth/v1/token") -> respondJson(tokenSessionJson(user))
+                    path.endsWith("/auth/v1/user") -> respondJson(userJson(user))
+                    path.contains("/rpc/watch_party_join") -> {
+                        if (!entered.isCompleted) entered.complete(Unit)
+                        release.await()
+                        respondJson("""{"error":"unavailable"}""")
+                    }
+                    else -> respondJson("[]")
+                }
+            }
+        }
+        assertTrue(AuthRepository.signInWithEmail(user.email, "pw").isSuccess)
+        val joining = async { PartyRepository.join("JOINME") }
+        withTimeout(5.seconds) { entered.await() }
+        val resetting = async { PartyRepository.resetForTest() }
+        delay(300)
+        assertTrue(resetting.isActive, "Reset must wait for the join already in flight")
+        release.complete(Unit)
+        joining.await()
+        resetting.await()
+        assertTrue(
+            PartyRepository.available.value,
+            "A join still in flight must not turn party off after reset",
+        )
+    }
+
+    @Test
+    fun a_stale_avatar_save_does_not_overwrite_the_newer_catalog(): Unit = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        AvatarRepository.beforeAvatarPayloadSaveForTest = { _, payload ->
+            if (payload.contains("stale-avatar")) {
+                entered.countDown()
+                release.await(30, TimeUnit.SECONDS)
+            }
+        }
+        fun useCatalog(id: String) {
+            SupabaseProvider.engineFactory = {
+                MockEngine { request ->
+                    val path = request.url.encodedPath
+                    if (path.contains("/rpc/get_avatar_catalog")) {
+                        respondJson(
+                            """[{"id":"$id","display_name":"Fox","storage_path":"avatars/fox.png","category":"animals","sort_order":1}]""",
+                        )
+                    } else {
+                        respondJson("[]")
+                    }
+                }
+            }
+        }
+        val nextRoot = tempBase.resolve("avatar-stale-save").also { it.createDirectories() }
+        val firstSave = async(Dispatchers.Default) {
+            useCatalog("stale-avatar")
+            AvatarRepository.fetchAvatars()
+        }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "Save did not reach storage")
+            DesktopStorage.setRootDirForTest(nextRoot, cacheDir)
+            AvatarRepository.resetForTest()
+            SupabaseProvider.resetForTest()
+            useCatalog("av-1")
+            AvatarRepository.fetchAvatars()
+            release.countDown()
+            firstSave.await()
+            val saved = Files.readString(nextRoot.resolve("nuvio_avatars.properties"))
+            assertTrue(saved.contains("av-1"), "The new folder must keep the catalog it just loaded: $saved")
+            assertFalse(
+                saved.contains("stale-avatar"),
+                "A save paused before storage must not overwrite the newer catalog: $saved",
+            )
+        } finally {
+            release.countDown()
+            AvatarRepository.beforeAvatarPayloadSaveForTest = null
+            runCatching { firstSave.cancelAndJoin() }
+            DesktopStorage.setRootDirForTest(rootDir, cacheDir)
+        }
     }
 
     @Test

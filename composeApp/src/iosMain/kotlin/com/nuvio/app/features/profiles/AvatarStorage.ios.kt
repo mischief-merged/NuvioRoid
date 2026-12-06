@@ -8,8 +8,8 @@ actual object AvatarStorage {
     actual fun loadPayload(): String? =
         NSUserDefaults.standardUserDefaults.stringForKey(payloadKey)
 
-    actual fun savePayload(payload: String) {
-        if (!AvatarRepository.saveStillCurrent()) return
+    actual fun savePayload(payload: String, generation: Long) {
+        if (!AvatarRepository.saveStillCurrent(generation)) return
         NSUserDefaults.standardUserDefaults.setObject(payload, forKey = payloadKey)
     }
 }

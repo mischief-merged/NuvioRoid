@@ -9,6 +9,8 @@ import com.nuvio.app.features.membership.MemberAssetStorage
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.storage.storage
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,13 +61,18 @@ internal fun availableAvatarCatalog(
 ): List<AvatarCatalogItem> = standardCatalog + if (hasMemberAccess) memberCatalog else emptyList()
 
 object AvatarRepository {
-    private val scopeLock = Any()
+    private val scopeLock = SynchronizedObject()
     private var scopeJob = SupervisorJob()
     private var scope = CoroutineScope(scopeJob + Dispatchers.Default)
-    private val catalogLock = Any()
+    private val catalogLock = SynchronizedObject()
     private var catalogGeneration = 0L
-    private var armedSaveGeneration = -1L
     private val log = Logger.withTag("AvatarRepository")
+
+    /**
+     * Test seam. Runs after a catalog payload is built and before that payload is written.
+     * The number is the catalog generation the payload belongs to.
+     */
+    internal var beforeAvatarPayloadSaveForTest: ((Long, String) -> Unit)? = null
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val _avatars = MutableStateFlow<List<AvatarCatalogItem>>(emptyList())
@@ -284,7 +291,6 @@ object AvatarRepository {
     private fun saveCachedCatalog(generation: Long) {
         val payload = synchronized(catalogLock) {
             if (generation != catalogGeneration) return
-            armedSaveGeneration = generation
             json.encodeToString(
                 StoredAvatarCatalogPayload(
                     items = standardCatalog,
@@ -292,12 +298,13 @@ object AvatarRepository {
                 ),
             )
         }
-        AvatarStorage.savePayload(payload)
+        beforeAvatarPayloadSaveForTest?.invoke(generation, payload)
+        AvatarStorage.savePayload(payload, generation)
     }
 
-    /** True only for a save that was armed and not dropped by [resetForTest]. */
-    internal fun saveStillCurrent(): Boolean = synchronized(catalogLock) {
-        armedSaveGeneration >= 0L && armedSaveGeneration == catalogGeneration
+    /** True only when [generation] is still the catalog this save may write. */
+    internal fun saveStillCurrent(generation: Long): Boolean = synchronized(catalogLock) {
+        generation >= 0L && generation == catalogGeneration
     }
 
     internal fun resetForTest() {
@@ -310,7 +317,6 @@ object AvatarRepository {
         previous.cancel()
         synchronized(catalogLock) {
             catalogGeneration += 1L
-            armedSaveGeneration = -1L
             clearCatalogLocked()
         }
         runBlocking { previous.join() }

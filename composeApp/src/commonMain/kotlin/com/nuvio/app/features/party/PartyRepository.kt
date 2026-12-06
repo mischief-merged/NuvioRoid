@@ -10,6 +10,8 @@ import com.nuvio.app.core.sync.SyncClientIdentity
 import com.nuvio.app.features.profiles.AvatarRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import io.github.jan.supabase.realtime.Presence
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -34,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -109,7 +113,7 @@ object PartyRepository {
     }
 
     val isSupported: Boolean
-        get() = ServerConfigurationRepository.active.value.capabilities.watchParty && _enabled.value
+        get() = available.value
 
     val canUse: Boolean
         get() = isSupported && AuthRepository.isRemoteAccountAuthenticated()
@@ -170,15 +174,46 @@ object PartyRepository {
         }
     }
 
-    private val enabledLock = Any()
+    private val enabledLock = SynchronizedObject()
     private var enabledGeneration = 0L
+    private var openRequests = 0
+    private var carriedRequests = 0
+    private val carriedInFlight = MutableStateFlow(0)
+
+    private fun beginPartyRequest(): Long = synchronized(enabledLock) {
+        openRequests += 1
+        enabledGeneration
+    }
+
+    private fun endPartyRequest(generation: Long) {
+        synchronized(enabledLock) {
+            if (generation == enabledGeneration) {
+                openRequests -= 1
+            } else {
+                carriedRequests -= 1
+                carriedInFlight.value = carriedRequests
+            }
+        }
+    }
 
     internal suspend fun resetForTest() {
         synchronized(enabledLock) {
             enabledGeneration += 1L
-            _enabled.value = true
+            carriedRequests += openRequests
+            openRequests = 0
+            carriedInFlight.value = carriedRequests
         }
         stopForSignOut()
+        withTimeout(5.seconds) {
+            carriedInFlight.first { it == 0 }
+        }
+        synchronized(enabledLock) {
+            _enabled.value = true
+        }
+        val expected = ServerConfigurationRepository.active.value.capabilities.watchParty && _enabled.value
+        withTimeout(5.seconds) {
+            available.first { it == expected }
+        }
     }
 
     fun end() {
@@ -267,30 +302,36 @@ object PartyRepository {
     }
 
     private suspend fun start(request: suspend (PartyIdentity) -> PartySnapshot): PartyError? {
-        if (!isSupported) return PartyError.Unavailable
-        if (!canUse) return PartyError.SignInRequired
-        return withContext(dispatcher) {
-            mutex.withLock {
-                if (!canUse) return@withLock PartyError.SignInRequired
-                val authEpoch = AuthRepository.currentAuthEpoch()
-                _state.update { it.copy(busy = true) }
-                try {
-                    val sentAt = clock.mark()
-                    val snapshot = request(identity())
-                    if (!canUse || AuthRepository.currentAuthEpoch() != authEpoch) return@withLock PartyError.SignInRequired
-                    partyErrorOf(snapshot.error)?.let { error ->
-                        if (error == PartyError.Unavailable) _enabled.value = false
-                        return@withLock error
-                    }
-                    val party = snapshot.toActiveParty() ?: return@withLock PartyError.Network
-                    PartyCompanion.stop()
-                    stopSession()
-                    clock.reset()
-                    snapshot.serverTimeMs?.let { clock.addSample(it, sentAt) }
-                    if (!canUse || AuthRepository.currentAuthEpoch() != authEpoch) return@withLock PartyError.SignInRequired
-                    startSession(party, snapshot.party?.playback, authEpoch)
-                    null
-                } catch (error: CancellationException) {
+        val generation = beginPartyRequest()
+        try {
+            if (!isSupported) return PartyError.Unavailable
+            if (!canUse) return PartyError.SignInRequired
+            return withContext(dispatcher) {
+                mutex.withLock {
+                    if (!canUse) return@withLock PartyError.SignInRequired
+                    val authEpoch = AuthRepository.currentAuthEpoch()
+                    _state.update { it.copy(busy = true) }
+                    try {
+                        val sentAt = clock.mark()
+                        val snapshot = request(identity())
+                        if (!canUse || AuthRepository.currentAuthEpoch() != authEpoch) return@withLock PartyError.SignInRequired
+                        partyErrorOf(snapshot.error)?.let { error ->
+                            if (error == PartyError.Unavailable) {
+                                synchronized(enabledLock) {
+                                    if (generation == enabledGeneration) _enabled.value = false
+                                }
+                            }
+                            return@withLock error
+                        }
+                        val party = snapshot.toActiveParty() ?: return@withLock PartyError.Network
+                        PartyCompanion.stop()
+                        stopSession()
+                        clock.reset()
+                        snapshot.serverTimeMs?.let { clock.addSample(it, sentAt) }
+                        if (!canUse || AuthRepository.currentAuthEpoch() != authEpoch) return@withLock PartyError.SignInRequired
+                        startSession(party, snapshot.party?.playback, authEpoch)
+                        null
+                    } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
                     log.w(error) { "Watch party request failed" }
@@ -299,6 +340,9 @@ object PartyRepository {
                     _state.update { it.copy(busy = false) }
                 }
             }
+        }
+        } finally {
+            endPartyRequest(generation)
         }
     }
 
