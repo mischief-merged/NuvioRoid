@@ -27,6 +27,10 @@ private const val lastWhatsNewVersionKey = "last_seen_whats_new_version"
 private val updateTransfer = UpdateTransfer()
 private val updateDownloads = DesktopUpdateDownloads(MacOsUpdateInstaller::tempUpdatesDir, updateTransfer)
 
+internal fun cleanupStaleDesktopUpdateDownloads(root: Path = Path.of(System.getProperty("java.io.tmpdir"), "nuvioroid-updates")) {
+    runCatching { DesktopUpdateDownloads({ root }, updateTransfer).cleanupStaleDownloads() }
+}
+
 actual object AppUpdaterPlatform {
     private val currentOs: DesktopUpdaterOs = DesktopUpdaterOs.current()
     private val store = DesktopStorage.Store(fileProvider = { DesktopStorage.updaterPreferencesDir.resolve("$desktopUpdaterPreferencesName.properties") })
@@ -193,6 +197,7 @@ actual object AppUpdaterPlatform {
                     },
                 )
                 completed = result.isSuccess
+                if (completed) runCatching { updateDownloads.deleteDownloadedUpdate(path) }
                 result
             } catch (error: Throwable) {
                 Result.failure(error)

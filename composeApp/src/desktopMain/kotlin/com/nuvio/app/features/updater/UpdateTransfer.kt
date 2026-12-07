@@ -42,12 +42,13 @@ internal class UpdateTransfer(
             FeedHttpResponse(response.code, bytes.toString(Charsets.UTF_8), response.header("Location"))
         }
 
-    fun download(url: String, destination: Path, checkActive: () -> Unit = {}, onProgress: (Long, Long?) -> Unit): Path {
+    fun download(url: String, destination: Path, checkActive: () -> Unit = {}, onFileCreated: (Path) -> Unit = {}, onProgress: (Long, Long?) -> Unit): Path {
         var address = httpsUri(url)
         val progress = UpdateTransferProgress(onProgress)
+        var receivedBytes = false
         repeat(6) { hop ->
             var redirect: String? = null
-            request(address.toString(), mapOf("User-Agent" to "NuvioRoid"), image = true, limit = imageLimit, checkActive) { response ->
+            request(address.toString(), mapOf("User-Agent" to "NuvioRoid"), image = true, limit = imageLimit, checkActive, hasReceivedBytes = { receivedBytes }) { response ->
                 if (response.code in listOf(301, 302, 303, 307, 308)) {
                     redirect = response.header("Location") ?: error("redirect-location-missing")
                 } else {
@@ -58,12 +59,14 @@ internal class UpdateTransfer(
                     var count = 0L
                     body.byteStream().use { input ->
                         Files.newOutputStream(part, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).buffered(128 * 1024).use { output ->
+                            onFileCreated(part)
                             val buffer = ByteArray(128 * 1024)
                             while (true) {
                                 checkActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 require(read.toLong() <= imageLimit - count) { "download-too-large" }
+                                if (read > 0) receivedBytes = true
                                 output.write(buffer, 0, read)
                                 count += read
                                 progress.advance(count, total)
@@ -77,14 +80,14 @@ internal class UpdateTransfer(
                 }
             }
             if (redirect == null) return destination
-            address = httpsUri(address.resolve(redirect).toString())
+            address = httpsUri(resolveFeedRedirect(address.toString(), redirect!!))
         }
         error("redirect-limit")
     }
 
     private fun <T> request(
         url: String, headers: Map<String, String>, image: Boolean, limit: Long,
-        checkActive: () -> Unit = {}, read: (Response) -> T,
+        checkActive: () -> Unit = {}, hasReceivedBytes: () -> Boolean = { false }, read: (Response) -> T,
     ): T {
         checkActive()
         val request = Request.Builder().url(httpsUri(url).toString()).apply {
@@ -108,7 +111,7 @@ internal class UpdateTransfer(
         } catch (error: Exception) {
             cancellation.get()?.let { throw it }
             checkActive()
-            if (image && error is SocketTimeoutException) throw UpdateDownloadStalledException(error)
+            if (image && hasReceivedBytes() && error is SocketTimeoutException) throw UpdateDownloadStalledException(error)
             throw error
         } finally {
             watcher.cancel(false)
@@ -139,20 +142,21 @@ internal class UpdateTransferProgress(
         if (total != null && bytes >= total) return
         val now = nowNanos()
         if (lastSample?.let { now - it >= 100_000_000L } != false) {
-            lastSample = now
             notify(bytes, total)
+            lastSample = nowNanos()
         }
     }
     fun complete(bytes: Long) { notify(bytes, bytes) }
 }
 
-internal fun copyBoundedUpdate(source: Path, destination: Path, checkActive: () -> Unit = {}, onProgress: (Long, Long?) -> Unit) {
+internal fun copyBoundedUpdate(source: Path, destination: Path, checkActive: () -> Unit = {}, onFileCreated: (Path) -> Unit = {}, onProgress: (Long, Long?) -> Unit) {
     require(Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(source)) { "regular-image-required" }
     val size = Files.size(source)
     require(size in 1..MAX_UPDATE_BYTES) { "download-too-large" }
     val progress = UpdateTransferProgress(onProgress)
     Files.newInputStream(source).use { input ->
         Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
+            onFileCreated(destination)
             val buffer = ByteArray(128 * 1024)
             var count = 0L
             while (true) {

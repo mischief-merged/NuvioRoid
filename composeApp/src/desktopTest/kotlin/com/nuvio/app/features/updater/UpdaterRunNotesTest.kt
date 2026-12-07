@@ -6,6 +6,26 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class UpdaterRunNotesTest {
+    @Test fun `real release omits the manual install section from summary and details`() {
+        val notes = javaClass.getResource("/updater/release-1.1.39.2.md")!!.readText()
+        val parsed = ReleaseNotesParser.parse(notes)
+        val entry = ReleaseNoteEntry(NuvioRoidVersion.parse("1.1.39.2")!!, "1.1.39.2", "1.1.39.2", "Update", notes)
+        val rendered = parsed.sections.joinToString { it.title + it.items.joinToString() }
+        for (manual in listOf("Install (macOS", "drag NuvioRoid", "blocks the first launch", "does not update itself")) {
+            assertFalse(rendered.contains(manual), manual)
+            assertFalse(ReleaseNotesParser.formatBannerSummary(listOf(entry))!!.contains(manual), manual)
+        }
+        assertTrue(rendered.contains("Surprise me"))
+        assertTrue(rendered.contains("Desktop controls"))
+    }
+
+    @Test fun `install heading prefixes omit nested content for every heading style`() {
+        for (heading in listOf("## Install (macOS, Apple silicon)", "**Installation notes**", "Installing:")) {
+            val parsed = ReleaseNotesParser.parse("$heading\nManual step.\n### First launch\nManual launch.\n## Fixed\n- Saved data stays safe.")
+            assertEquals(listOf("Saved data stays safe."), parsed.sections.flatMap { it.items }, heading)
+        }
+    }
+
     @Test fun `banner and details keep link labels without raw link markup`() {
         val notes = "## Fixed\n- Keep streams working ([#168](https://example.test/pull/168)). Read [FORK.md](https://example.test/docs/FORK.md)."
         val parsed = ReleaseNotesParser.parse(notes)

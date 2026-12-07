@@ -121,10 +121,14 @@ class UpdaterReleaseRegressionTest {
         assertTrue(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"))
     }
 
-    @Test fun `throwing Trash operation restores the old app`() {
-        val result = install(commands().copy(moveToTrash = { error("Trash unavailable") }))
-        assertTrue(result.isFailure)
-        assertEquals("old", installed.resolve("Contents/marker").readText())
+    @Test fun `Trash is deferred until relaunch and original remains available`() {
+        var trashed = false
+        val result = install(commands().copy(moveToTrash = { trashed = true; error("Trash unavailable") }))
+        assertTrue(result.isSuccess, result.exceptionOrNull()?.stackTraceToString())
+        assertFalse(trashed)
+        assertEquals("new", installed.resolve("Contents/marker").readText())
+        val original = Files.walk(root).use { files -> files.filter { it.fileName.toString() == "recovery-location" }.findFirst().orElseThrow() }
+        assertEquals("old", Path.of(Files.readString(original)).resolve("Contents/marker").readText())
     }
 
     @Test fun `attach failure after mounting still detaches the image`() {

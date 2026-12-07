@@ -7,7 +7,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +47,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -66,6 +69,7 @@ import com.nuvio.app.core.ui.appTheme
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.themePalette
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.updates_transfer_cancelled
 import nuvio.composeapp.generated.resources.action_close
 import nuvio.composeapp.generated.resources.action_continue
 import nuvio.composeapp.generated.resources.action_install
@@ -214,6 +218,16 @@ internal fun AppUpdateBanner(
     onDismiss: () -> Unit,
     onCancelDownload: () -> Unit = {},
 ) {
+    val detailsLabel = stringResource(Res.string.updates_details_title)
+    val dismissLabel = stringResource(Res.string.action_close)
+    val cancelLabel = stringResource(Res.string.updates_action_cancel_download)
+    val primaryLabel = stringResource(when {
+        AppUpdaterPlatform.usesForkUpdateFeed && state.downloadedUpdatePath == null -> Res.string.updates_action_download
+        AppUpdaterPlatform.usesForkUpdateFeed -> Res.string.updates_action_restart_to_update
+        state.errorMessage != null -> Res.string.action_retry
+        state.downloadedUpdatePath != null -> Res.string.action_install
+        else -> Res.string.action_update
+    })
     val tokens = MaterialTheme.nuvio
     val usesForkFeed = AppUpdaterPlatform.usesForkUpdateFeed
     val busy = state.isDownloading || state.isVerifying || state.isInstalling
@@ -261,13 +275,9 @@ internal fun AppUpdateBanner(
             (state.downloadProgress * 100).toInt().coerceIn(0, 100),
         )
         state.isDownloading -> stringResource(Res.string.updates_preparing_download)
+        state.downloadCancelled -> stringResource(Res.string.updates_transfer_cancelled)
         debugTestComplete -> stringResource(Res.string.updates_debug_test_complete)
-        state.deferredInstallReason == InstallBlockReason.VIDEO_AND_DOWNLOAD ->
-            stringResource(Res.string.updates_waiting_for_playback_and_downloads)
-        state.deferredInstallReason == InstallBlockReason.VIDEO_PLAYING ->
-            stringResource(Res.string.updates_waiting_for_playback)
-        state.deferredInstallReason == InstallBlockReason.DOWNLOAD_ACTIVE ->
-            stringResource(Res.string.updates_waiting_for_downloads)
+        state.deferredInstallReason != null -> deferredInstallMessage(state.deferredInstallReason).orEmpty()
         state.downloadedUpdatePath != null && usesForkFeed ->
             stringResource(Res.string.updates_ready_to_restart)
         state.downloadedUpdatePath != null -> stringResource(Res.string.updates_message_ready)
@@ -323,9 +333,7 @@ internal fun AppUpdateBanner(
             )
 
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(enabled = usesForkFeed || update.notes.isNotBlank(), onClick = onShowUpdateDetails),
+                modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
@@ -353,6 +361,7 @@ internal fun AppUpdateBanner(
             if (usesForkFeed) {
                 TextButton(
                     onClick = onShowUpdateDetails,
+                    modifier = Modifier.updateActionName(detailsLabel),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Icon(
@@ -378,41 +387,30 @@ internal fun AppUpdateBanner(
             }
 
             if (state.isDownloading || state.isVerifying) {
-                TextButton(onClick = onCancelDownload) {
+                TextButton(onClick = onCancelDownload, modifier = Modifier.updateActionName(cancelLabel)) {
                     Text(stringResource(Res.string.updates_action_cancel_download))
                 }
             }
             if (!busy && !debugTestComplete) {
                 Button(
                     onClick = if (state.downloadedUpdatePath != null) onInstall else onDownload,
-                    enabled = (state.downloadedUpdatePath != null || state.isUpdateAvailable) &&
-                        state.deferredInstallReason == null,
-                    modifier = Modifier.heightIn(min = 40.dp),
+                    enabled = state.downloadedUpdatePath != null || state.isUpdateAvailable,
+                    modifier = Modifier.heightIn(min = 40.dp).updateActionName(primaryLabel),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
-                    Text(
-                        when {
-                            usesForkFeed && state.downloadedUpdatePath == null -> stringResource(Res.string.updates_action_download)
-                            usesForkFeed -> stringResource(Res.string.updates_action_restart_to_update)
-                            state.errorMessage != null -> stringResource(Res.string.action_retry)
-                            state.downloadedUpdatePath != null -> stringResource(Res.string.action_install)
-                            else -> stringResource(Res.string.action_update)
-                        },
-                    )
+                    Text(primaryLabel)
                 }
             }
 
-            if (!busy) {
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(Res.string.action_close),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(40.dp).updateActionName(dismissLabel),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
     }
@@ -427,6 +425,9 @@ internal fun UpdateDetailsSheet(
     onDismiss: () -> Unit,
     onCancelDownload: () -> Unit = {},
 ) {
+    val dismissLabel = stringResource(Res.string.action_close)
+    val primaryLabel = stringResource(if (state.downloadedUpdatePath == null) Res.string.updates_action_download else Res.string.updates_action_restart_to_update)
+    val cancelLabel = stringResource(Res.string.updates_action_cancel_download)
     val channelLabel = formatFeedChannelLabel(state.feedInfo)
     val sizeLabel = update.assetSizeBytes?.let(::formatFileSize)
     val busy = state.isDownloading || state.isVerifying || state.isInstalling
@@ -476,13 +477,7 @@ internal fun UpdateDetailsSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(Res.string.action_close),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -516,6 +511,8 @@ internal fun UpdateDetailsSheet(
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
             }
         }
+        if (state.downloadCancelled) Text(stringResource(Res.string.updates_transfer_cancelled))
+        deferredInstallMessage(state.deferredInstallReason)?.let { Text(it) }
         state.errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
         Column(
@@ -536,34 +533,35 @@ internal fun UpdateDetailsSheet(
         }
 
         DialogButtons {
-            DialogButton(
-                text = stringResource(Res.string.action_close),
-                onClick = onDismiss,
-            )
             if (state.isDownloading || state.isVerifying) {
                 DialogButton(
-                    text = stringResource(Res.string.updates_action_cancel_download),
+                    text = cancelLabel,
+                    modifier = Modifier.updateActionName(cancelLabel),
                     onClick = onCancelDownload,
                 )
             }
-            if (!busy && !state.isDebugTest && state.deferredInstallReason == null) {
+            if (!busy && !state.isDebugTest) {
                 DialogButton(
-                    text = stringResource(if (state.downloadedUpdatePath == null) Res.string.updates_action_download else Res.string.updates_action_restart_to_update),
+                    text = primaryLabel,
+                    modifier = Modifier.updateActionName(primaryLabel),
                     onClick = onUpdate,
                     style = DialogButtonStyle.Primary,
                 )
             }
+            DialogButton(text = dismissLabel, onClick = onDismiss, modifier = Modifier.updateActionName(dismissLabel))
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WhatsNewSheet(
+internal fun WhatsNewSheet(
     versionDisplay: String,
     entries: List<ReleaseNoteEntry>,
     onDismiss: () -> Unit,
 ) {
+    val closeLabel = stringResource(Res.string.action_close)
+    val dismissLabel = stringResource(Res.string.updates_whats_new_dismiss)
     DialogSurface(
         onDismissRequest = onDismiss,
         modifier = Modifier.widthIn(max = 560.dp),
@@ -588,10 +586,10 @@ private fun WhatsNewSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = onDismiss) {
+            IconButton(onClick = onDismiss, modifier = Modifier.updateActionName(closeLabel)) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(Res.string.action_close),
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
@@ -614,7 +612,8 @@ private fun WhatsNewSheet(
 
         DialogButtons {
             DialogButton(
-                text = stringResource(Res.string.updates_whats_new_dismiss),
+                text = dismissLabel,
+                modifier = Modifier.updateActionName(dismissLabel),
                 onClick = onDismiss,
                 style = DialogButtonStyle.Primary,
             )
@@ -707,4 +706,17 @@ private fun UnknownSourcesDialog(
             )
         }
     }
+}
+
+private fun Modifier.updateActionName(label: String): Modifier = semantics {
+    contentDescription = label
+    role = Role.Button
+}
+
+@Composable
+private fun deferredInstallMessage(reason: InstallBlockReason?): String? = when (reason) {
+    InstallBlockReason.VIDEO_AND_DOWNLOAD -> stringResource(Res.string.updates_waiting_for_playback_and_downloads)
+    InstallBlockReason.VIDEO_PLAYING -> stringResource(Res.string.updates_waiting_for_playback)
+    InstallBlockReason.DOWNLOAD_ACTIVE -> stringResource(Res.string.updates_waiting_for_downloads)
+    null -> null
 }

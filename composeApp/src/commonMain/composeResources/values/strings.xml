@@ -3746,15 +3746,21 @@
         <item quantity="other">skipped %1$d days ago</item>
     </plurals>
     <string name="updates_secure_feed_required">Online update feeds and their redirects must use HTTPS. Use a local manifest file for a private server without HTTPS.</string>
-    <string name="updates_staged_bytes_changed">The update files changed while being prepared, so the update stopped. Download the update again.</string>
-    <string name="updates_payload_build_missing">The downloaded app is missing its full version or build number. The installed app was left unchanged. Download the update again.</string>
-    <string name="updates_transfer_stalled">No update data arrived for a minute, so the download stopped. Your partial download was kept. Try downloading again when your connection is working.</string>
+    <string name="updates_staged_bytes_changed">The update files changed while being prepared, so the update stopped. Download the update again. The installed app was left unchanged.</string>
+    <string name="updates_payload_build_missing">The downloaded app is missing its full version or build number. Download the update again. The installed app was left unchanged.</string>
+    <string name="updates_trash_copy_kept">The app copy could not be moved to the Trash. It is still at %1$s.</string>
+    <string name="updates_download_again_unchanged">Download the update again. The installed app was left unchanged.</string>
+    <string name="updates_payload_versions_disagree">The downloaded app has version and build numbers that disagree. Download the update again. The installed app was left unchanged.</string>
+    <string name="updates_payload_not_newer">The downloaded app is not newer than the installed version. Download the update again. The installed app was left unchanged.</string>
+    <string name="updates_payload_version_mismatch">The downloaded app does not match the expected update version or build number. Download the update again. The installed app was left unchanged.</string>
+    <string name="updates_transfer_cancelled">The update download was cancelled. Any partial download was removed.</string>
+    <string name="updates_transfer_stalled">No update data arrived for a minute, so the download stopped. The partial download was removed. Try downloading again when your connection is working.</string>
     <string name="updates_action_download">Download update</string>
     <string name="updates_action_cancel_download">Cancel download</string>
     <string name="updates_install_translocated">Move the app to your Applications folder and open it there before updating. The installed app was left unchanged.</string>
-    <string name="updates_image_size_changed">The downloaded update has an unexpected size. The installed app was left unchanged. Download the update again.</string>
+    <string name="updates_image_size_changed">The downloaded update has an unexpected size. Download the update again. The installed app was left unchanged.</string>
     <string name="updates_install_failed_unchanged">The update could not be installed. Nothing was changed. You can keep using this version.</string>
-    <string name="updates_transfer_failed">The update could not be downloaded safely. Nothing was changed. Try again later.</string>
+    <string name="updates_transfer_failed">The update could not be downloaded safely. Any partial download was removed. Try again later. The installed app was left unchanged.</string>
     <string name="updates_check_failed_quiet">Updates could not be checked. Nothing was changed. Try again later.</string>
     <string name="updates_image_missing">The downloaded update file is missing. Nothing was changed.</string>
     <string name="updates_image_not_regular">The update file is not a regular file. Nothing was changed.</string>

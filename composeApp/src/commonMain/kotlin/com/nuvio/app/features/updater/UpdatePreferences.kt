@@ -22,9 +22,9 @@ internal class UpdatePreferences(
     private val writeLastWhatsNewVersion: (String?) -> Unit = AppUpdaterPlatform::setLastWhatsNewVersion,
     private val persistDefaults: Boolean = AppUpdaterPlatform.isSupported,
     private val backgroundStorage: Boolean = persistDefaults && AppUpdaterPlatform.usesForkUpdateFeed,
+    private val singleChannel: Boolean = AppUpdaterPlatform.hasSingleUpdateChannel,
 ) {
     private val storedChannel = if (backgroundStorage) null else UpdateChannel.fromStoredValue(readChannel())
-    private val singleChannel = AppUpdaterPlatform.hasSingleUpdateChannel
     private val defaultChannel = if (singleChannel) {
         UpdateChannel.ALL_RELEASES
     } else {

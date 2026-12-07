@@ -9,6 +9,11 @@ import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.nuvio.app.core.ui.NuvioTheme
@@ -102,7 +107,7 @@ class NuvioRoidSafeInstallAndGateTest {
     }
 
     @Test
-    fun `safe macOS install backs up settings, trashes old app, copies new app, clears quarantine, and relaunches`() {
+    fun `safe macOS install backs up settings retains original for relaunch and copies new app`() {
         val appSupport = tempDir.resolve("ApplicationSupport/NuvioRoid").createDirectories()
         appSupport.resolve("nuvio_theme_settings.properties").writeText("theme=amoled\n")
         val backupRoot = tempDir.resolve("Caches/backups")
@@ -138,8 +143,11 @@ class NuvioRoidSafeInstallAndGateTest {
                 copyAppFixture(target, trashDir.resolve(target.fileName.toString()))
                 run { MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(target); true }
             },
-            launchRelaunchHelper = { app, _, pid ->
+            launchRelaunchHelper = { app, stage, pid ->
                 steps += "relaunch:${app.fileName}:$pid"
+                val original = Path.of(Files.readString(stage.resolve("recovery-location")))
+                assertEquals("old", original.resolve("Contents/marker.txt").readText())
+                assertEquals(0L, Files.list(trashDir).use { it.count() })
                 Result.success(Unit)
             },
             scheduleExit = { steps += "exit" },
@@ -159,15 +167,16 @@ class NuvioRoidSafeInstallAndGateTest {
 
         assertTrue(result.isSuccess, "Expected install to succeed: ${result.exceptionOrNull()}")
         assertEquals("new", installedApp.resolve("Contents/marker.txt").readText())
-        assertEquals("old", trashDir.resolve("NuvioRoid.app/Contents/marker.txt").readText())
+        assertEquals(0L, Files.list(trashDir).use { it.count() })
         assertEquals("theme=amoled\n", backupRoot.resolve("backup-42/nuvio_theme_settings.properties").readText())
-        assertTrue(steps.indexOf("trash:NuvioRoid.app") < steps.indexOf("relaunch:NuvioRoid.app:999"))
+        assertTrue("trash:NuvioRoid.app" !in steps)
+        assertTrue("relaunch:NuvioRoid.app:999" in steps)
         assertTrue("exit" in steps)
         assertTrue("detach" in steps)
     }
 
     @Test
-    fun `install aborts without deleting or overwriting if moving old app to Trash fails`() {
+    fun `helper startup refusal restores the original before anything goes to Trash`() {
         val appSupport = tempDir.resolve("ApplicationSupport/NuvioRoid").createDirectories()
         val backupRoot = tempDir.resolve("Caches/backups")
         val stagingRoot = tempDir.resolve("tmp-updates").createDirectories()
@@ -189,10 +198,7 @@ class NuvioRoidSafeInstallAndGateTest {
             },
             clearQuarantine = { Result.success(Unit) },
             moveToTrash = { false },
-            launchRelaunchHelper = { _, _, _ ->
-                relaunched = true
-                Result.success(Unit)
-            },
+            launchRelaunchHelper = { _, _, _ -> Result.failure(IllegalStateException("helper unavailable")) },
             scheduleExit = { relaunched = true },
         )
 
@@ -346,7 +352,9 @@ class NuvioRoidSafeInstallAndGateTest {
         compose.onAllNodesWithText("Version ${AppUpdaterPlatform.currentVersionName} (build ${AppUpdaterPlatform.currentBuildNumber})", substring = true)[0].assertIsDisplayed()
         compose.onNodeWithText("Public (GitHub Releases)", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Last checked:", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Check for updates").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Check for updates")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assertIsDisplayed().performClick()
         assertTrue(checkClicked)
         compose.onNodeWithText("Check for updates automatically").assertIsDisplayed()
         compose.onNode(isToggleable()).assertIsOn().performClick()

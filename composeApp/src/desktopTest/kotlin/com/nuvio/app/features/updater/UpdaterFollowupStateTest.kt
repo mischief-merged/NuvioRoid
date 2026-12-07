@@ -1,0 +1,149 @@
+package com.nuvio.app.features.updater
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class UpdaterFollowupStateTest {
+    @Test fun `failed check while idle retains the verified image and its update`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val discarded = mutableListOf<String>()
+        var checks = 0
+        try {
+            val controller = controller(scope, fetch = { if (++checks == 1) Result.success(update) else Result.failure(IllegalStateException("offline")) }, discard = { discarded += it })
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.downloadUpdate()
+            controller.uiState.first { it.downloadedUpdatePath != null }
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { !it.isChecking }
+            assertEquals("/test/first.dmg", controller.uiState.value.downloadedUpdatePath)
+            assertEquals(update, controller.uiState.value.update)
+            assertTrue(discarded.isEmpty())
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    @Test fun `old verification cleanup cannot reset a new download after cancel`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val cleaning = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val nextDownload = CompletableDeferred<Unit>()
+        var downloads = 0
+        try {
+            val controller = controller(scope,
+                download = { _, _, _ -> if (++downloads == 1) Result.success("/test/first.dmg") else { nextDownload.await(); Result.success("/test/second.dmg") } },
+                verify = { path, _ -> if (path.contains("first")) Result.failure(IllegalStateException("old verification error")) else Result.success(Unit) },
+                discard = { cleaning.complete(Unit); check(release.await(5, TimeUnit.SECONDS)) },
+            )
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.downloadUpdate()
+            withTimeout(5000) { cleaning.await() }
+            controller.cancelDownload()
+            controller.downloadUpdate()
+            release.countDown()
+            withTimeout(5000) { while (downloads < 2) kotlinx.coroutines.delay(10) }
+            assertTrue(controller.uiState.value.isDownloading)
+            assertEquals(null, controller.uiState.value.errorMessage)
+            nextDownload.complete(Unit)
+            withTimeout(5000) { controller.uiState.first { it.downloadedUpdatePath == "/test/second.dmg" } }; Unit
+        } finally { release.countDown(); scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    @Test fun `late progress after cancel cannot restore progress or disturb a retry`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var oldProgress: ((Long, Long?) -> Unit)? = null
+        val waiting = CompletableDeferred<Unit>()
+        try {
+            val controller = controller(scope, download = { _, _, progress -> oldProgress = progress; waiting.await(); Result.failure(IllegalStateException("stopped")) })
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.downloadUpdate()
+            controller.cancelDownload()
+            runCatching { oldProgress!!(5, 10) }
+            assertFalse(controller.uiState.value.isDownloading)
+            assertEquals(null, controller.uiState.value.downloadProgress)
+            controller.downloadUpdate()
+            assertTrue(controller.uiState.value.isDownloading)
+            assertEquals(0f, controller.uiState.value.downloadProgress)
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    @Test fun `payload refusal that requests another download discards the stage`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val discarded = mutableListOf<String>()
+        try {
+            val controller = controller(scope, discard = { discarded += it }, install = { _, _, _, _ ->
+                Result.failure(UpdateDownloadRequiredException("The downloaded app is missing its full version or build number. The installed app was left unchanged. Download the update again."))
+            })
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.downloadUpdate()
+            controller.uiState.first { it.downloadedUpdatePath != null }
+            controller.installDownloadedUpdate()
+            controller.uiState.first { !it.isInstalling }
+            assertEquals(null, controller.uiState.value.downloadedUpdatePath)
+            assertEquals(listOf("/test/first.dmg"), discarded)
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    @Test fun `channel changes cannot cancel an install or discard its image`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val pending = CompletableDeferred<Unit>()
+        val prefs = preferences(singleChannel = false)
+        val discarded = mutableListOf<String>()
+        var cancelled = false
+        try {
+            val controller = controller(scope, prefs = prefs, discard = { discarded += it }, install = { _, _, _, _ ->
+                try { pending.await(); Result.success(Unit) } finally { cancelled = true }
+            })
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.downloadUpdate()
+            controller.uiState.first { it.downloadedUpdatePath != null }
+            controller.installDownloadedUpdate()
+            controller.uiState.first { it.isInstalling }
+            val channel = controller.uiState.value.updateChannel
+            prefs.setChannel(if (channel == UpdateChannel.STABLE) UpdateChannel.ALL_RELEASES else UpdateChannel.STABLE)
+            kotlinx.coroutines.yield()
+            assertTrue(controller.uiState.value.isInstalling)
+            assertEquals(channel, controller.uiState.value.updateChannel)
+            assertEquals("/test/first.dmg", controller.uiState.value.downloadedUpdatePath)
+            assertTrue(discarded.isEmpty())
+            assertFalse(cancelled)
+            pending.complete(Unit)
+            Unit
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    private fun preferences(singleChannel: Boolean = true) = UpdatePreferences(readChannel = { null }, writeChannel = {}, writeIgnoredTag = {}, readAutoDailyCheck = { true }, writeAutoDailyCheck = {}, readLastCheckEpochMs = { null }, writeLastCheckEpochMs = {}, readLastWhatsNewVersion = { "1.1.39.2" }, writeLastWhatsNewVersion = {}, persistDefaults = false, singleChannel = singleChannel)
+
+    private val update = AppUpdate("1.1.40.1", "Update", "Notes", null, "update.dmg", "https://updates.example/update.dmg", 10, "a".repeat(64), "1.1.40.1")
+    private fun controller(
+        scope: CoroutineScope,
+        prefs: UpdatePreferences = preferences(),
+        fetch: suspend (UpdateChannel) -> Result<AppUpdate> = { Result.success(update) },
+        download: suspend (String, String, (Long, Long?) -> Unit) -> Result<String> = { _, _, _ -> Result.success("/test/first.dmg") },
+        verify: suspend (String, String?) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+        install: suspend (String, String?, String?, () -> Unit) -> Result<Unit> = { _, _, _, _ -> Result.success(Unit) },
+        discard: (String) -> Unit = {},
+    ) = AppUpdaterController(scope,
+        preferences = prefs,
+        fetchUpdate = fetch, downloadAsset = download, verifyAsset = verify, installAsset = install,
+        discardAsset = discard, installGate = InstallGate({ false }, { false }), readIgnoredTag = { null },
+        updaterEnabled = true, usesForkFeed = true, localForkVersion = NuvioRoidVersion.parse("1.1.39.2")!!,
+        notesArchive = ReleaseNotesArchive(read = { null }, write = {}), readSignatureKind = { null },
+    )
+}

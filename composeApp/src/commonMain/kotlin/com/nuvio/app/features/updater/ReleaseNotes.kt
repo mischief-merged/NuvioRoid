@@ -33,7 +33,7 @@ internal object ReleaseNotesParser {
     private val markdownHeadingPattern = Regex("""^#{1,6}\s+(.+?)\s*#*$""")
     private val boldHeadingPattern = Regex("""^\*\*(.+?)\*\*\s*:?\s*$""")
     private val plainSectionHeadingPattern = Regex(
-        """^(New|What'?s\s+new|Added|Features|Improved|Improvements|Changed|Performance|Fixed|Fixes|Bug\s+fixes|Known\s+issues?|Install|Installation)\s*:?\s*$""",
+        """^(New|What'?s\s+new|Added|Features|Improved|Improvements|Changed|Performance|Fixed|Fixes|Bug\s+fixes|Known\s+issues?|Install[^\n]*)\s*:?\s*$""",
         RegexOption.IGNORE_CASE,
     )
     private val bulletPattern = Regex("""^(?:[-*•]|\d+[.)])\s+(.+)$""")
@@ -63,7 +63,7 @@ internal object ReleaseNotesParser {
                 val depth = if (trimmed.startsWith('#')) trimmed.takeWhile { it == '#' }.length else 2
                 if (omittedHeadingDepth?.let { depth > it } == true) continue
                 omittedHeadingDepth = null
-                if (headingText.trim().trimEnd(':').lowercase() in setOf("install", "installation")) {
+                if (headingText.trim().startsWith("install", ignoreCase = true)) {
                     omittedHeadingDepth = depth
                     continue
                 }

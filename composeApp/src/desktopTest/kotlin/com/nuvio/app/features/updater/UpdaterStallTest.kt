@@ -41,16 +41,14 @@ class UpdaterStallTest {
         assertEquals(6L to 6L, progress.last())
     }
 
-    @Test fun `no bytes past the stall limit closes the transfer and keeps its partial image`() = runBlocking {
+    @Test fun `no bytes past the stall limit closes the transfer and removes its private folder`() = runBlocking {
         val downloads = DesktopUpdateDownloads({ root.resolve("downloads").createDirectories() }, server(slow = false))
         val result = withTimeout(5000) { downloads.downloadUpdateAsset(url(), "image.dmg") { _, _ -> } }
         assertIs<UpdateDownloadStalledException>(result.exceptionOrNull())
-        val part = partial()
-        assertEquals(1L, Files.size(part))
-        assertFalse(Files.exists(part.resolveSibling("image.dmg")))
+        assertEquals(0L, Files.list(root.resolve("downloads")).use { it.count() })
     }
 
-    @Test fun `quitting while no bytes arrive promptly cancels the socket and keeps partial bytes`() = runBlocking {
+    @Test fun `quitting while no bytes arrive promptly cancels the socket and removes partial bytes`() = runBlocking {
         val downloads = DesktopUpdateDownloads({ root.resolve("downloads").createDirectories() }, server(slow = false, stall = Duration.ofSeconds(30)))
         val received = CompletableDeferred<Unit>()
         val task = async(Dispatchers.IO) {
@@ -58,11 +56,20 @@ class UpdaterStallTest {
         }
         withTimeout(5000) { received.await() }
         withTimeout(3000) { task.cancelAndJoin() }
-        assertEquals(1L, Files.size(partial()))
+        assertEquals(0L, Files.list(root.resolve("downloads")).use { it.count() })
     }
 
-    private fun partial() = Files.walk(root.resolve("downloads")).use { paths ->
-        paths.filter { it.fileName.toString().startsWith("part-") }.findFirst().orElseThrow()
+    @Test fun `timeout before any response bytes does not report a partial download stall`() {
+        val context = tlsContext(root)
+        val local = HttpsServer.create(InetSocketAddress("localhost", 0), 0)
+        server = local
+        local.httpsConfigurator = HttpsConfigurator(context)
+        local.createContext("/image") { exchange -> release.await(2, TimeUnit.SECONDS); exchange.close() }
+        local.start()
+        val transfer = UpdateTransfer(testUpdateClient(context, root), stallTimeout = Duration.ofMillis(100))
+        val error = runCatching { transfer.download(url(), root.resolve("no-bytes.dmg")) { _, _ -> } }.exceptionOrNull()
+        assertTrue(error != null)
+        assertFalse(error is UpdateDownloadStalledException)
     }
 
     private fun url() = "https://localhost:${server!!.address.port}/image"

@@ -55,7 +55,9 @@ class UpdaterNativeInstallTest {
         assertTrue(detachRan)
         assertFalse(Files.exists(mount))
         assertEquals("new", installed.resolve("Contents/Resources/marker").readText())
-        assertTrue(Files.list(root.resolve("trash")).use { files -> files.anyMatch { it.resolve("Contents/Resources/marker").readText() == "old" } })
+        assertFalse(Files.exists(root.resolve("trash")))
+        val recovery = Files.walk(stage).use { files -> files.filter { it.fileName.toString() == "recovery-location" }.findFirst().orElseThrow() }
+        assertEquals("old", Path.of(Files.readString(recovery)).resolve("Contents/Resources/marker").readText())
     }
 
     @Test fun `real signature checks distinguish unsigned ad hoc and a broken seal`() {
@@ -130,6 +132,27 @@ class UpdaterNativeInstallTest {
         } finally { server.stop(0) }
     }
 
+    @Test fun `query only image redirect retains its complete path`() {
+        val context = tlsContext()
+        val server = HttpsServer.create(InetSocketAddress("localhost", 0), 0)
+        server.httpsConfigurator = HttpsConfigurator(context)
+        server.createContext("/release/image.dmg") { exchange ->
+            if (exchange.requestURI.rawQuery == null) {
+                exchange.responseHeaders.add("Location", "?download=1")
+                exchange.sendResponseHeaders(302, -1)
+            } else {
+                exchange.sendResponseHeaders(200, 3)
+                exchange.responseBody.use { it.write(byteArrayOf(1, 2, 3)) }
+            }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val image = UpdateTransfer(testUpdateClient(context, root)).download("https://localhost:${server.address.port}/release/image.dmg", root.resolve("query.dmg")) { _, _ -> }
+            assertEquals(3L, Files.size(image))
+        } finally { server.stop(0) }
+    }
+
     @Test fun `streamed body cap refuses an unannounced oversized secure body`() {
         val context = tlsContext()
         val server = HttpsServer.create(InetSocketAddress("localhost", 0), 0)
@@ -182,7 +205,7 @@ class UpdaterNativeInstallTest {
     @Test fun `successful reopen keeps recovery until opening and then moves it to a test Trash folder`() {
         val app = root.resolve("apps/NuvioRoid.app")
         app.resolve("Contents").createDirectories().resolve("marker").writeText("new")
-        val recovery = root.resolve("backup/recovery.app")
+        val recovery = root.resolve("backup/NuvioRoid.app")
         recovery.resolve("Contents").createDirectories().resolve("marker").writeText("old")
         val stage = root.resolve("stage").createDirectories()
         Files.createFile(stage.resolve("ready"))
@@ -201,9 +224,48 @@ class UpdaterNativeInstallTest {
         )
         val output = command("/bin/sh", "-c", script)
         assertEquals("new", app.resolve("Contents/marker").readText())
-        val trashedMarker = root.resolve("test-trash/recovery.app/Contents/marker")
+        val trashedMarker = root.resolve("test-trash/Contents/marker")
         assertTrue(Files.exists(trashedMarker), script + "\n" + output + "\n" + Files.walk(root).use { it.toList().joinToString("\n") })
         assertEquals("old", trashedMarker.readText())
+        assertFalse(Files.exists(stage))
+    }
+
+    @Test fun `helper moves the single original app visibly through the system Trash command`() {
+        val app = bundle(root.resolve("apps/NuvioRoid.app"), "1.1.4001", "new")
+        val original = bundle(root.resolve("backup/NuvioRoid.app"), "1.1.3902", "old")
+        val originalKey = Files.readAttributes(original, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+        val stage = root.resolve("relaunch-stage").createDirectories()
+        Files.createFile(stage.resolve("ready"))
+        val resultPath = root.resolve("trashed-path")
+        val capture = root.resolve("capture-trash.sh").apply {
+            writeText("#!/bin/sh\n\"\$@\" > '${resultPath}'\n")
+        }
+        val script = MacOsUpdateInstaller.buildRelaunchScript(app, stage, 2_147_483_647, recoveryApp = original,
+            commands = MacOsRelaunchCommands(open = listOf("/usr/bin/true"), trash = listOf("/bin/sh", capture.toString()) + MacOsUpdateInstaller.defaultTrashCommand, notify = listOf("/usr/bin/true")))
+        command("/bin/sh", "-c", script)
+        val trashed = Path.of(resultPath.readText().trim())
+        assertEquals(Path.of(System.getProperty("user.home"), ".Trash").toRealPath(), trashed.parent.toRealPath())
+        try {
+            assertFalse(trashed.fileName.toString().startsWith("."))
+            assertTrue(trashed.fileName.toString().startsWith("NuvioRoid"))
+            assertEquals(originalKey, Files.readAttributes(trashed, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
+            assertEquals("old", trashed.resolve("Contents/Resources/marker").readText())
+            assertEquals("new", app.resolve("Contents/Resources/marker").readText())
+            assertFalse(Files.exists(original.parent))
+            assertFalse(Files.exists(stage))
+        } finally { MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(trashed) }
+    }
+
+    @Test fun `helper Trash failure preserves the original app and its visible name`() {
+        val app = root.resolve("apps/NuvioRoid.app").createDirectories()
+        val original = root.resolve("backup/NuvioRoid.app").createDirectories()
+        original.resolve("marker").writeText("old")
+        val stage = root.resolve("relaunch-stage").createDirectories()
+        Files.createFile(stage.resolve("ready"))
+        val script = MacOsUpdateInstaller.buildRelaunchScript(app, stage, 2_147_483_647, recoveryApp = original,
+            commands = MacOsRelaunchCommands(open = listOf("/usr/bin/true"), trash = listOf("/usr/bin/false"), notify = listOf("/usr/bin/true")))
+        command("/bin/sh", "-c", script)
+        assertEquals("old", original.resolve("marker").readText())
         assertFalse(Files.exists(stage))
     }
 

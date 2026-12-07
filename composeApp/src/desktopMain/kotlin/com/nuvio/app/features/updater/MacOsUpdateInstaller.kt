@@ -88,15 +88,6 @@ internal object MacOsUpdateInstaller {
             ensurePrivateDirectory(dir)
         }
 
-    fun clearTempUpdatesDir(dir: Path = tempUpdatesDir()) {
-        if (Files.isSymbolicLink(dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return
-        Files.list(dir).use { stream ->
-            stream.forEach { entry ->
-                runCatching { deletePathWithoutFollowingSymlinks(entry) }
-            }
-        }
-    }
-
     /**
      * Deletes [path] (and its descendants if it is a real directory) without ever following
      * symbolic links at [path] or anywhere inside it.
@@ -379,7 +370,7 @@ internal object MacOsUpdateInstaller {
             val verifiedDmg = stageDir.resolve("verified.dmg")
             when (val verification = copyAndVerifyFileSha256(stagedArtifact, verifiedDmg, expectedSha256)) {
                 is Sha256VerificationResult.Verified -> Unit
-                is Sha256VerificationResult.Refused -> error(verification.message)
+                is Sha256VerificationResult.Refused -> throw UpdateDownloadRequiredException(verification.message + " " + message(Res.string.updates_download_again_unchanged))
             }
 
             val stagedApp = stageDir.resolve(targetApp.fileName.toString())
@@ -390,8 +381,8 @@ internal object MacOsUpdateInstaller {
             Files.createFile(stageDir.resolve("mount-active"))
             try {
                 commands.attachDmg(verifiedDmg, mountDir).getOrThrow()
-                require(computeSha256Hex(verifiedDmg) == validateExpectedSha256(expectedSha256)) {
-                    runBlocking { getString(Res.string.updates_staged_bytes_changed) }
+                if (computeSha256Hex(verifiedDmg) != validateExpectedSha256(expectedSha256)) {
+                    throw UpdateDownloadRequiredException(message(Res.string.updates_staged_bytes_changed))
                 }
                 val appInsideDmg = findAppBundleInDirectory(mountDir)
                     ?: error("The downloaded disk image didn't contain a valid NuvioRoid app bundle.")
@@ -409,8 +400,8 @@ internal object MacOsUpdateInstaller {
             if (!isValidAppBundle(stagedApp)) {
                 error("The new app bundle is incomplete or invalid and wasn't installed.")
             }
-            require(snapshotBundleFiles(stagedApp) == expectedBundleFiles) {
-                runBlocking { getString(Res.string.updates_staged_bytes_changed) }
+            if (snapshotBundleFiles(stagedApp) != expectedBundleFiles) {
+                throw UpdateDownloadRequiredException(message(Res.string.updates_staged_bytes_changed))
             }
             validatePayloadVersion(
                 appPath = stagedApp,
@@ -445,8 +436,8 @@ internal object MacOsUpdateInstaller {
                 timestampMs = timestampMs,
             ).getOrThrow()
 
-            require(snapshotBundleFiles(stagedInTargetParent) == expectedBundleFiles) {
-                runBlocking { getString(Res.string.updates_staged_bytes_changed) }
+            if (snapshotBundleFiles(stagedInTargetParent) != expectedBundleFiles) {
+                throw UpdateDownloadRequiredException(message(Res.string.updates_staged_bytes_changed))
             }
             // Final activity-gate check immediately before swapping the installed bundle.
             canCommitInstall()?.let { blockReason ->
@@ -457,11 +448,9 @@ internal object MacOsUpdateInstaller {
             backupParentInApps = localBackupParent
             val backupApp = localBackupParent.resolve(normalizedTarget.fileName)
 
-            // Keep an independent recovery copy until Trash, helper startup and quit preparation finish.
-            val recoveryApp = localBackupParent.resolve("recovery.app")
-            commands.copyApp(normalizedTarget, recoveryApp).getOrThrow()
+            // The original stays here until reopening succeeds, so it is also the recovery app.
+            val recoveryApp = backupApp
             val oldSnapshot = snapshotBundleFiles(normalizedTarget)
-            require(snapshotBundleFiles(recoveryApp) == oldSnapshot) { "recovery-copy-invalid" }
             var oldMoved = false
             try {
                 canCommitInstall()?.let { throw InstallDeferredException(it) }
@@ -470,7 +459,6 @@ internal object MacOsUpdateInstaller {
                 oldMoved = true
                 commands.moveApp(stagedInTargetParent, backupApp)
                 require(isValidAppBundle(normalizedTarget) && snapshotBundleFiles(normalizedTarget) == expectedBundleFiles) { "installed-bundle-invalid" }
-                require(commands.moveToTrash(backupApp) && !Files.exists(backupApp, LinkOption.NOFOLLOW_LINKS)) { "trash-unavailable" }
                 Files.writeString(stageDir.resolve("recovery-location"), recoveryApp.toAbsolutePath().normalize().toString(), java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)
                 commands.launchRelaunchHelper(normalizedTarget, stageDir, currentPid).getOrThrow()
                 // The helper will never launch on failure, even if the user quits later.
@@ -488,16 +476,18 @@ internal object MacOsUpdateInstaller {
                         Files.exists(stagedInTargetParent, LinkOption.NOFOLLOW_LINKS) -> stagedInTargetParent
                         else -> recoveryApp
                     }
+                    var originalAtTarget = false
                     try {
                         commands.swapApps(normalizedTarget, restore)
+                        originalAtTarget = true
                         require(snapshotBundleFiles(normalizedTarget) == oldSnapshot) { "restore-verification-failed" }
                     } catch (restoreError: Throwable) {
                         // These folders can contain the original bundle. Preserve both without cleanup.
                         stagingParentInApps = null
                         backupParentInApps = null
-                        val preserved = listOf(stagedInTargetParent, backupApp, recoveryApp).firstOrNull {
+                        val preserved = listOf(normalizedTarget, stagedInTargetParent, backupApp).firstOrNull {
                             runCatching { snapshotBundleFiles(it) == oldSnapshot }.getOrDefault(false)
-                        } ?: recoveryApp
+                        } ?: if (originalAtTarget) normalizedTarget else restore
                         throw UpdateRecoveryRequiredException(
                             runBlocking { getString(Res.string.updates_install_recovery_needed, preserved.toString()) }, error,
                         ).apply { addSuppressed(restoreError) }
@@ -597,39 +587,37 @@ internal object MacOsUpdateInstaller {
         expectedVersion: NuvioRoidVersion?,
         installedVersion: NuvioRoidVersion?,
     ): Result<Unit> = runCatching {
-        val payloadVersion = readPayloadVersion(appPath)
-        if (payloadVersion == null) {
-            throw UpdateInstallException(message(Res.string.updates_payload_build_missing))
+        val versions = readPayloadVersions(appPath)
+        if (versions.isEmpty()) {
+            throw UpdateDownloadRequiredException(message(Res.string.updates_payload_build_missing))
         }
-        if (payloadVersion.build <= 0) {
-            throw UpdateInstallException(message(Res.string.updates_payload_build_missing))
+        val payloadVersion = versions.first()
+        if (versions.any { it.compareTo(payloadVersion) != 0 }) {
+            throw UpdateDownloadRequiredException(message(Res.string.updates_payload_versions_disagree))
         }
         if (installedVersion != null && payloadVersion <= installedVersion) {
-            error(
-                "The downloaded app bundle (${payloadVersion.format()}) is not newer than " +
-                    "the installed version (${installedVersion.format()}).",
-            )
+            throw UpdateDownloadRequiredException(message(Res.string.updates_payload_not_newer))
         }
         if (expectedVersion != null) {
             val matchesExpected = payloadVersion.compareTo(expectedVersion) == 0
             if (!matchesExpected) {
-                error(
-                    "The downloaded app bundle version (${payloadVersion.format()}) doesn't match " +
-                        "the expected update (${expectedVersion.format()}).",
-                )
+                throw UpdateDownloadRequiredException(message(Res.string.updates_payload_version_mismatch))
             }
         }
     }
 
     private fun readPayloadVersion(appPath: Path): NuvioRoidVersion? {
-        val metadata = parseInfoPlist(appPath.resolve("Contents/Info.plist")) ?: return null
+        val versions = readPayloadVersions(appPath)
+        return versions.firstOrNull()?.takeIf { first -> versions.all { it.compareTo(first) == 0 } }
+    }
+
+    private fun readPayloadVersions(appPath: Path): List<NuvioRoidVersion> {
+        val metadata = parseInfoPlist(appPath.resolve("Contents/Info.plist")) ?: return emptyList()
         // Release packages already carry the encoded version; no second custom version is needed.
         val packageVersion = NuvioRoidVersion.parse(metadata.bundleShortVersion)
         val buildVersion = NuvioRoidVersion.parse(metadata.bundleVersion)
         val customVersion = NuvioRoidVersion.parse(metadata.nuvioRoidVersion)
-        val complete = listOfNotNull(packageVersion, buildVersion, customVersion).filter { it.build > 0 }
-        if (complete.isEmpty() || complete.any { it.compareTo(complete.first()) != 0 }) return null
-        return complete.first()
+        return listOfNotNull(packageVersion, buildVersion, customVersion).filter { it.build > 0 }
     }
 
     private interface FileExchange : com.sun.jna.Library {
@@ -858,12 +846,16 @@ internal object MacOsUpdateInstaller {
             val alert = "display alert ${appleString(message(Res.string.updates_update_stopped_title))} message ${appleString(textMessage)}"
             return "(/usr/bin/osascript -e ${singleQuote(alert)} >/dev/null 2>&1 || true) & "
         }
+        fun trashRecovery(app: Path): String =
+            "if ${commandPrefix(commands.trash ?: defaultTrashCommand)} ${singleQuote(app.toString())} >/dev/null 2>&1; then " +
+                "rmdir -- ${singleQuote(app.parent.toString())} >/dev/null 2>&1 || true; else " +
+                notice(runBlocking { getString(Res.string.updates_trash_copy_kept, app.toString()) }) + "fi; "
         return buildString {
             append("while kill -0 $currentPid 2>/dev/null; do sleep 0.1; done; ")
             append("[ -f $stageQuoted/ready ] || exit 0; ")
             append("if $openPrefix $appQuoted; then :; ")
             recoveryApp?.let {
-                append("${commandPrefix(commands.trash ?: defaultTrashCommand)} ${singleQuote(it.parent.toString())} >/dev/null 2>&1 || true; ")
+                append(trashRecovery(it))
             }
             append("else ")
             if (recoveryApp != null) {
@@ -871,7 +863,7 @@ internal object MacOsUpdateInstaller {
                 append("if ${commandPrefix(commands.swap)} $appQuoted $recoveryQuoted; then ")
                 append("$openPrefix $appQuoted >/dev/null 2>&1 || true; ")
                 append(notice(message(Res.string.updates_install_failed_unchanged)))
-                append("${commandPrefix(commands.trash ?: defaultTrashCommand)} ${singleQuote(recoveryApp.parent.toString())} >/dev/null 2>&1 || true; ")
+                append(trashRecovery(recoveryApp))
                 append("else ")
                 append(notice(runBlocking { getString(Res.string.updates_recovery_help, recoveryApp.toString()) }))
                 append("fi; ")

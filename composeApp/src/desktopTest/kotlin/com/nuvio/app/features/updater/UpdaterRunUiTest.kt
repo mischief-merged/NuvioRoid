@@ -1,6 +1,17 @@
 package com.nuvio.app.features.updater
 
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.input.key.Key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.nuvio.app.core.ui.NuvioTheme
@@ -11,6 +22,88 @@ import kotlin.test.assertEquals
 class UpdaterRunUiTest {
     @get:Rule val compose = createComposeRule()
     private val update = AppUpdate("1.1.40.1", "Update", "## Fixed\n- Read [FORK.md](https://example.test).", null, "update.dmg", "https://updates.example/update.dmg", 10)
+
+    @Test fun `deferred details explain the wait and keep a working restart button`() {
+        var clicks = 0
+        compose.setContent { NuvioTheme { UpdateDetailsSheet(AppUpdaterUiState(downloadedUpdatePath = "/test/update.dmg", deferredInstallReason = InstallBlockReason.VIDEO_PLAYING), update, { clicks++ }, {}) } }
+        compose.onNodeWithText("Restart to update").performClick()
+        assertEquals(1, clicks)
+        compose.onNodeWithText("waiting until the video stops", substring = true).assertExists()
+    }
+
+    @Test fun `banner actions have explicit accessible names and button roles`() {
+        compose.setContent { NuvioTheme { AppUpdateBanner(AppUpdaterUiState(isUpdateAvailable = true), update, {}, {}, {}, {}) } }
+        for (name in listOf("Update details", "Download update", "Close")) {
+            compose.onNodeWithContentDescription(name).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        }
+    }
+
+    @Test fun `banner names and roles survive every download and install state`() {
+        val state = mutableStateOf(AppUpdaterUiState(isUpdateAvailable = true))
+        compose.setContent { NuvioTheme { AppUpdateBanner(state.value, update, {}, {}, {}, {}) } }
+        for (next in listOf(
+            AppUpdaterUiState(isUpdateAvailable = true),
+            AppUpdaterUiState(isDownloading = true),
+            AppUpdaterUiState(isDownloading = true, downloadProgress = 0.5f),
+            AppUpdaterUiState(isVerifying = true),
+            AppUpdaterUiState(downloadedUpdatePath = "/test/update.dmg"),
+            AppUpdaterUiState(downloadedUpdatePath = "/test/update.dmg", deferredInstallReason = InstallBlockReason.DOWNLOAD_ACTIVE),
+            AppUpdaterUiState(isInstalling = true),
+            AppUpdaterUiState(isUpdateAvailable = true, errorMessage = "Try again"),
+        )) {
+            compose.runOnIdle { state.value = next }
+            val names = mutableListOf("Update details", "Close")
+            if (next.isDownloading || next.isVerifying) names += "Cancel download"
+            if (!next.isDownloading && !next.isVerifying && !next.isInstalling) names += if (next.downloadedUpdatePath == null) "Download update" else "Restart to update"
+            for (name in names) compose.onNodeWithContentDescription(name).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        }
+    }
+
+    @Test fun `sheet buttons stay named through progress deferred refusal and install`() {
+        val state = mutableStateOf(AppUpdaterUiState())
+        compose.setContent { NuvioTheme { UpdateDetailsSheet(state.value, update, {}, {}) } }
+        for (next in listOf(AppUpdaterUiState(), AppUpdaterUiState(isDownloading = true), AppUpdaterUiState(isVerifying = true), AppUpdaterUiState(downloadedUpdatePath = "/test/image.dmg"), AppUpdaterUiState(downloadedUpdatePath = "/test/image.dmg", deferredInstallReason = InstallBlockReason.VIDEO_AND_DOWNLOAD), AppUpdaterUiState(isInstalling = true), AppUpdaterUiState(errorMessage = "Try again"))) {
+            compose.runOnIdle { state.value = next }
+            val names = mutableListOf("Close")
+            if (next.isDownloading || next.isVerifying) names += "Cancel download"
+            if (!next.isDownloading && !next.isVerifying && !next.isInstalling) names += if (next.downloadedUpdatePath == null) "Download update" else "Restart to update"
+            for (name in names) compose.onNodeWithContentDescription(name).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        }
+    }
+
+    @Test fun `tab moves from banner details to primary action then dismiss`() {
+        compose.setContent { NuvioTheme { AppUpdateBanner(AppUpdaterUiState(isUpdateAvailable = true), update, {}, {}, {}, {}) } }
+        val details = compose.onNodeWithContentDescription("Update details")
+        details.performSemanticsAction(SemanticsActions.RequestFocus)
+        details.assertIsFocused().performKeyInput { keyDown(Key.Tab); keyUp(Key.Tab) }
+        val primary = compose.onNodeWithContentDescription("Download update")
+        primary.assertIsFocused().performKeyInput { keyDown(Key.Tab); keyUp(Key.Tab) }
+        compose.onNodeWithContentDescription("Close").assertIsFocused()
+    }
+
+    @Test fun `real release details show changes without manual install instructions`() {
+        val notes = javaClass.getResource("/updater/release-1.1.39.2.md")!!.readText()
+        compose.setContent { NuvioTheme { UpdateDetailsSheet(AppUpdaterUiState(), update.copy(notes = notes), {}, {}) } }
+        compose.onNodeWithText("Surprise me", substring = true).assertExists()
+        compose.onNodeWithText("Install (macOS", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("does not update itself", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("blocks the first launch", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun `sheet primary action precedes dismiss in keyboard focus order`() {
+        compose.setContent { NuvioTheme { UpdateDetailsSheet(AppUpdaterUiState(), update, {}, {}) } }
+        val primary = compose.onNodeWithContentDescription("Download update")
+        primary.performSemanticsAction(SemanticsActions.RequestFocus)
+        primary.assertIsFocused().performKeyInput { keyDown(Key.Tab); keyUp(Key.Tab) }
+        compose.onNodeWithContentDescription("Close").assertIsFocused()
+    }
+
+    @Test fun `new version sheet buttons have accessible names and roles`() {
+        compose.setContent { NuvioTheme { WhatsNewSheet("1.1.40.1", emptyList(), {}) } }
+        for (name in listOf("Close", "Got it")) {
+            compose.onNodeWithContentDescription(name).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        }
+    }
 
     @Test fun `details say download before an image is staged`() {
         var clicks = 0

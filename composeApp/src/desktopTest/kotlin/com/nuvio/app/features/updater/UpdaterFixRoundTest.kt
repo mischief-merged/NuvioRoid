@@ -73,6 +73,48 @@ class UpdaterFixRoundTest {
         Files.createSymbolicLink(app.resolve("binary"), Path.of("Versions/Current/binary"))
     }, refused = false)
 
+    @Test fun `successful swap retains one original app for relaunch and trashes nothing early`() {
+        var helperSawOriginal = false
+        val result = install(commands().copy(
+            launchRelaunchHelper = { _, stage, _ ->
+                val recovery = Path.of(Files.readString(stage.resolve("recovery-location")))
+                assertEquals(installed.fileName, recovery.fileName)
+                assertEquals("old", recovery.resolve("Contents/marker").readText())
+                assertFalse(Files.exists(root.resolve("trash")))
+                helperSawOriginal = true
+                Result.success(Unit)
+            },
+        ))
+        assertTrue(result.isSuccess, result.exceptionOrNull()?.stackTraceToString())
+        assertTrue(helperSawOriginal)
+    }
+
+    @Test fun `checksum and payload mismatches have specific unchanged refusals`() {
+        bundle(installed, "1.1.39.2", "old")
+        val image = root.resolve("bad-image.dmg").apply { writeText("image") }
+        val result = MacOsUpdateInstaller.installVerifiedArtifact(image, "0".repeat(64), installed,
+            appSupportDir = root.resolve("data"), backupRootDir = root.resolve("backups"), tempRoot = root.resolve("temp").createDirectories(), commands = commands())
+        val error = result.exceptionOrNull()!!
+        assertTrue(error is UpdateInstallException, error.stackTraceToString())
+        assertTrue(error.message!!.contains("verification code"), error.message)
+        assertTrue(error.message!!.endsWith("The installed app was left unchanged."), error.message)
+        val payload = bundle(root.resolve("wrong-version.app"), "1.1.41.1", "new")
+        val mismatch = MacOsUpdateInstaller.validatePayloadVersion(payload, NuvioRoidVersion.parse("1.1.40.1"), NuvioRoidVersion.parse("1.1.39.2")).exceptionOrNull()!!
+        assertTrue(mismatch is UpdateInstallException)
+        assertTrue(mismatch.message!!.contains("expected update"))
+        assertTrue(mismatch.message!!.endsWith("The installed app was left unchanged."))
+    }
+
+    @Test fun `conflicting full package versions get their own unchanged refusal`() {
+        val app = bundle(root.resolve("conflicting.app"), "1.1.40.1", "new")
+        val plist = app.resolve("Contents/Info.plist")
+        plist.writeText(plist.readText().replace("<key>CFBundleVersion</key><string>1.1.40.1</string>", "<key>CFBundleVersion</key><string>1.1.41.1</string>"))
+        val error = MacOsUpdateInstaller.validatePayloadVersion(app, NuvioRoidVersion.parse("1.1.40.1"), NuvioRoidVersion.parse("1.1.39.2")).exceptionOrNull()!!
+        assertTrue(error is UpdateDownloadRequiredException)
+        assertTrue(error.message!!.contains("disagree"), error.message)
+        assertTrue(error.message!!.endsWith("The installed app was left unchanged."))
+    }
+
     @Test fun `move and restore exchange failures preserve original inode and report its location`() {
         var original: Path? = null
         var exchanges = 0
@@ -93,8 +135,8 @@ class UpdaterFixRoundTest {
         assertTrue(result.exceptionOrNull()!!.message!!.contains(original.toString()))
         assertFalse(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"))
     }
-    @Test fun `failures at exchange move Trash helper and quit always leave the original available`() {
-        for (failure in listOf("exchange", "move", "trash", "helper", "quit")) {
+    @Test fun `failures at exchange move helper and quit always leave the original available`() {
+        for (failure in listOf("exchange", "move", "helper", "quit")) {
             val base = commands()
             val result = install(base.copy(
                 swapApps = { a, b -> if (failure == "exchange") error("exchange unavailable") else base.swapApps(a, b) },
@@ -113,15 +155,34 @@ class UpdaterFixRoundTest {
         val base = commands()
         val result = install(base.copy(
             swapApps = { a, b -> if (++exchanges > 1) error("restore unavailable") else base.swapApps(a, b) },
-            copyApp = { a, b -> if (b.fileName.toString() == "recovery.app") recovery = b; base.copyApp(a, b) },
+            moveApp = { a, b -> recovery = b; base.moveApp(a, b) },
             launchRelaunchHelper = { _, _, _ -> Result.failure(IllegalStateException("helper unavailable")) },
         ))
         assertTrue(result.isFailure)
         assertTrue(Files.exists(recovery), "Recovery copy must stay at its reported location")
         assertTrue(result.exceptionOrNull()!!.message!!.contains(recovery.toString()))
     }
+    @Test fun `recovery message follows the original after restore verification fails`() {
+        var exchanges = 0
+        var originalKey: Any? = null
+        val base = commands()
+        val result = install(base.copy(
+            swapApps = { first, second ->
+                if (++exchanges == 1) originalKey = Files.readAttributes(first, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+                base.swapApps(first, second)
+                if (exchanges == 2) first.resolve("Contents/verification-marker").writeText("changed during restore")
+            },
+            launchRelaunchHelper = { _, _, _ -> Result.failure(IllegalStateException("helper unavailable")) },
+        ))
+        assertTrue(result.exceptionOrNull() is UpdateRecoveryRequiredException)
+        assertEquals(originalKey, Files.readAttributes(installed, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
+        assertEquals("old", installed.resolve("Contents/marker").readText())
+        assertTrue(result.exceptionOrNull()!!.message!!.contains(installed.toString()), result.exceptionOrNull()!!.message)
+        assertFalse(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"))
+    }
+
     @Test fun `all double failure orders keep the original inode or its exact Trash destination`() {
-        for (failure in listOf("move", "trash", "helper", "quit")) {
+        for (failure in listOf("move", "helper", "quit")) {
             var exchanges = 0
             var originalKey: Any? = null
             val base = commands()
@@ -247,7 +308,7 @@ class UpdaterFixRoundTest {
         assertFalse(Files.exists(copy!!.parent))
         assertEquals("keep", local.readText())
     }
-    @Test fun `superseded or failed checks release the staged download`() = runBlocking {
+    @Test fun `superseded checks release the staged download while failed checks retain it`() = runBlocking {
         for (failed in listOf(false, true)) {
             val source = root.resolve("source-$failed.dmg").apply { writeText("keep") }
             val downloaded = Path.of(downloads.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
@@ -256,9 +317,15 @@ class UpdaterFixRoundTest {
             stage(controller)
             controller.checkForUpdates(true, false)
             withTimeout(5000) { controller.uiState.first { !it.isChecking } }
-            withTimeout(5000) { while (Files.exists(downloaded)) kotlinx.coroutines.delay(10) }
-            assertFalse(Files.exists(downloaded), "failed=$failed")
-            assertFalse(Files.exists(downloaded.parent))
+            if (failed) {
+                assertTrue(Files.exists(downloaded))
+                assertEquals(downloaded.toString(), controller.uiState.value.downloadedUpdatePath)
+                downloads.deleteDownloadedUpdate(downloaded.toString())
+            } else {
+                withTimeout(5000) { while (Files.exists(downloaded)) kotlinx.coroutines.delay(10) }
+                assertFalse(Files.exists(downloaded))
+                assertFalse(Files.exists(downloaded.parent))
+            }
             assertEquals("keep", source.readText())
         }
     }
@@ -292,7 +359,7 @@ class UpdaterFixRoundTest {
             assertEquals("keep", source.readText())
         } finally { Files.deleteIfExists(linked) }
     }
-    @Test fun `cancelling a native copy keeps its bytes inside the per test root`() = runBlocking {
+    @Test fun `cancelling a native copy removes its bytes and preserves the source`() = runBlocking {
         val source = root.resolve("source.dmg").apply { writeText("keep") }
         var created: Path? = null
         lateinit var job: Job
@@ -307,8 +374,9 @@ class UpdaterFixRoundTest {
         job.start()
         job.join()
         assertTrue(created != null)
-        assertTrue(Files.exists(created))
-        assertTrue(created!!.startsWith(root))
+        assertFalse(Files.exists(created))
+        assertFalse(Files.exists(created!!.parent))
+        assertTrue(created.startsWith(root))
         assertEquals("keep", source.readText())
     }
     @Test fun `cleanup retains user content substituted at the download path`() = runBlocking {

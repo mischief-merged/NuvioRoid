@@ -183,6 +183,8 @@ class NuvioRoidUpdaterHardeningTest {
             commands = commands,
         )
         assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is UpdateDownloadRequiredException)
+        assertTrue(result.exceptionOrNull()!!.message!!.endsWith("The installed app was left unchanged."))
         assertFalse(exited)
         assertEquals("old", installedApp.resolve("Contents/marker.txt").readText())
     }
@@ -209,6 +211,8 @@ class NuvioRoidUpdaterHardeningTest {
             commands = commands,
         )
         assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is UpdateDownloadRequiredException)
+        assertTrue(result.exceptionOrNull()!!.message!!.endsWith("The installed app was left unchanged."))
         assertFalse(exited)
         assertEquals("old", installedApp.resolve("Contents/marker.txt").readText())
     }
@@ -265,7 +269,7 @@ class NuvioRoidUpdaterHardeningTest {
         val bundleDir = stagingDir.resolve("stage-1/NuvioRoid.app/Contents").createDirectories()
         Files.createSymbolicLink(bundleDir.resolve("Resources"), userDataDir)
 
-        MacOsUpdateInstaller.clearTempUpdatesDir(stagingDir)
+        MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(stagingDir)
 
         assertTrue(userFile.exists(), "Symlink target file outside staging must not be deleted")
         assertEquals("precious data", userFile.readText())

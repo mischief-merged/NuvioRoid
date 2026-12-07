@@ -69,6 +69,21 @@ class UpdaterTransferRunTest {
         }
     }
 
+    @Test fun `progress interval starts after the previous consumer returns`() {
+        var now = 0L
+        val calls = mutableListOf<Long>()
+        val progress = UpdateTransferProgress(notify = { bytes, _ -> calls += bytes; now += 50_000_000L }, nowNanos = { now })
+        progress.advance(1, 10)
+        now = 100_000_000L
+        progress.advance(2, 10)
+        assertEquals(listOf(1L), calls)
+        now = 150_000_000L
+        progress.advance(3, 10)
+        assertEquals(listOf(1L, 3L), calls)
+        progress.complete(10)
+        assertEquals(listOf(1L, 3L, 10L), calls)
+    }
+
     internal fun serve(size: Long): Pair<OkHttpClient, String> {
         val context = tlsContext(root)
         val local = HttpsServer.create(InetSocketAddress("localhost", 0), 0)
