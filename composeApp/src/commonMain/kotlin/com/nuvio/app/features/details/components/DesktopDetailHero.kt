@@ -382,7 +382,7 @@ fun DesktopDetailHero(
                         end = actionHorizontalInset + if (isFullscreenActionSupported) 60.dp else 0.dp,
                     )
                     .size(48.dp)
-                    .nuvioTooltip(stringResource(if (heroTrailerMuted) Res.string.player_control_unmute else Res.string.player_control_mute))
+                    .nuvioTooltip(stringResource(if (heroTrailerMuted) Res.string.player_control_unmute else Res.string.player_control_mute), enabled = heroTrailerReady && trailerAlpha > 0f)
                     .graphicsLayer { alpha = trailerAlpha },
                 shape = CircleShape,
                 color = colorScheme.surfaceVariant.copy(alpha = 0.82f),

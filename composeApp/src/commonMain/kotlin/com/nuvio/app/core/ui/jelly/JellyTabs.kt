@@ -114,7 +114,7 @@ internal fun JellyTabTargets(
         items.forEachIndexed { index, item ->
             val visualIndex = visualNavIndex(index, items.size, isRtl)
             val onClick = {
-                motion.select(visualIndex)
+                motion.select(visualNavIndex(items.indexOfFirst { it.selected }, items.size, isRtl))
                 item.onClick()
             }
             Box(

@@ -688,6 +688,7 @@ val buildMacosPlayerBridge = tasks.register<Exec>("buildMacosPlayerBridge") {
     inputs.file(macosPlayerBridgeSource)
     inputs.file("src/desktopMain/native/macos/network_trust.h")
     inputs.file("src/desktopMain/native/macos/navigation_menu.h")
+    inputs.file("src/desktopMain/native/macos/navigation_menu_text.h")
     inputs.file(bundledMacosLibmpvDylib)
     inputs.dir(macosLibmpvHeaders)
     outputs.file(macosPlayerBridgeOutput)

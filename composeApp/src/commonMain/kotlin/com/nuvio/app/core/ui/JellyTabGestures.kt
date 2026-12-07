@@ -48,6 +48,7 @@ internal suspend fun PointerInputScope.detectJellyTabGestures(
                     val visualIndex = motion.finish()
                     val items = currentItems()
                     val logicalIndex = logicalNavIndex(visualIndex, items.size, isRtl())
+                    motion.select(visualNavIndex(items.indexOfFirst { it.selected }, items.size, isRtl()))
                     finished = true
                     items.getOrNull(logicalIndex)?.onClick?.invoke()
                     change.consume()

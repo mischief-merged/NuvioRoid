@@ -66,6 +66,7 @@ import nuvio.composeapp.generated.resources.shuffle_stop
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.core.ui.keyboardSecondaryAction
 import com.nuvio.app.core.ui.nuvioTooltip
+import nuvio.composeapp.generated.resources.keyboard_action_with_hint
 import nuvio.composeapp.generated.resources.keyboard_lists_hint
 import nuvio.composeapp.generated.resources.keyboard_manual_play_hint
 
@@ -391,7 +392,7 @@ internal fun DetailIconAction(
                 .size(size)
                 .nuvioFocusBorder(CircleShape)
                 .then(if (onLongClick == null) Modifier.nuvioTooltip(label) else Modifier)
-                .keyboardSecondaryAction(onLongClick, stringResource(Res.string.keyboard_lists_hint))
+                .keyboardSecondaryAction(onLongClick, stringResource(Res.string.keyboard_action_with_hint, label, stringResource(Res.string.keyboard_lists_hint)))
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = onLongClick,

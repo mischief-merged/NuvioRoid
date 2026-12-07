@@ -6685,17 +6685,18 @@ Java_com_nuvio_app_features_downloads_MacDownloadNotifications_post(JNIEnv *env,
 }
 
 #include "navigation_menu.h"
+#include "navigation_menu_text.h"
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateApplicationMenu(
     JNIEnv *env, jobject, jstring title, jboolean aboutEnabled, jboolean settingsEnabled) {
-    const char *chars = env->GetStringUTFChars(title, nullptr);
-    if (!chars) return;
-    NSString *settingsTitle = [NSString stringWithUTF8String:chars];
-    env->ReleaseStringUTFChars(title, chars);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        configureNavigationApplicationMenu(NSApp.mainMenu, settingsTitle, aboutEnabled, settingsEnabled);
-    });
+    @autoreleasepool {
+        NSString *settingsTitle = navigationMenuText(env, title);
+        if (!settingsTitle) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            configureNavigationApplicationMenu(NSApp.mainMenu, settingsTitle, aboutEnabled, settingsEnabled);
+        });
+    }
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL

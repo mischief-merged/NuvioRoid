@@ -27,8 +27,8 @@ import com.nuvio.app.controller.KeyboardFocus
 import com.nuvio.app.isDesktop
 
 /** Shows the label without changing layout or taking focus; names are added only where needed. */
-internal fun Modifier.nuvioTooltip(label: String, spatialFocus: Boolean = false, accessibilityName: Boolean = false): Modifier {
-    if (!isDesktop || label.isBlank()) return this
+internal fun Modifier.nuvioTooltip(label: String, spatialFocus: Boolean = false, accessibilityName: Boolean = false, enabled: Boolean = true): Modifier {
+    if (!isDesktop || !enabled || label.isBlank()) return this
     return composed {
         val interaction = remember { MutableInteractionSource() }
         val hovered by interaction.collectIsHoveredAsState()

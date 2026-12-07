@@ -18,6 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -1501,6 +1502,17 @@ class MiniPlayerSessionTest {
             // The separate top-bar entry and the menu use the same existing profile-picker hook.
             ThemeSettingsRepository.setDesktopNavigationLayout(DesktopNavigationLayout.TopBar)
             compose.waitForIdle()
+            // Exercise the published callbacks from the real shell, including route history.
+            compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Home) }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription(text(Res.string.compose_nav_home)).assertIsSelected()
+            compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Downloads) }
+            compose.waitForIdle()
+            assertTrue(DesktopMenuActions.enabled(DesktopMenuCommand.Back))
+            compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Back) }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription(text(Res.string.compose_nav_home)).assertIsSelected()
+            assertFalse(DesktopMenuActions.enabled(DesktopMenuCommand.Back))
             compose.onNodeWithContentDescription(text(Res.string.navigation_profiles)).performClick()
             waitForStep("direct-profile-picker") { switchProfileCount.get() == 2 }
             compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Profiles) }

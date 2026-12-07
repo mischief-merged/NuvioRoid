@@ -120,7 +120,7 @@ fun CommentDetailSheet(
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                             )
                             .nuvioFocusBorder(CircleShape)
-                            .nuvioTooltip(stringResource(Res.string.action_previous))
+                            .nuvioTooltip(stringResource(Res.string.action_previous), enabled = canGoBack)
                             .then(if (canGoBack) Modifier.clickable(onClick = onPrevious) else Modifier),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -148,7 +148,7 @@ fun CommentDetailSheet(
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                             )
                             .nuvioFocusBorder(CircleShape)
-                            .nuvioTooltip(stringResource(Res.string.action_next))
+                            .nuvioTooltip(stringResource(Res.string.action_next), enabled = canGoForward)
                             .then(if (canGoForward) Modifier.clickable(onClick = onNext) else Modifier),
                         contentAlignment = Alignment.Center,
                     ) {

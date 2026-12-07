@@ -41,14 +41,14 @@ internal object NativePlayerBridge {
         )
     }
 
+    external fun updateApplicationMenu(settingsTitle: String, aboutEnabled: Boolean, settingsEnabled: Boolean)
+
     /**
      * Linux only: initialize GTK before any AWT/Compose/Skia code runs, so GDK's
      * types are registered once and canonically (prevents a GdkDisplayManager
      * GType conflict with Skiko on some JDK builds). Must be the first thing
      * main() calls. Approach from skoruppa's linux-webkitgtk branch.
      */
-    external fun updateApplicationMenu(settingsTitle: String, aboutEnabled: Boolean, settingsEnabled: Boolean)
-
     external fun initGtkEarly(): Boolean
 
     external fun playbackNetworkIdentity(): String

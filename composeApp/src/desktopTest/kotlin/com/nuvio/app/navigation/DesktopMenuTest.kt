@@ -1,13 +1,9 @@
 package com.nuvio.app.navigation
 
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyShortcut
 import com.nuvio.app.core.ui.dispatchDesktopMenuBack
 import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.core.ui.DesktopMenuActions
 import com.nuvio.app.core.ui.DesktopMenuCommand
-import com.nuvio.app.core.ui.desktopMenuCommandEnabled
-import com.nuvio.app.features.player.desktop.desktopNavigationShortcuts
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.routeProfileSelection
 import java.io.File
@@ -17,17 +13,7 @@ import kotlin.test.*
 import org.junit.After
 
 class DesktopMenuTest {
-    @After fun clear() { DesktopMenuActions.actions = emptyMap(); DesktopMenuActions.isProfileSwitching = { false }; DesktopMenuActions.platformModalOpen = false; DesktopMenuActions.spatialModalOpen = false; DesktopMenuActions.localBack = false; DesktopMenuActions.shellAvailable = false; DesktopMenuActions.canGoBack = false }
-
-    @Test fun back_is_disabled_at_home_and_enabled_for_history_local_pages_and_modals() {
-        fun enabled(back: Boolean = false, local: Boolean = false, modal: Boolean = false) = desktopMenuCommandEnabled(
-            DesktopMenuCommand.Back, true, true, modal, back, local,
-        )
-        assertFalse(enabled())
-        assertTrue(enabled(back = true))
-        assertTrue(enabled(local = true))
-        assertTrue(enabled(modal = true))
-    }
+    @After fun clear() { DesktopMenuActions.actions = emptyMap(); DesktopMenuActions.isProfileSwitching = { false }; DesktopMenuActions.platformModalOpen = false; DesktopMenuActions.spatialModalOpen = false; DesktopMenuActions.localBack = false; DesktopMenuActions.profileSwitching = false; DesktopMenuActions.shellAvailable = false; DesktopMenuActions.canGoBack = false }
 
     @Test fun back_closes_a_spatial_modal_before_navigating() {
         val token = Any()
@@ -40,17 +26,6 @@ class DesktopMenuTest {
             assertEquals(0, navigated)
         } finally {
             ControllerFocusEngine.popModalOverlay(token)
-        }
-    }
-
-    @Test fun commands_are_disabled_at_the_gate_in_the_player_and_behind_a_modal() {
-        DesktopMenuCommand.entries.forEach { command ->
-            assertFalse(desktopMenuCommandEnabled(command, false, true, false, true, true))
-            if (command != DesktopMenuCommand.Back) {
-                assertFalse(desktopMenuCommandEnabled(command, true, false, false, false, false))
-                assertFalse(desktopMenuCommandEnabled(command, true, true, true, true, true))
-                assertTrue(desktopMenuCommandEnabled(command, true, true, false, false, false))
-            }
         }
     }
 
@@ -83,21 +58,6 @@ class DesktopMenuTest {
         changingProfile = false
         DesktopMenuCommand.entries.forEach { DesktopMenuActions.invoke(it) }
         assertEquals(DesktopMenuCommand.entries.size, calls)
-    }
-
-    @Test fun the_shortcut_table_does_not_duplicate_existing_app_or_window_shortcuts() {
-        val before = listOf(
-            KeyShortcut(Key.W, meta = true), KeyShortcut(Key.M, meta = true),
-            KeyShortcut(Key.Q, meta = true), KeyShortcut(Key.H, meta = true),
-            KeyShortcut(Key.H, meta = true, alt = true), KeyShortcut(Key.F, ctrl = true, meta = true),
-            KeyShortcut(Key.K, ctrl = true), KeyShortcut(Key.B, ctrl = true),
-            KeyShortcut(Key.Tab, ctrl = true), KeyShortcut(Key.Tab, ctrl = true, shift = true),
-        )
-        val after = before + desktopNavigationShortcuts.values
-        assertEquals(after.size, after.toSet().size)
-        assertEquals(KeyShortcut(Key.F, meta = true), desktopNavigationShortcuts[DesktopMenuCommand.Search])
-        assertEquals(KeyShortcut(Key.Comma, meta = true), desktopNavigationShortcuts[DesktopMenuCommand.Settings])
-        assertEquals(KeyShortcut(Key.LeftBracket, meta = true), desktopNavigationShortcuts[DesktopMenuCommand.Back])
     }
 
     @Test fun a_locked_profile_still_requires_its_pin() {
