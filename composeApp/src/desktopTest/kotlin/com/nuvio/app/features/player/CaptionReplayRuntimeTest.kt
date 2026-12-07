@@ -56,7 +56,7 @@ class CaptionReplayRuntimeTest {
         assertNotNull(runtime.captionReplayWindow)
 
         runtime.landedSample(90_000)
-        assertTrue(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.WindowActive)
 
         runtime.landedSample(100_000)
         assertNull(runtime.captionReplayWindow)
@@ -161,7 +161,7 @@ class CaptionReplayRuntimeTest {
         val window = requireNotNull(runtime.captionReplayWindow)
         assertEquals(-1, window.saved.builtInIndex)
         assertEquals(100_000, window.restoreAtPositionMs)
-        assertFalse(window.caughtUpArmed)
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.SeekRequested)
         assertEquals(4, runtime.selectedSubtitleIndex)
 
         runtime.landedSample(90_000)
@@ -470,12 +470,12 @@ class CaptionReplayRuntimeTest {
 
         assertTrue(runtime.subtitlesVisible)
         assertEquals(4, runtime.selectedSubtitleIndex)
-        assertFalse(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.SeekRequested)
 
-        runtime.landedSample(100_200)
-        assertFalse(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_200, seekSerial = 1))
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.SeekRequested)
         runtime.landedSample(90_000)
-        assertTrue(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.WindowActive)
     }
 
     @Test
@@ -534,7 +534,7 @@ class CaptionReplayRuntimeTest {
         assertEquals(4, runtime.selectedSubtitleIndex)
 
         runtime.landedSample(0)
-        assertTrue(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.WindowActive)
         assertTrue(runtime.subtitlesVisible)
 
         runtime.landedSample(600)
@@ -585,10 +585,62 @@ class CaptionReplayRuntimeTest {
         assertNull(runtime.captionReplayWindow)
     }
 
+    @Test
+    fun anEarlierFineSeekCannotCompleteTheReplaySeek() {
+        val runtime = runtime(recordingController())
+        runtime.playbackSnapshot = runtime.playbackSnapshot.copy(positionMs = 600, seekSerial = 4)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        // This is the pending fine seek, not the replay queued after it.
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 1_600, seekSerial = 5))
+        assertNotNull(runtime.captionReplayWindow)
+        assertTrue(runtime.subtitlesVisible)
+    }
+
+    @Test
+    fun theRestoreMarkCannotExceedThePlayableDuration() {
+        val runtime = runtime(recordingController())
+        runtime.playbackSnapshot = runtime.playbackSnapshot.copy(positionMs = 600_300)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        assertEquals(600_000, requireNotNull(runtime.captionReplayWindow).restoreAtPositionMs)
+        runtime.landedSample(590_300)
+        runtime.landedSample(600_000)
+        assertNull(runtime.captionReplayWindow)
+        assertFalse(runtime.subtitlesVisible)
+    }
+
+    @Test
+    fun terminalTransitionsRestoreOnTheDepartingController() {
+        val transitions: List<Pair<String, (PlayerScreenRuntime) -> Unit>> = listOf(
+            "stop" to { it.handlePlayerControlsEvent("playbackStopped", 0.0); Unit },
+            "error" to { it.errorMessage = "Playback failed" },
+            "replacement" to { it.playerController = recordingController() },
+            "source" to { it.activeSourceUrl = "https://example.com/replacement.mp4"; it.resetIdentityStateIfNeeded() },
+            "close" to { it.frozenForQuit = true; it.requestClose() },
+        )
+        for ((name, transition) in transitions) {
+            val controller = recordingController()
+            val runtime = runtime(controller)
+            runtime.selectedSubtitleIndex = 0
+            runtime.subtitlesVisible = false
+            runtime.replayMissedLineWithCaptions()
+            runtime.seekProgressSyncJob?.cancel()
+            runtime.landedSample(90_000)
+            transition(runtime)
+            assertEquals(CaptionReplayState.Idle, runtime.captionReplay.state, name)
+            assertEquals(listOf(4, 0), controller.subtitleSelections, name)
+            assertEquals(listOf(true, false), controller.visibility, name)
+            assertFalse(runtime.captionReplayHolding, name)
+            assertNull(PlayerTrackPreferenceStorage.load(contentId), name)
+        }
+    }
+
     private fun PlayerScreenRuntime.landedSample(positionMs: Long) {
-        val baseline = captionReplayWindow?.seekSerialAtPress ?: playbackSnapshot.seekSerial
-        val serial = maxOf(playbackSnapshot.seekSerial, baseline + 1)
-        updatePlaybackSnapshot(playbackSnapshot.copy(positionMs = positionMs, seekSerial = serial))
+        val controller = playerController as RecordingController
+        val id = controller.replayRequests.lastOrNull() ?: playbackSnapshot.completedReplaySeekId
+        updatePlaybackSnapshot(playbackSnapshot.copy(positionMs = positionMs,
+            seekSerial = controller.replayRequests.size.toLong(), completedReplaySeekId = id))
     }
 
     private fun recordingController(
@@ -657,6 +709,16 @@ class CaptionReplayRuntimeTest {
         tracks: List<SubtitleTrack>,
     ) : PlayerEngineController {
         val seeks = mutableListOf<Long>()
+        val replayRequests = mutableListOf<Long>()
+        override val confirmsCaptionReplaySeeks = true
+        override fun seekToForCaptionReplay(positionMs: Long, requestId: Long) {
+            replayRequests += requestId
+            seekTo(positionMs)
+        }
+        override fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) {
+            replayRequests += requestId
+            seekBy(offsetMs)
+        }
         val subtitleUrls = mutableListOf<String>()
         val subtitleSelections = mutableListOf<Int>()
         val externalClears = mutableListOf<Int>()

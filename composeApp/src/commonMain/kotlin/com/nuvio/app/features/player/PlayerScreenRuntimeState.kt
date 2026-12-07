@@ -253,11 +253,23 @@ internal class PlayerScreenRuntime(
             }
         }
     var playbackSnapshotKey by mutableStateOf<PlaybackKey?>(null)
-    var playerController by mutableStateOf<PlayerEngineController?>(null)
+    private var currentPlayerController by mutableStateOf<PlayerEngineController?>(null)
+    var playerController: PlayerEngineController?
+        get() = currentPlayerController
+        set(value) {
+            if (currentPlayerController !== value) endCaptionReplay(restore = true)
+            currentPlayerController = value
+        }
     var playerLifecycleController by mutableStateOf<PlayerEngineController?>(null)
     val playerReleaseSurfaceRetention = PlayerReleaseSurfaceRetention()
     var playerControllerSourceUrl by mutableStateOf<String?>(null)
-    var errorMessage by mutableStateOf<String?>(null)
+    private var currentErrorMessage by mutableStateOf<String?>(null)
+    var errorMessage: String?
+        get() = currentErrorMessage
+        set(value) {
+            if (value != null) endCaptionReplay(restore = true)
+            currentErrorMessage = value
+        }
     var isScrubbingTimeline by mutableStateOf(false)
     var scrubbingPositionMs by mutableStateOf<Long?>(null)
     var pausedOverlayVisible by mutableStateOf(false)
@@ -481,9 +493,9 @@ internal class PlayerScreenRuntime(
     var trackPreferenceRestoreApplied by mutableStateOf(false)
     var subtitleDelayMs by mutableStateOf(0)
     /** Temporary caption replay. Plain fields so arming the window does not redraw the controls. */
-    var captionReplayWindow: CaptionReplayWindow? = null
-    var captionReplayHolding: Boolean = false
-    var captionReplayOwnsSeek: Boolean = false
+    val captionReplay = CaptionReplayMachine()
+    val captionReplayWindow: CaptionReplayWindow? get() = captionReplay.window
+    val captionReplayHolding: Boolean get() = captionReplay.holding
     var subtitlesVisible by mutableStateOf(true)
     var captionReplayNoCaptionsText: String = "No captions are available"
     var subtitleFontImportToken by mutableStateOf(0)

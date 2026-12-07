@@ -879,6 +879,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     }
                 },
                 onError = { message ->
+                    if (message != null) endCaptionReplay(restore = true)
                     if (message != null && tryRefreshExpiredLinkAfterError(message)) {
                         return@PlatformPlayerSurface
                     }
@@ -1472,6 +1473,7 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
     }
     captionReplayBeforeSubtitleEvent(type)
     when (type) {
+        "playbackStopped" -> endCaptionReplay(restore = true)
         "tracksChanged" -> refreshTracks()
         "cursorActivity" -> {
             if (!playerControlsLocked && !args.isMinimized) {

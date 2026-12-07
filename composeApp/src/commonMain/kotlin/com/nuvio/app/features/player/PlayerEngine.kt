@@ -14,6 +14,9 @@ interface PlayerEngineController {
         return true
     }
     fun seekBy(offsetMs: Long)
+    val confirmsCaptionReplaySeeks: Boolean get() = false
+    fun seekToForCaptionReplay(positionMs: Long, requestId: Long) { seekTo(positionMs) }
+    fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) { seekBy(offsetMs) }
     fun retry()
     fun setPlaybackSpeed(speed: Float)
     fun setMuted(muted: Boolean) {}

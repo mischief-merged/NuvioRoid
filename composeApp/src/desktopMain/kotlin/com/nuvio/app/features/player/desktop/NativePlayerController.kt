@@ -1375,6 +1375,7 @@ internal class NativePlayerController(
     }
 
     fun snapshot(includeVideoSize: Boolean = true): PlayerPlaybackSnapshot {
+        val sampledAtMs = com.nuvio.app.features.player.playerSampleTimeMs()
         val owner = pendingSource
         val current = handle
         val snapshot = runCatching {
@@ -1396,6 +1397,8 @@ internal class NativePlayerController(
                     videoWidth = videoSize.width,
                     videoHeight = videoSize.height,
                     seekSerial = sample.getOrElse(1) { 0L },
+                    completedReplaySeekId = sample.getOrElse(2) { 0L },
+                    sampledAtMs = sampledAtMs,
                 )
             }
         }.getOrNull() ?: PlayerPlaybackSnapshot(isLoading = true)
@@ -1739,6 +1742,18 @@ internal class NativePlayerController(
     override fun seekBy(offsetMs: Long) {
         log.d { "seekBy offsetMs=$offsetMs handle=$handle" }
         handle.takeIf { it != 0L }?.let { backend.seekBy(it, offsetMs) }
+        _manualRefreshTick.update { it + 1L }
+    }
+
+    override val confirmsCaptionReplaySeeks: Boolean get() = true
+
+    override fun seekToForCaptionReplay(positionMs: Long, requestId: Long) {
+        handle.takeIf { it != 0L }?.let { backend.seekToForCaptionReplay(it, positionMs, requestId) }
+        _manualRefreshTick.update { it + 1L }
+    }
+
+    override fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) {
+        handle.takeIf { it != 0L }?.let { backend.seekByForCaptionReplay(it, offsetMs, requestId) }
         _manualRefreshTick.update { it + 1L }
     }
 

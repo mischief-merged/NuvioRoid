@@ -204,6 +204,8 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (BOOL)isPaused;
 - (void)seekToMilliseconds:(long long)positionMs;
 - (void)seekByMilliseconds:(long long)offsetMs;
+- (void)seekToMilliseconds:(long long)positionMs replayId:(uint64_t)requestId;
+- (void)seekByMilliseconds:(long long)offsetMs replayId:(uint64_t)requestId;
 - (void)setSpeed:(double)speed;
 - (double)speed;
 - (void)setVolume:(double)level;
@@ -211,7 +213,7 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (void)setResizeMode:(int)mode;
 - (long long)durationMs;
 - (long long)positionMs;
-- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial;
+- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial replayId:(uint64_t *)replayId;
 - (long long)bufferedPositionMs;
 - (BOOL)isLoading;
 - (BOOL)isEnded;
@@ -1358,6 +1360,11 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     double _cachedPositionStamp;
     uint64_t _cachedPositionGeneration;
     uint64_t _cachedSeekSerial;
+    uint64_t _requestedReplaySeekId;
+    uint64_t _completedReplaySeekId;
+    uint64_t _acceptedReplaySeekId;
+    double _requestedReplayTargetSeconds;
+    double _requestedReplayToleranceSeconds;
     std::atomic<double> _cachedCacheAheadSeconds;
     std::atomic<double> _cachedSpeed;
     std::atomic_bool _cachedPaused;
@@ -2692,12 +2699,16 @@ static char kPlayerUiQueueKey;
 }
 
 - (void)seekToMilliseconds:(long long)positionMs {
+    [self seekToMilliseconds:positionMs replayId:0];
+}
+
+- (void)seekToMilliseconds:(long long)positionMs replayId:(uint64_t)requestId {
     if (!_mpv) return;
     double targetSeconds = fmax((double)positionMs / 1000.0, 0.0);
     std::string seconds = std::to_string(targetSeconds);
     const char *command[] = {"seek", seconds.c_str(), "absolute+exact", NULL};
-    mpv_command_async(_mpv, 0, command);
-    [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime()];
+    [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime() replayId:requestId];
+    mpv_command_async(_mpv, requestId, command);
     _nowPlayingMetadataDirty = YES;
     [self updateNowPlayingWithTitle:@""
                            duration:_cachedDurationSeconds.load()
@@ -2709,6 +2720,10 @@ static char kPlayerUiQueueKey;
 }
 
 - (void)seekByMilliseconds:(long long)offsetMs {
+    [self seekByMilliseconds:offsetMs replayId:0];
+}
+
+- (void)seekByMilliseconds:(long long)offsetMs replayId:(uint64_t)requestId {
     if (!_mpv) return;
     double duration = _cachedDurationSeconds.load();
     double targetSeconds = fmax([self estimatedPositionSeconds] + ((double)offsetMs / 1000.0), 0.0);
@@ -2717,8 +2732,8 @@ static char kPlayerUiQueueKey;
     }
     std::string seconds = std::to_string((double)offsetMs / 1000.0);
     const char *command[] = {"seek", seconds.c_str(), "relative+exact", NULL};
-    mpv_command_async(_mpv, 0, command);
-    [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime()];
+    [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime() replayId:requestId];
+    mpv_command_async(_mpv, requestId, command);
     _nowPlayingMetadataDirty = YES;
     [self updateNowPlayingWithTitle:@""
                            duration:duration
@@ -2803,7 +2818,25 @@ static constexpr uint64_t kObserveAoUserdata = 2;
                 }
                 break;
             }
+            case MPV_EVENT_COMMAND_REPLY: {
+                // Only the matching seek command may acknowledge a replay request.
+                {
+                    std::lock_guard<std::mutex> guard(_cachedPositionLock);
+                    if (event->reply_userdata != 0 && event->reply_userdata == _requestedReplaySeekId && event->error >= 0) {
+                        _acceptedReplaySeekId = event->reply_userdata;
+                        // Reject property reads begun before this command's acknowledgement.
+                        _cachedPositionGeneration += 1;
+                    }
+                }
+                if (event->reply_userdata != 0) [self samplePendingReplaySeek];
+                break;
+            }
+            case MPV_EVENT_PLAYBACK_RESTART: {
+                [self samplePendingReplaySeek];
+                break;
+            }
             case MPV_EVENT_END_FILE: {
+                [self sendPlayerEvent:@"playbackStopped" value:0.0];
                 mpv_event_end_file *end = (mpv_event_end_file *)event->data;
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR && !_certificateFailureSeen) {
                     [self sendPlayerEvent:@"playbackFailed" value:0.0];
@@ -3027,10 +3060,10 @@ static constexpr uint64_t kObserveAoUserdata = 2;
 }
 
 - (long long)positionMs {
-    return [self positionMsForSeekSerial:NULL];
+    return [self positionMsForSeekSerial:NULL replayId:NULL];
 }
 
-- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial {
+- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial replayId:(uint64_t *)replayId {
     double position = 0.0;
     double stamp = 0.0;
     uint64_t serial = 0;
@@ -3039,6 +3072,7 @@ static constexpr uint64_t kObserveAoUserdata = 2;
         position = _cachedPositionSeconds.load();
         stamp = _cachedPositionStamp;
         serial = _cachedSeekSerial;
+        if (replayId != NULL) *replayId = _completedReplaySeekId;
     }
     if (!_cachedPaused.load() && !_cachedLoading.load() && !_cachedEnded.load()) {
         double maxLead = fmax(_activeSyncTimerInterval.load() * 1.25, 1.0);
@@ -3050,12 +3084,41 @@ static constexpr uint64_t kObserveAoUserdata = 2;
     return (long long)llround(fmax(position, 0.0) * 1000.0);
 }
 
-- (void)storeCachedSeekTarget:(double)seconds at:(double)stamp {
+- (void)storeCachedSeekTarget:(double)seconds at:(double)stamp replayId:(uint64_t)requestId {
     std::lock_guard<std::mutex> guard(_cachedPositionLock);
+    _requestedReplayToleranceSeconds = fmin(0.25, fmax(_cachedPositionSeconds.load() - seconds, 0.0) / 2.0);
     _cachedPositionSeconds.store(std::isfinite(seconds) ? fmax(seconds, 0.0) : 0.0);
     _cachedPositionStamp = stamp;
     _cachedPositionGeneration += 1;
     _cachedSeekSerial += 1;
+    _requestedReplaySeekId = requestId;
+    _requestedReplayTargetSeconds = seconds;
+    _acceptedReplaySeekId = 0;
+    _completedReplaySeekId = 0;
+}
+
+// Capture a short landing when playback restarts, before a periodic poll can pass it.
+- (void)samplePendingReplaySeek {
+    uint64_t requestId = 0;
+    uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        if (_acceptedReplaySeekId == 0 || _completedReplaySeekId != 0) return;
+        requestId = _acceptedReplaySeekId;
+        generation = _cachedPositionGeneration;
+    }
+    [self enqueueMpvBlock:^(mpv_handle *mpv) {
+        double position = 0.0;
+        if (mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &position) < 0 || !std::isfinite(position)) return;
+        double stamp = CACurrentMediaTime();
+        std::lock_guard<std::mutex> guard(self->_cachedPositionLock);
+        if (self->_cachedPositionGeneration != generation || self->_requestedReplaySeekId != requestId ||
+            self->_acceptedReplaySeekId != requestId || position > self->_requestedReplayTargetSeconds + self->_requestedReplayToleranceSeconds) return;
+        self->_completedReplaySeekId = requestId;
+        self->_cachedPositionSeconds.store(fmax(position, 0.0));
+        self->_cachedPositionStamp = stamp;
+        self->_cachedPositionGeneration += 1;
+    }];
 }
 
 - (void)storeCachedPosition:(double)seconds at:(double)stamp {
@@ -3175,6 +3238,10 @@ static constexpr uint64_t kObserveAoUserdata = 2;
     _cachedEnded.store(ended);
     _cachedPositionSeconds.store(std::isfinite(position) ? fmax(position, 0.0) : 0.0);
     _cachedPositionStamp = positionReadAt;
+    if (_acceptedReplaySeekId != 0 && _acceptedReplaySeekId == _requestedReplaySeekId &&
+        std::isfinite(position) && position <= _requestedReplayTargetSeconds + _requestedReplayToleranceSeconds) {
+        _completedReplaySeekId = _acceptedReplaySeekId;
+    }
     _cachedSpeed.store(std::isfinite(speed) ? fmax(0.25, fmin(4.0, speed)) : 1.0);
     _cachedPaused.store(paused);
     return YES;
@@ -4800,6 +4867,28 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekBy(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekToForCaptionReplay(
+    JNIEnv * /* env */, jobject /* bridge */, jlong handle, jlong positionMs, jlong requestId
+) {
+    if (handle == 0 || requestId <= 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player runOnUiAsync:^{
+        [player seekToMilliseconds:positionMs replayId:(uint64_t)requestId];
+    }];
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekByForCaptionReplay(
+    JNIEnv * /* env */, jobject /* bridge */, jlong handle, jlong offsetMs, jlong requestId
+) {
+    if (handle == 0 || requestId <= 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player runOnUiAsync:^{
+        [player seekByMilliseconds:offsetMs replayId:(uint64_t)requestId];
+    }];
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSpeed(
     JNIEnv * /* env */,
     jobject /* bridge */,
@@ -4872,11 +4961,12 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionSample(
     if (handle == 0 || env == nullptr) return nullptr;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     uint64_t serial = 0;
-    jlong position = [player positionMsForSeekSerial:&serial];
-    jlongArray array = env->NewLongArray(2);
+    uint64_t replayId = 0;
+    jlong position = [player positionMsForSeekSerial:&serial replayId:&replayId];
+    jlongArray array = env->NewLongArray(3);
     if (array == nullptr) return nullptr;
-    jlong values[2] = { position, (jlong)serial };
-    env->SetLongArrayRegion(array, 0, 2, values);
+    jlong values[3] = { position, (jlong)serial, (jlong)replayId };
+    env->SetLongArrayRegion(array, 0, 3, values);
     return array;
 }
 

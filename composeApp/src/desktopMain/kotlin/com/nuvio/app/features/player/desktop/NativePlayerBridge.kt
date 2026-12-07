@@ -145,6 +145,8 @@ internal object NativePlayerBridge {
     external fun setPaused(handle: Long, paused: Boolean)
     external fun seekTo(handle: Long, positionMs: Long)
     external fun seekBy(handle: Long, offsetMs: Long)
+    external fun seekToForCaptionReplay(handle: Long, positionMs: Long, requestId: Long)
+    external fun seekByForCaptionReplay(handle: Long, offsetMs: Long, requestId: Long)
     external fun setSpeed(handle: Long, speed: Float)
     external fun adjustVolume(handle: Long, delta: Float)
     external fun setVolume(handle: Long, level: Float)

@@ -174,6 +174,8 @@ internal interface NativePlayerBackend {
     fun setPaused(handle: Long, paused: Boolean)
     fun seekTo(handle: Long, positionMs: Long)
     fun seekBy(handle: Long, offsetMs: Long)
+    fun seekToForCaptionReplay(handle: Long, positionMs: Long, requestId: Long) { seekTo(handle, positionMs) }
+    fun seekByForCaptionReplay(handle: Long, offsetMs: Long, requestId: Long) { seekBy(handle, offsetMs) }
     fun setSpeed(handle: Long, speed: Float)
     fun setVolume(handle: Long, level: Float)
     fun setResizeMode(handle: Long, mode: Int)
@@ -414,6 +416,8 @@ internal object RealNativePlayerBackend : NativePlayerBackend {
 
     override fun layoutNativeSubviews(handle: Long) = NativePlayerBridge.layoutNativeSubviews(handle)
     override fun setPaused(handle: Long, paused: Boolean) = NativePlayerBridge.setPaused(handle, paused)
+    override fun seekToForCaptionReplay(handle: Long, positionMs: Long, requestId: Long) = NativePlayerBridge.seekToForCaptionReplay(handle, positionMs, requestId)
+    override fun seekByForCaptionReplay(handle: Long, offsetMs: Long, requestId: Long) = NativePlayerBridge.seekByForCaptionReplay(handle, offsetMs, requestId)
     override fun seekTo(handle: Long, positionMs: Long) = NativePlayerBridge.seekTo(handle, positionMs)
     override fun seekBy(handle: Long, offsetMs: Long) = NativePlayerBridge.seekBy(handle, offsetMs)
     override fun setSpeed(handle: Long, speed: Float) = NativePlayerBridge.setSpeed(handle, speed)

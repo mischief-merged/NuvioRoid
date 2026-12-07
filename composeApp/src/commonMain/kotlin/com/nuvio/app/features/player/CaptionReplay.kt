@@ -9,12 +9,6 @@ import kotlin.math.max
 /** How far a missed line is rewound. The player already seeks in 10 second steps. */
 internal const val ShortRewindMs = 10_000L
 
-/**
- * One full-player poll at the fastest playback speed. A shorter rewind can pass its
- * mark before the next position sample.
- */
-internal const val CaptionReplaySampleGapMs = 1_000L
-
 internal data class CaptionReplayChoice(
     val builtInIndex: Int = -1,
     val addonKey: String? = null,
@@ -41,9 +35,6 @@ internal data class CaptionReplayWindow(
     val restoreAtPositionMs: Long,
     val temporaryTrackIndex: Int,
     val seekTargetMs: Long = 0,
-    /** The position cache's seek serial when this press was issued. A later sample has landed only after it increases. */
-    val seekSerialAtPress: Long = 0,
-    val caughtUpArmed: Boolean = false,
 )
 
 internal enum class CaptionReplayStep {
@@ -61,21 +52,6 @@ internal data class CaptionReplayPlan(
     val announceNoCaptions: Boolean,
 )
 
-internal enum class CaptionReplayTick {
-    Keep,
-    Restore,
-}
-
-internal data class CaptionReplayAdvance(
-    val window: CaptionReplayWindow?,
-    val tick: CaptionReplayTick,
-)
-
-internal data class CaptionReplayEnd(
-    val window: CaptionReplayWindow?,
-    val restore: CaptionReplayChoice?,
-)
-
 internal fun planCaptionReplay(
     positionMs: Long,
     choice: CaptionReplayChoice,
@@ -83,17 +59,18 @@ internal fun planCaptionReplay(
     preferredTargets: List<String>,
     active: CaptionReplayWindow?,
     skipMs: Long = ShortRewindMs,
+    durationMs: Long = 0,
 ): CaptionReplayPlan {
     val offset = -skipMs
-    val landingMs = (positionMs + offset).coerceAtLeast(0L)
+    val markMs = playableCaptionPosition(positionMs, durationMs)
+    val landingMs = playableCaptionPosition(positionMs + offset, durationMs)
     if (active != null) {
         return CaptionReplayPlan(
             step = CaptionReplayStep.ShowCaptions,
             seekOffsetMs = offset,
             window = active.copy(
-                restoreAtPositionMs = max(active.restoreAtPositionMs, positionMs),
+                restoreAtPositionMs = playableCaptionPosition(max(active.restoreAtPositionMs, markMs), durationMs),
                 seekTargetMs = landingMs,
-                caughtUpArmed = false,
             ),
             applyTrackIndex = null,
             savesPreference = false,
@@ -122,7 +99,7 @@ internal fun planCaptionReplay(
         )
     }
     // Already at the start: the rewind cannot move, so there is no stretch to caption.
-    if (landingMs >= positionMs) {
+    if (landingMs >= markMs) {
         return CaptionReplayPlan(
             step = CaptionReplayStep.Rewind,
             seekOffsetMs = offset,
@@ -137,7 +114,7 @@ internal fun planCaptionReplay(
         seekOffsetMs = offset,
         window = CaptionReplayWindow(
             saved = choice,
-            restoreAtPositionMs = positionMs,
+            restoreAtPositionMs = markMs,
             temporaryTrackIndex = trackIndex,
             seekTargetMs = landingMs,
         ),
@@ -145,52 +122,6 @@ internal fun planCaptionReplay(
         savesPreference = false,
         announceNoCaptions = false,
     )
-}
-
-internal fun advanceCaptionReplay(
-    window: CaptionReplayWindow,
-    positionMs: Long,
-    seekSerial: Long = window.seekSerialAtPress,
-): CaptionReplayAdvance {
-    // A snapshot read before the seek writes the cache can already be ahead of the press.
-    // That sample is not catch-up. Wait until the cache serial moves.
-    if (seekSerial <= window.seekSerialAtPress) {
-        return CaptionReplayAdvance(window, CaptionReplayTick.Keep)
-    }
-    if (!window.caughtUpArmed) {
-        // A position strictly behind the press means the rewind landed inside the stretch.
-        if (positionMs < window.restoreAtPositionMs) {
-            return CaptionReplayAdvance(window.copy(caughtUpArmed = true), CaptionReplayTick.Keep)
-        }
-        // A rewind shorter than one poll can finish before any sample lands inside it.
-        // Once the seek is in the cache, a sample already past the press restores.
-        // A longer rewind still waits for a sample behind the press.
-        val span = window.restoreAtPositionMs - window.seekTargetMs
-        val finishedBetweenSamples = span in 1L..CaptionReplaySampleGapMs &&
-            positionMs > window.restoreAtPositionMs
-        return if (finishedBetweenSamples) {
-            CaptionReplayAdvance(window = null, tick = CaptionReplayTick.Restore)
-        } else {
-            CaptionReplayAdvance(window, CaptionReplayTick.Keep)
-        }
-    }
-    return if (positionMs >= window.restoreAtPositionMs) {
-        CaptionReplayAdvance(window = null, tick = CaptionReplayTick.Restore)
-    } else {
-        CaptionReplayAdvance(window, CaptionReplayTick.Keep)
-    }
-}
-
-internal fun endCaptionReplayWindow(
-    window: CaptionReplayWindow?,
-    restore: Boolean,
-): CaptionReplayEnd {
-    if (window == null) return CaptionReplayEnd(window = null, restore = null)
-    return if (restore) {
-        CaptionReplayEnd(window = null, restore = window.saved)
-    } else {
-        CaptionReplayEnd(window = null, restore = null)
-    }
 }
 
 /**
@@ -279,8 +210,12 @@ internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
             return
         }
     }
+    val positionMs = if (captionReplay.state is CaptionReplayState.SeekRequested) {
+        captionReplayWindow!!.seekTargetMs
+    } else currentPlaybackPositionMs()
     val plan = planCaptionReplay(
-        positionMs = currentPlaybackPositionMs(),
+        positionMs = positionMs,
+        durationMs = playbackSnapshot.durationMs,
         choice = currentCaptionReplayChoice(),
         tracks = subtitleTracks,
         preferredTargets = captionReplayLanguageTargets(
@@ -290,48 +225,39 @@ internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
         ),
         active = captionReplayWindow,
     )
-    val trackIndex = plan.applyTrackIndex
-    if (trackIndex != null) {
-        applyTemporaryCaptionTrack(trackIndex)
-    }
-    captionReplayWindow = plan.window?.copy(seekSerialAtPress = playbackSnapshot.seekSerial)
-    captionReplayHolding = plan.window != null
-    if (plan.announceNoCaptions) {
-        showCaptionReplayNotice(captionReplayNoCaptionsText)
-    }
-    captionReplayOwnsSeek = true
+    val controller = playerController ?: return
+    captionReplay.request(plan.window, playbackSnapshot, controller.confirmsCaptionReplaySeeks)
     try {
-        seekPlayerBy(plan.seekOffsetMs)
-    } finally {
-        captionReplayOwnsSeek = false
+        plan.applyTrackIndex?.let { applyTemporaryCaptionTrack(it) }
+        if (plan.announceNoCaptions) showCaptionReplayNotice(captionReplayNoCaptionsText)
+        captionReplay.dispatchSeek { seekPlayerBy(plan.seekOffsetMs) }
+    } catch (failure: Exception) {
+        endCaptionReplay(restore = true)
+        throw failure
     }
 }
 
 internal fun PlayerScreenRuntime.endCaptionReplay(restore: Boolean) {
-    val ended = endCaptionReplayWindow(captionReplayWindow, restore)
-    captionReplayWindow = null
-    val saved = ended.restore
-    if (saved != null) {
-        captionReplayHolding = true
+    val saved = captionReplay.end(restore) ?: return
+    try {
         restoreCaptionChoice(saved)
+    } finally {
+        captionReplay.restored()
     }
-    captionReplayHolding = false
 }
 
-/** A seek, episode change, or close ends the temporary captions and puts the old choice back. */
+/** A different seek ends temporary captions before its own command is sent. */
 internal fun PlayerScreenRuntime.noteUserSeekEndsCaptionReplay() {
-    if (captionReplayOwnsSeek || captionReplayWindow == null) return
+    if (captionReplay.dispatchingSeekId != null) return
     endCaptionReplay(restore = true)
 }
 
 internal fun PlayerScreenRuntime.advanceCaptionReplayFromPosition(positionMs: Long) {
-    val window = captionReplayWindow ?: return
-    val advance = advanceCaptionReplay(window, positionMs, playbackSnapshot.seekSerial)
-    captionReplayWindow = advance.window
-    if (advance.tick == CaptionReplayTick.Restore) {
-        captionReplayHolding = true
-        restoreCaptionChoice(window.saved)
-        captionReplayHolding = false
+    val saved = captionReplay.sample(playbackSnapshot.copy(positionMs = positionMs)) ?: return
+    try {
+        restoreCaptionChoice(saved)
+    } finally {
+        captionReplay.restored()
     }
 }
 
@@ -428,8 +354,7 @@ private fun PlayerScreenRuntime.restoreCaptionChoice(saved: CaptionReplayChoice)
             selectedSubtitleIndex = -1
             selectedAddonSubtitleId = null
             useCustomSubtitles = false
-            subtitlesVisible = false
-            playerController?.setSubtitleVisible(false)
+            playerController?.setSubtitleVisible(saved.visible)
         }
     }
 }

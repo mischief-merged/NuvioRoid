@@ -538,6 +538,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         PlayerStreamsRepository.setPlaybackInFocus(playbackInFocus)
         PlayerStreamsRepository.pauseSearchForPlayback()
         onDispose {
+            endCaptionReplay(restore = true)
             emitAddonPlayerProgressEvent()
             args.launchId?.let { launchId ->
                 PlayerLaunchStore.update(launchId) { currentLaunch(it) }

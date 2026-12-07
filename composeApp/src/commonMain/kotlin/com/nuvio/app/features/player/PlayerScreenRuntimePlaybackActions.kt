@@ -199,6 +199,7 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         pendingSeekScrobbleRestart = false
         hasSentCompletionScrobbleForCurrentItem = false
         currentTrackingMedia = null
+        endCaptionReplay(restore = true)
         resetTrackSelectionState()
     }
     noteSleepTimerEpisode()

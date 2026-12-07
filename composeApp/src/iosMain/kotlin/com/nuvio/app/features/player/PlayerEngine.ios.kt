@@ -387,7 +387,9 @@ actual fun PlatformPlayerSurface(
     LaunchedEffect(bridge) {
         var lastReportedError: String? = null
         while (isActive) {
+            val sampledAtMs = playerSampleTimeMs()
             val snapshot = PlayerPlaybackSnapshot(
+                sampledAtMs = sampledAtMs,
                 isLoading = bridge.getIsLoading(),
                 isOpening = bridge.getIsOpening(),
                 isPlaying = bridge.getIsPlaying(),
