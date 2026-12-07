@@ -207,12 +207,6 @@ button:disabled {
   pointer-events: none;
 }
 
-.player.chrome-hidden:has(button:focus-visible, .scrub:focus-visible, .volume-slider:focus-visible) :is(.top-gradient, .bottom-gradient, .metadata, .header-actions, .center-controls, .progress),
-.player.chrome-hidden.keyboard-focus:has(input:focus-visible, select:focus-visible, textarea:focus-visible) :is(.top-gradient, .bottom-gradient, .metadata, .header-actions, .center-controls, .progress) {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 .player.opening-active .top-gradient,
 .player.opening-active .bottom-gradient,
 .player.opening-active .parental-guide,

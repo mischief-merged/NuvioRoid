@@ -1226,7 +1226,7 @@ private fun LazyListScope.completedDownloadsContent(
                                 .toggleable(value = showSelected, role = Role.Checkbox) { extras.onToggleSelected(episodeIds) }
                                 .semantics { contentDescription = selectShowDescription }
                         } else {
-                            Modifier.nuvioFocusBorder(RoundedCornerShape(4.dp)).clickable(role = Role.Button) { onOpenShow(item.parentMetaId, item.title) }
+                            Modifier.clickable(role = Role.Button) { onOpenShow(item.parentMetaId, item.title) }
                         },
                     ),
                 shape = MaterialTheme.shapes.medium,
@@ -1499,16 +1499,16 @@ private fun DownloadRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .nuvioFocusBorder(MaterialTheme.shapes.medium)
             .then(
                 // One item for a screen reader: title, subtitle and status read together. Its own
                 // buttons stay apart. A row that can be played is a button; one that cannot is not.
                 if (selectable && extras != null) {
                     Modifier
+                        .nuvioFocusBorder(MaterialTheme.shapes.medium)
                         .toggleable(value = selectedHere, role = Role.Checkbox) { extras.onToggleSelected(setOf(item.id)) }
                         .semantics { contentDescription = selectDescription }
                 } else if (item.isPlayable && reachable) {
-                    Modifier.nuvioFocusBorder(RoundedCornerShape(4.dp)).clickable(role = Role.Button, onClick = onOpen)
+                    Modifier.nuvioFocusBorder(MaterialTheme.shapes.medium).clickable(role = Role.Button, onClick = onOpen)
                 } else {
                     Modifier.semantics(mergeDescendants = true) {}
                 },
@@ -1714,7 +1714,6 @@ private fun DownloadRow(
                                 Checkbox(
                                     checked = selectedHere,
                                     onCheckedChange = null,
-                                    modifier = Modifier.nuvioFocusBorder(RoundedCornerShape(4.dp)),
                                 )
                             } else {
                                 if (extras != null && reachable) {

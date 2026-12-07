@@ -1,14 +1,5 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
-#import <objc/runtime.h>
-
-static BOOL alwaysYes(id self, SEL _cmd) { return YES; }
-
-static void pretendThePlayerWindowIsKey(void) {
-    method_setImplementation(class_getInstanceMethod([NSApplication class], @selector(isActive)), (IMP)alwaysYes);
-    method_setImplementation(class_getInstanceMethod([NSWindow class], @selector(isKeyWindow)), (IMP)alwaysYes);
-}
-
 static id eval(WKWebView *view, NSString *script) {
     __block BOOL finished = NO;
     __block id result = nil;
@@ -36,7 +27,11 @@ static NSString *text(id value) {
 static void pump(NSTimeInterval seconds) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
     while (deadline.timeIntervalSinceNow > 0) {
-        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+            untilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]
+            inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (event) [NSApp sendEvent:event];
+        [NSApp updateWindows];
     }
 }
 
@@ -76,7 +71,7 @@ static void click(NSWindow *window, NSView *view, CGFloat x, CGFloat yFromTop) {
                                       pressure:1];
     [view mouseDown:down];
     [view mouseUp:up];
-    pump(0.05);
+    pump(0.02);
 }
 
 static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSString *characters) {
@@ -85,7 +80,7 @@ static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSStri
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     NSEvent *down = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                       location:NSZeroPoint
-                                 modifierFlags:0
+                                 modifierFlags:(code == 48 ? NSEventModifierFlagOption : 0)
                                      timestamp:now
                                   windowNumber:window.windowNumber
                                        context:nil
@@ -95,7 +90,7 @@ static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSStri
                                       keyCode:code];
     NSEvent *up = [NSEvent keyEventWithType:NSEventTypeKeyUp
                                     location:NSZeroPoint
-                               modifierFlags:0
+                               modifierFlags:(code == 48 ? NSEventModifierFlagOption : 0)
                                    timestamp:now + 0.01
                                 windowNumber:window.windowNumber
                                      context:nil
@@ -105,13 +100,16 @@ static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSStri
                                     keyCode:code];
     [window sendEvent:down];
     [window sendEvent:up];
-    pump(0.05);
+    pump(0.02);
 }
 
 static BOOL clickElement(NSWindow *window, WKWebView *view, NSString *elementId) {
-    NSString *script = [NSString stringWithFormat:@"(function(){const node=document.getElementById('%@'); if(!node) return ''; const rect=node.getBoundingClientRect(); if(rect.width<1||rect.height<1) return ''; return JSON.stringify({x:rect.x+rect.width/2,y:rect.y+rect.height/2,w:rect.width,h:rect.height});})()", elementId];
+    NSString *script = [NSString stringWithFormat:@"(function(){const node=document.getElementById('%@'); if(!node) return ''; const rect=node.getBoundingClientRect(); if(rect.width<1||rect.height<1 || !node.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return ''; return JSON.stringify({x:rect.x+rect.width/2,y:rect.y+rect.height/2,w:rect.width,h:rect.height});})()", elementId];
     NSString *json = text(eval(view, script));
-    if (json.length < 2 || [json hasPrefix:@"ERROR"] || [json isEqualToString:@"TIMEOUT"]) return NO;
+    if (json.length < 2 || [json hasPrefix:@"ERROR"] || [json isEqualToString:@"TIMEOUT"]) {
+        fprintf(stderr, "Cannot click %s: %s\n", elementId.UTF8String, json.UTF8String);
+        return NO;
+    }
     NSDictionary *rect = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if (![rect isKindOfClass:[NSDictionary class]]) return NO;
     click(window, view, [rect[@"x"] doubleValue], [rect[@"y"] doubleValue]);
@@ -123,67 +121,207 @@ static void report(NSString *name, NSString *value) {
     fflush(stdout);
 }
 
-int main(int argc, char **argv) {
+
+@interface FocusMessages : NSObject <WKScriptMessageHandler>
+@property NSMutableArray<NSDictionary *> *events;
+@property BOOL held;
+@end
+@implementation FocusMessages
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    if ([message.body isKindOfClass:[NSDictionary class]]) {
+        [_events addObject:message.body];
+        if ([message.body[@"type"] isEqual:@"chromeInteraction"]) _held = [message.body[@"value"] doubleValue] >= 0.5;
+    }
+}
+@end
+
+static BOOL tabTo(NSWindow *window, WKWebView *view, NSString *target) {
+    for (int i = 0; i < 90; i++) {
+        pressKey(window, view, 48, @"\t");
+        if ([text(eval(view, @"document.activeElement.id")) isEqual:target]) return YES;
+    }
+    report([target stringByAppendingString:@"-unreachable"], text(eval(view, @"document.activeElement.id")));
+    return NO;
+}
+
+static BOOL focusExisting(WKWebView *view, NSString *target) {
+    pump(0.3);
+    NSString *script = [NSString stringWithFormat:@"(()=>{const n=document.getElementById('%@');if(!n||n.hidden||n.getBoundingClientRect().width<1)return false; n.focus(); return document.activeElement===n})()", target];
+    return [eval(view, script) isEqual:@YES];
+}
+
+static NSString *ring(WKWebView *view) {
+    pump(0.3);
+    return text(eval(view, @"(()=>{const s=getComputedStyle(document.activeElement);return s.outlineStyle==='solid' && s.outlineColor==='rgb(244, 247, 251)' && s.boxShadow.includes('rgb(11, 12, 16)') && s.boxShadow.includes('2px')?'RING':'PLAIN'})()"));
+}
+
+static NSString *chrome(WKWebView *view, NSString *selector) {
+    return text(eval(view, [NSString stringWithFormat:@"(()=>{const s=getComputedStyle(document.querySelector('%@'));return Number(s.opacity)<0.01 && s.pointerEvents==='none'?'hidden':'shown'})()", selector]));
+}
+
+static void resetPage(WKWebView *view) {
+    eval(view, @"document.getElementById('playerRoot').focus(); window.playerControls({controlsVisible:true,isPlaying:true,isLoading:false,showOpeningOverlay:false,title:'Probe',durationMs:120000,positionMs:2000,volumeLevel:1,closeModalsToken:Date.now(),playbackErrorMessage:'',playbackErrorTitle:'',isInPip:false,isLocked:false,skipPromptVisible:false,nextEpisodeVisible:false,party:{available:true,active:true,members:[{id:'one',initial:'N'}]}}); true");
+    pump(0.3);
+}
+
+static NSUInteger count(FocusMessages *messages, NSString *type, BOOL positiveOnly) {
+    NSUInteger total = 0;
+    for (NSDictionary *event in messages.events) {
+        if ([event[@"type"] isEqual:type] && (!positiveOnly || [event[@"value"] doubleValue] >= 0.5)) total++;
+    }
+    return total;
+}
+
+static int runProbe(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 2) return 2;
-        pretendThePlayerWindowIsKey();
         [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(40, 80, 1280, 800)
-                                                        styleMask:NSWindowStyleMaskTitled
-                                                          backing:NSBackingStoreBuffered
-                                                            defer:NO];
+            styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         window.releasedWhenClosed = NO;
+        FocusMessages *messages = [FocusMessages new];
+        messages.events = [NSMutableArray new];
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
         config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+        [config.userContentController addScriptMessageHandler:messages name:@"player"];
         WKWebView *view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:config];
         window.contentView = view;
-        [window becomeKeyWindow];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
         [window makeFirstResponder:view];
-        [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidBecomeKeyNotification object:window];
-        NSURL *page = [NSURL fileURLWithPath:[@(argv[1]) stringByAppendingPathComponent:@"controls.html"]];
-        [view loadFileURL:page allowingReadAccessToURL:[NSURL fileURLWithPath:@(argv[1]) isDirectory:YES]];
-        if (!waitFor(view, @"!!document.getElementById('toggle') && typeof window.playerControls==='function' && !!document.getElementById('partyChatInput')")) {
-            fprintf(stderr, "player page did not load\n");
+        NSDate *activationDeadline = [NSDate dateWithTimeIntervalSinceNow:8];
+        while ((!NSApp.isActive || !window.isKeyWindow) && activationDeadline.timeIntervalSinceNow > 0) {
+            [NSApp activateIgnoringOtherApps:YES];
+            [window makeKeyAndOrderFront:nil];
+            pump(0.05);
+        }
+        if (!NSApp.isActive || !window.isKeyWindow) {
+            fprintf(stderr, "The probe needs a foreground key window\n");
             return 2;
         }
-        NSString *boot = text(eval(view, @"(function(){try{window.__nuvioRing=function(node){if(!node) return 'MISSING'; const style=getComputedStyle(node); const color=style.outlineColor.replace(/\\s+/g,''); return (style.outlineStyle==='solid' && color==='rgb(244,247,251)') ? 'RING' : 'PLAIN';}; window.playerUpdate({loading:false,paused:true,duration:120,position:2,volumeLevel:1}); window.playerControls({controlsVisible:true,showSubmitIntro:true,isPlaying:false,title:'Probe',showOpeningOverlay:false}); document.getElementById('submitIntroButton').click(); return 'ok';}catch(e){return 'EX '+e.message;}})()"));
-        if (![boot isEqualToString:@"ok"]) {
-            fprintf(stderr, "boot %s\n", boot.UTF8String);
+        NSURL *directory = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
+        [view loadFileURL:[directory URLByAppendingPathComponent:@"controls.html"] allowingReadAccessToURL:directory];
+        if (!waitFor(view, @"typeof window.playerControls==='function' && !!document.getElementById('partyChatInput')")) {
+            report(@"page-load", text(eval(view, @"document.readyState")));
             return 2;
         }
-        pump(0.2);
-        eval(view, @"(function(){const modal=document.getElementById('submitIntroModal'); if(modal.dataset.modalState==='open' && !modal.classList.contains('modal-visible')) modal.classList.add('modal-visible'); return true;})()");
+        resetPage(view);
+        eval(view, @"window.playerControls({controlsVisible:true,showSubmitIntro:true,isPlaying:false,showOpeningOverlay:false,isLoading:false}); document.getElementById('submitIntroButton').click(); true");
+        pump(0.4);
         if (!clickElement(window, view, @"submitIntroStartInput")) return 3;
-        report(@"time-click", text(eval(view, @"window.__nuvioRing(document.getElementById('submitIntroStartInput'))")));
+        report(@"time-click", [text(eval(view, @"document.activeElement.id")) isEqual:@"submitIntroStartInput"] ? ring(view) : @"MISSED");
         pressKey(window, view, 48, @"\t");
-        report(@"time-tab", text(eval(view, @"window.__nuvioRing(document.activeElement)")));
-        eval(view, @"document.getElementById('submitIntroCloseButton').click(); true");
-        pump(0.05);
-        eval(view, @"(function(){const button=document.getElementById('toggle'); button.focus({preventScroll:true,focusVisible:true}); return true;})()");
-        report(@"play-key", text(eval(view, @"window.__nuvioRing(document.getElementById('toggle'))")));
-        NSString *chrome = text(eval(view, @"(function(){try{document.getElementById('playerRoot').focus({preventScroll:true}); window.playerControls({controlsVisible:false,isPlaying:true,title:'Probe'}); const root=document.getElementById('playerRoot'); const progress=document.querySelector('.progress'); const before=root.classList.contains('chrome-hidden')?'hidden':'shown'; const opacityBefore=getComputedStyle(progress).opacity; document.getElementById('toggle').focus({preventScroll:true,focusVisible:true}); const after=root.classList.contains('chrome-hidden')?'hidden':'shown'; const opacityAfter=getComputedStyle(progress).opacity; return before+' '+after+' '+opacityBefore+' '+opacityAfter;}catch(e){return 'EX '+e.message;}})()"));
-        NSArray<NSString *> *chromeParts = [chrome componentsSeparatedByString:@" "];
-        if (chromeParts.count < 2 || [chromeParts[0] isEqualToString:@"EX"]) {
-            fprintf(stderr, "chrome %s\n", chrome.UTF8String);
-            return 4;
-        }
-        report(@"chrome-before", chromeParts[0]);
-        report(@"chrome-after", chromeParts[1]);
-        if (!clickElement(window, view, @"backButton")) return 5;
-        report(@"button-click", text(eval(view, @"window.__nuvioRing(document.activeElement)")));
-        NSString *chat = text(eval(view, @"(function(){try{const button=document.getElementById('partyButton'); button.hidden=false; button.click(); const modal=document.getElementById('partyModal'); modal.hidden=false; modal.classList.add('modal-visible'); document.getElementById('partyChat').hidden=false; const node=document.getElementById('partyChatInput'); const rect=node.getBoundingClientRect(); const hit=document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2); if(!hit || hit.id!=='partyChatInput') return 'MISS '+(hit&&hit.id); return 'shown';}catch(e){return 'EX '+e.message;}})()"));
-        if (![chat isEqualToString:@"shown"]) {
-            fprintf(stderr, "chat %s\n", chat.UTF8String);
-            return 6;
-        }
-        if (!clickElement(window, view, @"partyChatInput")) return 7;
-        report(@"chat-click", text(eval(view, @"(function(){const node=document.getElementById('partyChatInput'); if(document.activeElement!==node) return 'MISSED'; return window.__nuvioRing(node);})()")));
-        eval(view, @"document.getElementById('partyCloseButton')?.click(); document.getElementById('backButton').blur(); window.playerControls({controlsVisible:true,isPlaying:false,title:'Probe'}); true");
+        report(@"time-tab", ring(view));
+        pressKey(window, view, 53, @"\x1b");
+        resetPage(view);
+        if (!tabTo(window, view, @"toggle")) return 4;
+        report(@"play-key", ring(view));
+        [messages.events removeAllObjects];
+        pressKey(window, view, 36, @"\r");
+        pump(0.1);
+        report(@"button-hold", messages.held ? @"held" : @"released");
+        pump(3.5);
+        report(@"button-idle", chrome(view, @".progress"));
+        report(@"button-idle-focus", text(eval(view, @"document.activeElement.id")));
+        resetPage(view);
+        if (!tabTo(window, view, @"volumeSlider")) return 4;
+        report(@"slider-key", ring(view));
+        [messages.events removeAllObjects];
+        pressKey(window, view, 124, @"\uf703");
+        pump(0.1);
+        report(@"slider-hold", messages.held ? @"held" : @"released");
+        pump(3.5);
+        report(@"slider-idle", chrome(view, @".progress"));
+        report(@"slider-idle-focus", text(eval(view, @"document.activeElement.id")));
+        resetPage(view);
+        eval(view, @"document.getElementById('playerRoot').focus(); window.playerControls({controlsVisible:false,isPlaying:true}); true");
         pump(0.3);
-        report(@"tooltip-hover", text(eval(view, @"(function(){document.getElementById('backButton').dispatchEvent(new MouseEvent('pointerover',{bubbles:true})); const tip=document.querySelector('[role=tooltip]'); return tip && !tip.hidden && getComputedStyle(tip).display!=='none' && tip.getBoundingClientRect().width>0 && tip.textContent===document.getElementById('backButton').getAttribute('aria-label') ? 'shown':'missing';})()")));
-        eval(view, @"document.getElementById('backButton').dispatchEvent(new MouseEvent('pointerout',{bubbles:true})); document.getElementById('backButton').focus({preventScroll:true,focusVisible:true}); true");
-        report(@"tooltip-key", text(eval(view, @"(function(){const tip=document.querySelector('[role=tooltip]'); return tip && !tip.hidden && getComputedStyle(tip).display!=='none' && tip.getBoundingClientRect().width>0 && tip.textContent===document.getElementById('backButton').getAttribute('aria-label') ? 'shown':'missing';})()")));
+        report(@"chrome-before", chrome(view, @".progress"));
+        if (!tabTo(window, view, @"toggle")) return 4;
+        pump(0.3);
+        report(@"chrome-after", chrome(view, @".progress"));
+        if (!clickElement(window, view, @"backButton")) return 5;
+        report(@"button-click", ring(view));
+        resetPage(view);
+        eval(view, @"document.getElementById('partyButton').click(); true");
+        pump(0.4);
+        if (!clickElement(window, view, @"partyTabChat")) return 6;
+        pump(0.2);
+        if (!clickElement(window, view, @"partyChatInput")) return 6;
+        report(@"chat-click", [text(eval(view, @"document.activeElement.id")) isEqual:@"partyChatInput"] ? ring(view) : @"MISSED");
+        pressKey(window, view, 53, @"\x1b");
+        resetPage(view);
+        eval(view, @"window.playerControls({controlsVisible:false,skipPromptVisible:true,skipPromptLabel:'Skip',skipPromptProgress:0.1,isPlaying:true}); document.getElementById('playerRoot').focus(); true");
+        [messages.events removeAllObjects];
+        if (!focusExisting(view, @"skipPrompt")) return 7;
+        pump(0.3);
+        report(@"skip-focus", chrome(view, @".progress"));
+        NSUInteger toggles = count(messages, @"toggleChrome", NO);
+        NSUInteger holds = count(messages, @"chromeInteraction", YES);
+        resetPage(view);
+        eval(view, @"window.playerControls({controlsVisible:false,nextEpisodeVisible:true,nextEpisodePlayable:true,nextEpisodeTitle:'Next',isPlaying:true}); document.getElementById('playerRoot').focus(); true");
+        [messages.events removeAllObjects];
+        if (!focusExisting(view, @"nextEpisodeCard")) return 7;
+        pump(0.3);
+        report(@"next-focus", chrome(view, @".progress"));
+        toggles += count(messages, @"toggleChrome", NO); holds += count(messages, @"chromeInteraction", YES);
+        resetPage(view);
+        eval(view, @"window.playerControls({controlsVisible:false,isLoading:true,showOpeningOverlay:true}); document.getElementById('playerRoot').focus(); true");
+        [messages.events removeAllObjects];
+        if (!focusExisting(view, @"openingBackButton")) return 7;
+        pump(0.3);
+        report(@"opening-focus", chrome(view, @".progress"));
+        toggles += count(messages, @"toggleChrome", NO); holds += count(messages, @"chromeInteraction", YES);
+        resetPage(view);
+        eval(view, @"window.playerControls({controlsVisible:true,isInPip:true}); true");
+        pump(0.3);
+        if (!clickElement(window, view, @"pipLockButton")) return 7;
+        eval(view, @"window.playerControls({controlsVisible:false}); document.getElementById('playerRoot').focus(); true");
+        [messages.events removeAllObjects];
+        if (!focusExisting(view, @"pipLockBadge")) return 7;
+        pump(0.3);
+        report(@"lock-focus", chrome(view, @".progress"));
+        toggles += count(messages, @"toggleChrome", NO); holds += count(messages, @"chromeInteraction", YES);
+        resetPage(view);
+        eval(view, @"window.playerControls({controlsVisible:false,isPlaying:true}); document.getElementById('playerRoot').focus(); true");
+        [messages.events removeAllObjects];
+        pressKey(window, view, 44, @"?");
+        pump(0.4);
+        if (!focusExisting(view, @"shortcutsCloseButton")) return 7;
+        pump(0.3);
+        report(@"modal-ring", ring(view));
+        report(@"modal-focus", chrome(view, @".progress"));
+        report(@"modal-header", chrome(view, @".header-actions"));
+        toggles += count(messages, @"toggleChrome", NO); holds += count(messages, @"chromeInteraction", YES);
+        report(@"nonhud-toggle", [@(toggles) stringValue]);
+        report(@"nonhud-hold", [@(holds) stringValue]);
+        pressKey(window, view, 53, @"\x1b");
+        resetPage(view);
+        eval(view, @"window.playerControls({controlsVisible:false,playbackErrorTitle:'Cannot play',playbackErrorMessage:'Try another video'}); document.getElementById('playerRoot').focus(); true");
+        if (!focusExisting(view, @"playbackErrorAction")) return 7;
+        pump(0.3);
+        report(@"error-ring", ring(view));
+        report(@"error-chrome", chrome(view, @".progress"));
+        resetPage(view);
+        if (!tabTo(window, view, @"backButton")) return 7;
+        report(@"tooltip-key", text(eval(view, @"(()=>{const t=document.querySelector('[role=tooltip]');return t && !t.hidden && getComputedStyle(t).display!=='none' && t.getBoundingClientRect().width>0?'shown':'missing'})()")));
+        [config.userContentController removeScriptMessageHandlerForName:@"player"];
+        [window orderOut:nil];
+        report(@"probe-complete", @"yes");
         return 0;
     }
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:NO block:^(NSTimer *timer) {
+            int result = runProbe(argc, argv);
+            exit(result);
+        }];
+        [NSApp run];
+    }
+    return 2;
 }

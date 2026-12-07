@@ -23,6 +23,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.navigation.assertSharedRing
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.features.settings.DownloadFolderSetting
@@ -300,6 +302,30 @@ class DownloadFolderUiTest {
 
         assertEquals(listOf("/Volumes/Archive/Movies"), folders.defaults)
         assertTrue(folders.moves.isEmpty())
+    }
+
+    @Test
+    fun the_real_move_flow_rings_bulk_actions_and_expanded_episode_rows() {
+        val folders = FakeFolders(twoLocations).apply { bytes = episodes.associate { it.id to it.moveBytes } }
+        showFlow(folders, MoveRequest.ChangeDefault("/Volumes/Archive/Movies"), episodes)
+        waitFor(text(Res.string.download_folder_choice_some))
+        compose.onNode(hasText(text(Res.string.download_folder_choice_some)) and isButton()).performClick()
+        waitFor("Show A")
+        try {
+            ControllerManager.notifyNavigationInput()
+            listOf(Res.string.download_folder_checklist_select_all, Res.string.download_folder_checklist_select_none).forEach {
+                val target = compose.onNodeWithText(text(it))
+                target.requestFocus()
+                target.assertSharedRing()
+            }
+            compose.onNodeWithContentDescription(text(Res.string.download_folder_checklist_expand, "Show A")).performClick()
+            ControllerManager.notifyNavigationInput()
+            val row = compose.onNode(hasContentDescription("S01E01", substring = true) and isCheckbox())
+            row.requestFocus()
+            row.assertSharedRing()
+            row.performKeyInput { pressKey(Key.Enter) }
+            row.assertIsOn()
+        } finally { ControllerManager.forceDeactivateController() }
     }
 
     @Test

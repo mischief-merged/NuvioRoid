@@ -118,6 +118,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.requestFocus
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.KeyboardFocus
@@ -315,6 +317,25 @@ class DownloadsScreenTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun focusing_a_child_of_an_inactive_download_rings_only_the_button() {
+        show(stored("a", "Downloading", season = null, episode = null,
+            extra = ""","downloadedBytes":10,"totalBytes":100"""))
+        try {
+            ControllerManager.notifyNavigationInput()
+            val pause = compose.onNodeWithContentDescription(text(Res.string.downloads_pause_description, "Pantheon"))
+            pause.performScrollTo().requestFocus()
+            pause.assertSharedRing()
+            val card = compose.onNodeWithText("Pantheon")
+            val pixels = card.captureToImage().toPixelMap()
+            val y = pixels.height / 2
+            assertTrue((0 until minOf(6, pixels.width)).none { x ->
+                val color = pixels[x, y]
+                color.red > 0.9f && color.green > 0.9f && color.blue > 0.9f
+            }, "a non-actionable card inherited its child's ring")
+        } finally { ControllerManager.forceDeactivateController() }
     }
 
     @Test

@@ -2993,7 +2993,7 @@ fun Modifier.controllerFocusable(
                     )
                 }
             }
-            if (effectiveEnabled && focusedNodeId == effectiveId && !hideFocusRing && KeyboardFocus.armed) {
+            if (isFocused && !hideFocusRing && KeyboardFocus.armed) {
                 drawKeyboardFocusIndicator(
                     shape ?: RoundedCornerShape(cornerRadius),
                     3.dp,

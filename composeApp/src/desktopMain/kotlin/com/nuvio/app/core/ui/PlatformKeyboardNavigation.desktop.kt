@@ -165,21 +165,18 @@ actual fun PlatformKeyboardNavigationHost() {
         }
     }
 
-    // A real mouse move or click means the user is no longer navigating with a controller or the
-    // keyboard: hide focus rings and the controller hint toolbar.
+    // Movement restores the cursor; a press releases keyboard selection immediately.
     DisposableEffect(Unit) {
         val listener = AWTEventListener { event: AWTEvent ->
             if (event is MouseEvent) {
                 when (event.id) {
                     MouseEvent.MOUSE_PRESSED -> {
-                        // A click clears the keyboard ring. Moving the pointer does not.
-                        KeyboardFocus.disarm()
-                        ControllerManager.notifyMouseOrKeyboardInput()
+                        ControllerManager.forceDeactivateController()
                     }
                     MouseEvent.MOUSE_MOVED,
                     MouseEvent.MOUSE_DRAGGED,
                     MouseEvent.MOUSE_WHEEL,
-                    -> ControllerManager.notifyMouseOrKeyboardInput()
+                    -> ControllerManager.notifyPointerMovement()
                 }
             }
         }
@@ -203,11 +200,10 @@ actual fun PlatformKeyboardNavigationHost() {
         }
     }
 
-    // Hide the mouse pointer while the user navigates with a controller or the keyboard; the first
-    // real mouse movement switches navigation off again and restores it.
+    // Cursor visibility follows the last input independently of the armed keyboard selection.
     LaunchedEffect(Unit) {
-        ControllerManager.isNavigationActive.collect { active ->
-            applyNavigationCursor(active)
+        ControllerManager.isNavigationCursorHidden.collect { hidden ->
+            applyNavigationCursor(hidden)
         }
     }
 

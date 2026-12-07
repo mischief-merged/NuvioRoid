@@ -18,7 +18,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
-import com.nuvio.app.controller.KeyboardFocus
+import com.nuvio.app.controller.ControllerManager
 
 /** Light band. Clears dark artwork and the app background at 3:1 or better. */
 internal val KeyboardFocusLight = Color(0xFFF4F7FB)
@@ -87,7 +87,7 @@ private fun DrawScope.drawBuiltBands(key: FocusRingKey, light: Path?, dark: Path
 internal fun Modifier.disarmKeyboardFocusOnPress(): Modifier = pointerInput(Unit) {
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        KeyboardFocus.disarm()
+        ControllerManager.forceDeactivateController()
     }
 }
 

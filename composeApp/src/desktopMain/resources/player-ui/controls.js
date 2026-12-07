@@ -478,7 +478,6 @@ let chromeAutoHideActivity = 0;
 let chromeInteractionLastNotedAt = 0;
 let isChromePointerInside = false;
 let isChromePointerDown = false;
-let isChromeFocusInside = false;
 let lastSentChromeInteracting = false;
 let hiddenCursorTimer = 0;
 let hiddenCursorTemporarilyVisible = false;
@@ -2967,7 +2966,7 @@ const isChromeInteractionTarget = target =>
   Boolean(target && target.closest && target.closest(chromeInteractionSelector));
 
 const isInteractingWithChrome = () =>
-  Boolean(isChromePointerDown || isScrubbing || isTextEntryTarget(document.activeElement) || isChromeFocusInside);
+  Boolean(isChromePointerDown || isScrubbing || isTextEntryTarget(document.activeElement));
 
 const canAutoHideChrome = showOpening => Boolean(
   state.controlsVisible &&
@@ -3090,10 +3089,10 @@ const syncChromeAutoHideTimer = showOpening => {
 };
 
 const isChromeHoldBlockingAutoHide = () =>
-  Boolean(isChromePointerDown || isScrubbing || activeModal || isTextEntryTarget(document.activeElement) || isChromeFocusInside);
+  Boolean(isChromePointerDown || isScrubbing || activeModal || isTextEntryTarget(document.activeElement));
 
 const syncNativeChromeInteraction = () => {
-  const interacting = isChromeHoldBlockingAutoHide();
+  const interacting = state.controlsVisible && isChromeHoldBlockingAutoHide();
   if (interacting === lastSentChromeInteracting) return;
   lastSentChromeInteracting = interacting;
   send("chromeInteraction", interacting ? 1 : 0);
@@ -3135,7 +3134,6 @@ const finishChromePointerInteraction = event => {
   window.setTimeout(() => {
     if (!isChromePointerDown) {
       flushStuckScrubbingIfNeeded();
-      isChromeFocusInside = isTextEntryTarget(document.activeElement) || isPlayerControlElement(document.activeElement);
       syncNativeChromeInteraction();
       if (state.controlsVisible) {
         noteChromeActivity(true);
@@ -3160,6 +3158,9 @@ const renderChrome = () => {
   if (state.isInMiniPlayer && activeModal) {
     closePlayerModal(false, false);
     return;
+  }
+  if ((showError || !state.controlsVisible) && isHudControl(document.activeElement)) {
+    focusShortcutRoot();
   }
   root.classList.toggle("chrome-hidden", Boolean(showError || !state.controlsVisible));
   root.classList.toggle("modal-open", Boolean(activeModal));
@@ -3291,9 +3292,10 @@ const isTextEntryTarget = target => {
   return Boolean(element && element.type !== "range");
 };
 
-const isPlayerControlElement = target => {
+const isHudControl = target => {
   if (!target || target === root || !target.closest) return false;
-  return Boolean(target.closest("button, input, textarea, select, a"));
+  const control = target.closest("button, input, textarea, select, a");
+  return Boolean(control && control.closest(".header-actions, .center-controls, .progress"));
 };
 
 const focusControlForKeyboard = element => {
@@ -3536,7 +3538,7 @@ const setChromeVisibleFromKeyboard = (visible, { focusAction = false } = {}) => 
 };
 
 const revealChromeForKeyboardFocus = target => {
-  if (!isPlayerControlElement(target)) return;
+  if (!isHudControl(target) || activeModal || playbackErrorText() || isOpeningOverlayActive() || isPipLocked) return;
   if (!state.controlsVisible) {
     setChromeVisibleFromKeyboard(true);
   } else {
@@ -3621,8 +3623,7 @@ document.addEventListener("pointerleave", event => {
   }
 }, true);
 document.addEventListener("focusin", event => {
-  const control = isPlayerControlElement(event.target);
-  isChromeFocusInside = isTextEntryTarget(event.target) || control;
+  const control = isHudControl(event.target);
   syncNativeChromeInteraction();
   const actionButton = event.target.closest && event.target.closest(".action-pill .action");
   if (actionButton) {
@@ -3630,14 +3631,12 @@ document.addEventListener("focusin", event => {
   }
   if (control) {
     revealChromeForKeyboardFocus(event.target);
-  } else if (isChromeFocusInside) {
+  } else if (isTextEntryTarget(event.target)) {
     noteChromeActivity(true);
   }
 }, true);
 document.addEventListener("focusout", () => {
   window.setTimeout(() => {
-    const active = document.activeElement;
-    isChromeFocusInside = isTextEntryTarget(active) || isPlayerControlElement(active);
     syncNativeChromeInteraction();
     syncChromeAutoHideTimer(isOpeningOverlayActive());
   }, 0);
@@ -3645,7 +3644,6 @@ document.addEventListener("focusout", () => {
 const resetTransientPointerAndFocusState = () => {
   isChromePointerInside = false;
   isChromePointerDown = false;
-  isChromeFocusInside = false;
   lastPointerMoveX = null;
   lastPointerMoveY = null;
   clearPressedButton();

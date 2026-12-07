@@ -305,11 +305,13 @@ internal fun WatchedCleanupDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilterChip(
+                        modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small),
                         selected = filter == WatchedCleanupFilter.AllWatched,
                         onClick = { filter = WatchedCleanupFilter.AllWatched },
                         label = { Text(stringResource(Res.string.downloads_cleanup_filter_all)) },
                     )
                     FilterChip(
+                        modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small),
                         selected = filter == WatchedCleanupFilter.OlderThan30Days,
                         onClick = { filter = WatchedCleanupFilter.OlderThan30Days },
                         label = { Text(stringResource(Res.string.downloads_cleanup_filter_30_days)) },
@@ -333,6 +335,7 @@ internal fun WatchedCleanupDialog(
                     if (visible.isNotEmpty()) {
                         val allChosen = activeSelected.size == visible.size
                         TextButton(
+                            modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
                             onClick = {
                                 selectedIds = if (allChosen) selectedIds - visibleIds else selectedIds + visibleIds
                             },
@@ -377,6 +380,7 @@ internal fun WatchedCleanupDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .nuvioFocusBorder(MaterialTheme.shapes.small)
                                     .toggleable(value = checked, role = Role.Checkbox) {
                                         selectedIds = if (checked) selectedIds - entry.item.id else selectedIds + entry.item.id
                                     }
