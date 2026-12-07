@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import org.junit.After
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -20,6 +22,7 @@ class CaptionReplayRuntimeTest {
     @After
     fun cleanup() {
         PlayerTrackPreferenceStorage.save(contentId, PersistedPlayerTrackPreference())
+        PlayerTrackPreferenceStorage.saveSubtitleDelayMs(contentId, 0)
         scope.cancel()
     }
 
@@ -300,6 +303,7 @@ class CaptionReplayRuntimeTest {
             display = "English",
         )
         runtime.subtitleTracks = listOf(spanish, external)
+        controller.attachmentUrl = addon.url
         runtime.addonSubtitles = listOf(addon)
         runtime.selectedAddonSubtitleId = addon.selectionKey
         runtime.useCustomSubtitles = true
@@ -353,6 +357,7 @@ class CaptionReplayRuntimeTest {
             display = "English",
         )
         runtime.subtitleTracks = listOf(spanish, external)
+        controller.attachmentUrl = addon.url
         runtime.addonSubtitles = listOf(addon)
         runtime.selectedAddonSubtitleId = addon.selectionKey
         runtime.useCustomSubtitles = true
@@ -383,11 +388,11 @@ class CaptionReplayRuntimeTest {
 
         assertNull(runtime.captionReplayWindow)
         assertFalse(runtime.subtitlesVisible)
-        assertEquals(listOf(true, false), controller.visibility)
+        assertEquals(listOf(true, false, false), controller.visibility)
         runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
         runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
         assertFalse(runtime.subtitlesVisible)
-        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
     }
 
     @Test
@@ -479,7 +484,7 @@ class CaptionReplayRuntimeTest {
     }
 
     @Test
-    fun aStaleShowDuringTheWindowHidesAndStaysHidden() {
+    fun anExplicitShowDuringTheWindowRestoresThenShowsTheSavedChoice() {
         val controller = recordingController()
         val runtime = runtime(controller)
         runtime.replayMissedLineWithCaptions()
@@ -489,13 +494,13 @@ class CaptionReplayRuntimeTest {
         assertTrue(runtime.handlePlayerControlsEvent("subtitleVisibility", 1.0))
 
         assertNull(runtime.captionReplayWindow)
-        assertFalse(runtime.subtitlesVisible)
-        assertEquals(4, runtime.selectedSubtitleIndex)
-        assertEquals(listOf(true, false), controller.visibility)
+        assertTrue(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(true, false, true), controller.visibility)
         runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
         runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
-        assertFalse(runtime.subtitlesVisible)
-        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertTrue(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
         assertNull(runtime.captionReplayWindow)
         assertNull(PlayerTrackPreferenceStorage.load(contentId))
     }
@@ -558,13 +563,13 @@ class CaptionReplayRuntimeTest {
 
         assertNull(runtime.captionReplayWindow)
         assertFalse(runtime.subtitlesVisible)
-        assertEquals(4, runtime.selectedSubtitleIndex)
-        assertEquals(listOf(4), controller.subtitleSelections)
-        assertEquals(listOf(true, false), controller.visibility)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(4, -1), controller.subtitleSelections)
+        assertEquals(listOf(true, false, false), controller.visibility)
         runtime.landedSample(90_000)
         runtime.landedSample(100_000)
         assertFalse(runtime.subtitlesVisible)
-        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
         assertNull(PlayerTrackPreferenceStorage.load(contentId))
         assertTrue(controller.subtitleUrls.isEmpty())
     }
@@ -674,8 +679,8 @@ class CaptionReplayRuntimeTest {
         runtime.handlePlayerControlsEvent("replaySeekCancelled", id.toDouble())
         assertEquals(CaptionReplayState.Idle, runtime.captionReplay.state)
         assertFalse(runtime.subtitlesVisible)
-        assertEquals(4, runtime.selectedSubtitleIndex)
-        assertEquals(listOf(4), controller.subtitleSelections)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(4, -1), controller.subtitleSelections)
         assertNull(PlayerTrackPreferenceStorage.load(contentId))
     }
 
@@ -704,6 +709,166 @@ class CaptionReplayRuntimeTest {
         assertEquals(listOf(true, false), controller.visibility)
         assertNull(PlayerTrackPreferenceStorage.load(contentId))
         assertTrue(controller.subtitleUrls.isEmpty())
+    }
+
+    @Test
+    fun openingTheSubtitleMenuRestoresTheChoiceBeforeShowingIt() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        runtime.handlePlayerControllerCommand(PlayerCommand.Subtitles)
+        assertFalse(runtime.captionReplayHolding)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertFalse(runtime.subtitlesVisible)
+    }
+
+    @Test
+    fun explicitVisibilityIsNeverInterpretedAsAToggle() {
+        val runtime = runtime(recordingController())
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        runtime.handlePlayerControlsEvent("subtitleVisibility", 1.0)
+        assertFalse(runtime.captionReplayHolding)
+        assertTrue(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+    }
+
+    @Test
+    fun quitRestoresBeforeTheControllerIsReleased() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        runtime.stopPlaybackAndFlushForQuit()
+        assertFalse(runtime.captionReplayHolding)
+        assertEquals(listOf(4, -1), controller.subtitleSelections)
+        assertEquals(listOf(true, false), controller.visibility)
+    }
+
+    @Test
+    fun aPendingAddonLoadIsKeptAndRestoredByAddress() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        val addon = AddonSubtitle("pending", "https://example.invalid/pending.srt", "en", "English", "Test")
+        runtime.addonSubtitles = listOf(addon)
+        runtime.selectedAddonSubtitleId = addon.selectionKey
+        runtime.useCustomSubtitles = true
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        assertTrue(controller.subtitleSelections.isEmpty(), "temporary selection must not cancel the pending load")
+        runtime.landedSample(90_000)
+        runtime.landedSample(100_000)
+        assertEquals(addon.selectionKey, runtime.selectedAddonSubtitleId)
+        assertTrue(runtime.useCustomSubtitles)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(listOf(addon.url), controller.subtitleUrls)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+    }
+
+    @Test
+    fun unsupportedControllersDoNotStartReplayOrSeek() {
+        val controller = recordingController().apply { acknowledgesReplay = false }
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        assertFalse(runtime.captionReplayHolding)
+        assertTrue(controller.seeks.isEmpty())
+        assertTrue(controller.subtitleSelections.isEmpty())
+    }
+
+    @Test
+    fun missingNativeEntryPointRestoresWithoutEscapingTheControlHandler() {
+        val controller = recordingController().apply { failReplayLink = true }
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        assertFalse(runtime.captionReplayHolding)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+    }
+
+    @Test
+    fun lateAutoSyncEndsReplayAndKeepsItsNewChoice() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        val addon = AddonSubtitle("late", "https://example.invalid/late.srt", "en", "English", "Test")
+        runtime.addonSubtitles = listOf(addon)
+        runtime.configureAutoSyncController(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        requireNotNull(controller.applied).invoke(addon.url, 420)
+        assertFalse(runtime.captionReplayHolding)
+        assertEquals(addon.selectionKey, runtime.selectedAddonSubtitleId)
+        assertTrue(runtime.useCustomSubtitles)
+        assertEquals(420, runtime.subtitleDelayMs)
+        runtime.landedSample(100_000)
+        assertEquals(addon.selectionKey, runtime.selectedAddonSubtitleId)
+    }
+
+    @Test
+    fun aMissingSeekReplyRestoresWhilePausedWithoutAnotherSnapshot() = kotlinx.coroutines.test.runTest {
+        val runtime = runtime(recordingController())
+        runtime.scope = this
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertFalse(runtime.captionReplayHolding)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+    }
+
+    @Test
+    fun lateExternalLoadFailureEndsReplayAndDeselectsTheTemporaryTrack() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.configureExternalSubtitleFailureListener(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        requireNotNull(controller.failed).invoke("https://example.invalid/missing.srt")
+        assertFalse(runtime.captionReplayHolding)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertEquals(-1, controller.subtitleSelections.last())
+        runtime.landedSample(100_000)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+    }
+
+    @Test
+    fun anOfflinePlaceholderExitRestoresTheSavedChoice() = kotlinx.coroutines.test.runTest {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        runtime.sourceFailoverForPlaceholder = true
+        runtime.finishSourceFailover(null, SourceFailoverStop.Offline)
+        assertFalse(runtime.captionReplayHolding)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(4, -1), controller.subtitleSelections)
+    }
+
+    @Test
+    fun aPendingAddonDoesNotMistakeThePreviousExternalFileForItsOwnTrack() {
+        val old = SubtitleTrack(7, "old", "Previous", "en", isSelected = true, isExternal = true)
+        val controller = recordingController(listOf(old))
+        val runtime = runtime(controller)
+        val addon = AddonSubtitle("new", "https://example.invalid/new.srt", "en", "English", "Test")
+        runtime.addonSubtitles = listOf(addon)
+        runtime.selectedAddonSubtitleId = addon.selectionKey
+        runtime.useCustomSubtitles = true
+        controller.attachmentUrl = "/tmp/adjusted.srt"
+        controller.attachmentPending = true
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        assertTrue(controller.subtitleSelections.isEmpty(), "the previous external file must not cancel the new load")
+        assertEquals("/tmp/adjusted.srt", runtime.captionReplayWindow?.saved?.addonUrl)
+        controller.replaceTracks(listOf(old.copy(index = 8, id = "new")))
+        controller.attachmentPending = false
+        runtime.landedSample(90_000)
+        runtime.landedSample(100_000)
+        assertEquals(listOf(8), controller.subtitleSelections)
+        assertEquals(addon.selectionKey, runtime.selectedAddonSubtitleId)
+        assertFalse(runtime.subtitlesVisible)
     }
 
     private fun PlayerScreenRuntime.landedSample(positionMs: Long) {
@@ -777,18 +942,37 @@ class CaptionReplayRuntimeTest {
 
     private class RecordingController(
         tracks: List<SubtitleTrack>,
-    ) : PlayerEngineController {
+    ) : PlayerEngineController, com.nuvio.app.features.autosync.AutoSyncPlayerController {
+        var acknowledgesReplay = true
+        var failReplayLink = false
+        var applied: ((String, Int) -> Unit)? = null
+        var failed: ((String) -> Unit)? = null
+        override fun setOnExternalSubtitleLoadFailed(listener: ((String) -> Unit)?) { failed = listener }
+        override fun setAutoSyncAppliedListener(listener: ((String, Int) -> Unit)?) { applied = listener }
+        override fun cancelForManualSubtitleDelay() = Unit
+        override fun setAutoSyncSubtitleCandidates(candidates: List<com.nuvio.app.features.autosync.AutoSyncSubtitleCandidate>) = Unit
+        override fun setSubtitleUriWithAutoSync(url: String) = setSubtitleUri(url)
+        override fun setSubtitleUriWithSelectedAutoSync(url: String) = setSubtitleUri(url)
+        override fun setSubtitleUriWithRestoredAutoSync(url: String) = setSubtitleUri(url)
+
         val seeks = mutableListOf<Long>()
         val replayRequests = mutableListOf<Long>()
-        override val confirmsCaptionReplaySeeks = true
+        override val confirmsCaptionReplaySeeks get() = acknowledgesReplay
         override fun seekToForCaptionReplay(positionMs: Long, requestId: Long) {
             replayRequests += requestId
             seekTo(positionMs)
         }
         override fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) {
+            if (failReplayLink) throw UnsatisfiedLinkError("missing replay entry point")
             replayRequests += requestId
             seekBy(offsetMs)
         }
+        var attachmentUrl: String? = null
+        var attachmentPending = false
+        override fun externalSubtitleAttachment(): PlayerSubtitleAttachment? = attachmentUrl?.let {
+            PlayerSubtitleAttachment(it, if (attachmentPending) -1 else tracks.firstOrNull { track -> track.isExternal }?.index ?: -1)
+        }
+        fun replaceTracks(value: List<SubtitleTrack>) { tracks = value }
         val subtitleUrls = mutableListOf<String>()
         val subtitleSelections = mutableListOf<Int>()
         val externalClears = mutableListOf<Int>()
@@ -798,6 +982,7 @@ class CaptionReplayRuntimeTest {
 
         override fun setSubtitleUri(url: String) {
             subtitleUrls += url
+            attachmentUrl = url
         }
 
         override fun selectSubtitleTrack(index: Int) {

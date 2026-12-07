@@ -25,6 +25,8 @@ internal fun PlayerScreenRuntime.configureAutoSyncController(
 ) {
     controller.setAutoSyncSubtitleCandidates(currentAutoSyncCandidates())
     controller.setAutoSyncAppliedListener { subtitleUrl, delayMs ->
+        if (playerController !== controller) return@setAutoSyncAppliedListener
+        endCaptionReplayForSubtitleResult()
         val appliedSubtitle = addonSubtitles.firstOrNull { it.url == subtitleUrl }
         selectedAddonSubtitleId = appliedSubtitle?.selectionKey ?: subtitleUrl
         selectedSubtitleIndex = -1

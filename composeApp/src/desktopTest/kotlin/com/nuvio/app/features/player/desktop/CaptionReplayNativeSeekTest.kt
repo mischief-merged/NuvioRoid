@@ -42,11 +42,11 @@ class CaptionReplayNativeSeekTest {
             awaitSample { it.positionMs >= 1_500 }
             controller.seekToForCaptionReplay(600, 41)
             val first = awaitSample { it.completedReplaySeekId == 41L }
-            assertTrue(first.positionMs <= 1_600)
+            assertTrue(first.positionMs in 500L..1_000L, "first landing: $first")
             controller.seekByForCaptionReplay(-400, 42)
             val second = awaitSample { it.completedReplaySeekId == 42L }
             assertTrue(second.seekSerial > first.seekSerial)
-            assertTrue(second.positionMs <= 1_200)
+            assertTrue(second.positionMs <= 500, "second landing: $second")
             // Superseding commands must invalidate both a pending and an active replay.
             controller.seekToForCaptionReplay(0, 43)
             controller.seekTo(2_000)
@@ -162,6 +162,71 @@ class CaptionReplayNativeSeekTest {
         onWindowThread { assertEquals(CaptionReplayState.Idle, owner.state) }
         assertEquals(saved, restored.get())
         assertTrue(controller.snapshot().isEnded)
+    }
+
+    @Test
+    fun nativeLandingOrderingsReachTheRealStateMachine() = withNativePlayer { _, handle ->
+        val cases = listOf(
+            Triple("preseek control sync", 90_000L, 90_300L),
+            Triple("EOF overshoot", 590_000L, 590_300L),
+            Triple("first frame beyond zero", 0L, 300L),
+            Triple("short first second", 0L, 80L),
+            Triple("repeated zero and four times speed", 0L, 700L),
+        )
+        val failures = mutableListOf<String>()
+        fun expect(value: Boolean, message: String) { if (!value) failures += message }
+        for ((name, target, landing) in cases) {
+            val machine = CaptionReplayMachine { 1_000 }
+            val saved = CaptionReplayChoice(visible = false)
+            val mark = if (target == 590_000L) 600_000L else 100_000L
+            machine.request(CaptionReplayWindow(saved, mark, 0, target),
+                PlayerPlaybackSnapshot(durationMs = 600_000), needsAcknowledgement = true)
+            val id = requireNotNull(machine.requestId)
+            val before = NativePlayerBridge.replayLandingForTest(handle, target, mark, id, 0)
+            expect(target == before[0], "$name replaced target $target with ${before[0]} before its reply")
+            expect(before[2] == 0L, "$name completed without a reply")
+            expect(machine.sample(PlayerPlaybackSnapshot(positionMs = before[0], completedReplaySeekId = before[2], seekSerial = before[1])) == null, "$name restored before landing")
+            expect(machine.state is CaptionReplayState.SeekRequested, "$name left the pending state before its reply")
+            val reply = NativePlayerBridge.replayLandingForTest(handle, target, mark, id, 1)
+            expect(reply[2] == 0L && reply[0] == target, "$name confirmed on acceptance before the seek started")
+            val oldRestart = NativePlayerBridge.replayLandingForTest(handle, target, mark, id, 3)
+            expect(oldRestart[2] == 0L, "$name accepted a restart from the previous seek")
+            NativePlayerBridge.replayLandingForTest(handle, target, mark, id, 2)
+            val after = NativePlayerBridge.replayLandingForTest(handle, target, landing, id, 3)
+            expect(id == after[2], "$name rejected its own restart at position $landing")
+            expect(machine.sample(PlayerPlaybackSnapshot(positionMs = after[0], completedReplaySeekId = after[2], seekSerial = after[1])) == null, "$name restored at the landing")
+            expect(machine.state is CaptionReplayState.WindowActive, "$name never activated")
+            expect(saved == machine.sample(PlayerPlaybackSnapshot(positionMs = mark, completedReplaySeekId = after[2], seekSerial = after[1])), "$name never restored at its mark")
+            machine.restored()
+            expect(machine.state == CaptionReplayState.Idle, "$name left a window open")
+        }
+        assertTrue(failures.isEmpty(), failures.joinToString("\n"))
+    }
+
+    @Test
+    fun callsAfterNativeShutdownAreRefusedWhileTheObjectIsStillOwned() = withNativePlayer { controller, handle ->
+        controller.seekTo(1_600)
+        awaitNative { controller.snapshot().positionMs >= 1_500 }
+        NativePlayerBridge.shutdownForTest(handle)
+        assertEquals(listOf(0L, 0L, 0L, 0L, 0L), NativePlayerBridge.positionSample(handle).toList())
+        val before = NativePlayerBridge.positionSample(handle).toList()
+        controller.seekToForCaptionReplay(100, 801)
+        controller.seekByForCaptionReplay(-100, 802)
+        controller.setSubtitleVisible(false)
+        NativePlayerBridge.replayLandingForTest(handle, 0, 1_000, 803, 3)
+        assertEquals(before, NativePlayerBridge.positionSample(handle).toList())
+    }
+
+    @Test
+    fun repeatedRewindsAtZeroConfirmWhilePausedAndAtFourTimesSpeed() = withNativePlayer { controller, _ ->
+        controller.seekToForCaptionReplay(0, 901)
+        awaitNative { controller.snapshot().completedReplaySeekId == 901L }
+        controller.seekByForCaptionReplay(-10_000, 902)
+        awaitNative { controller.snapshot().completedReplaySeekId == 902L }
+        controller.setPlaybackSpeed(4f)
+        controller.play()
+        controller.seekByForCaptionReplay(-10_000, 903)
+        awaitNative { controller.snapshot().completedReplaySeekId == 903L }
     }
 
     private fun onWindowThread(block: () -> Unit) {

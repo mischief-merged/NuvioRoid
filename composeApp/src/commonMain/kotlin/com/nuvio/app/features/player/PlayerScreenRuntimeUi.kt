@@ -748,6 +748,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         sleepTimerActive = sleepTimer.phase != SleepTimerPhase.Idle || sleepTimer.stopAfterEpisode,
         seekBackLabel = stringResource(Res.string.compose_player_seek_back_10),
         replayCaptionsLabel = stringResource(Res.string.player_replay_with_captions),
+        canReplayCaptions = playerController?.supportsCaptionReplay == true,
         subtitlesVisible = subtitlesVisible,
     )
     val gestureCallbacks = rememberSurfaceGestureCallbacks()
@@ -1078,9 +1079,11 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             onSeekBack = { seekBy(-10_000L) },
             onSeekForward = { seekBy(10_000L) },
             onReplayWithCaptions = { replayMissedLineWithCaptions() },
+            showCaptionReplay = playerController?.supportsCaptionReplay == true,
             onResizeModeClick = { cycleResizeMode() },
             onSpeedClick = { cyclePlaybackSpeed() },
             onSubtitleClick = {
+                endCaptionReplay(restore = true)
                 refreshTracks()
                 showSubtitleModal = true
             },
@@ -1330,6 +1333,7 @@ private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControl
         PlayerControlsAction.ResizeMode -> cycleResizeMode()
         PlayerControlsAction.Speed -> cyclePlaybackSpeed()
         PlayerControlsAction.Subtitles -> {
+            endCaptionReplay(restore = true)
             refreshTracks()
             showSubtitleModal = true
         }
@@ -1428,12 +1432,12 @@ private fun PlayerScreenRuntime.applyRuntimeSubtitleToggle() {
         )
     ) {
         SubtitleToggle.Hide -> {
-            if (captionReplayWindow != null) endCaptionReplay(restore = false)
+            if (captionReplayWindow != null) endCaptionReplay(restore = true)
             subtitlesVisible = false
             playerController?.setSubtitleVisible(false)
         }
         SubtitleToggle.Show -> {
-            if (captionReplayWindow != null) endCaptionReplay(restore = false)
+            if (captionReplayWindow != null) endCaptionReplay(restore = true)
             subtitlesVisible = true
             playerController?.setSubtitleVisible(true)
         }
@@ -1460,19 +1464,9 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
     if (type.shouldLogPlayerControlsEvent()) {
         playerControlsLog.d { "event type=$type value=$value ${playerControlLogContext()}" }
     }
-    // Resolve visibility before the replay hook clears the window. The page can still be
-    // describing the visibility it last rendered.
-    val visibilityOverride = if (type == "subtitleVisibility") {
-        nextSubtitleVisibility(
-            requestedVisible = value != 0.0,
-            currentVisible = subtitlesVisible,
-            replayActive = captionReplayWindow != null,
-        )
-    } else {
-        null
-    }
     captionReplayBeforeSubtitleEvent(type)
     when (type) {
+        "subtitleMenuOpened" -> Unit
         "playbackStopped" -> endCaptionReplay(restore = true)
         "replaySeekCancelled" -> cancelCaptionReplaySeek(value.toLong())
         "tracksChanged" -> refreshTracks()
@@ -1642,7 +1636,7 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
         "fetchAddonSubtitles" -> fetchAddonSubtitlesForActiveItem()
         "selectAddonSubtitle" -> selectAddonSubtitleFromControls(value.toInt())
         "subtitleVisibility" -> {
-            val visible = visibilityOverride ?: (value != 0.0)
+            val visible = value != 0.0
             subtitlesVisible = visible
             playerController?.setSubtitleVisible(visible)
         }
@@ -1771,6 +1765,7 @@ internal fun PlayerScreenRuntime.handlePlayerControllerCommand(command: PlayerCo
             true
         }
         PlayerCommand.Subtitles -> {
+            endCaptionReplay(restore = true)
             refreshTracks()
             showAudioModal = false
             showSourcesPanel = false

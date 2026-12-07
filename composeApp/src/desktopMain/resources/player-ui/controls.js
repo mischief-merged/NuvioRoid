@@ -242,6 +242,7 @@ let state = {
   subtitlesLabel: "Subs",
   seekBackLabel: "Seek backward 10 seconds",
   replayCaptionsLabel: "Replay with captions",
+  canReplayCaptions: false,
   subtitlesVisible: true,
   audioLabel: "Audio",
   sourcesLabel: "Sources",
@@ -1167,6 +1168,7 @@ const openPlayerModal = modal => {
     closePlayerModal(false);
     return;
   }
+  if (modal === "subtitles") send("subtitleMenuOpened", 0);
   const wasOpen = Boolean(activeModal);
   const modalChanged = activeModal !== modal;
   if (activeModal === "party" && modal !== "party") onPartyModalClosed();
@@ -3158,6 +3160,10 @@ const renderChrome = () => {
   setActionButtonLabel("subtitles", state.subtitlesLabel || "Subs");
   setActionButtonLabel("seekBack", state.seekBackLabel || "Seek backward 10 seconds");
   setActionButtonLabel("replayWithCaptions", state.replayCaptionsLabel || "Replay with captions");
+  document.querySelectorAll('[data-command="replayWithCaptions"]').forEach(button => {
+    button.hidden = !state.canReplayCaptions;
+    button.disabled = !state.canReplayCaptions;
+  });
   setActionButtonLabel("audio", state.audioLabel || "Audio");
   setActionButtonLabel("sources", state.sourcesLabel || "Sources");
   setActionButtonLabel("episodes", state.episodesLabel || "Episodes");
@@ -3316,7 +3322,7 @@ const shortcutCommandForEvent = event => {
     case "ArrowDown":
       return "keyboardVolumeDown";
     case "KeyR":
-      return isShift ? "" : "replayWithCaptions";
+      return isShift || !state.canReplayCaptions ? "" : "replayWithCaptions";
     default:
       return "";
   }

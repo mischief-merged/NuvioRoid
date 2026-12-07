@@ -142,6 +142,7 @@ internal fun PlayerControlsShell(
     gestureController: PlayerGestureController? = null,
     onWake: () -> Unit = {},
     onReplayWithCaptions: () -> Unit = {},
+    showCaptionReplay: Boolean = false,
 ) {
     if (foldLayout) {
         FoldControls(
@@ -165,6 +166,7 @@ internal fun PlayerControlsShell(
             onSeekBack = onSeekBack,
             onSeekForward = onSeekForward,
             onReplayWithCaptions = onReplayWithCaptions,
+            showCaptionReplay = showCaptionReplay,
             onScrubChange = onScrubChange,
             onScrubFinished = onScrubFinished,
             onSubtitleClick = onSubtitleClick,
@@ -299,6 +301,7 @@ internal fun PlayerControlsShell(
                             if (!useLegacyLayout) onInteraction()
                             onSeekBack()
                         },
+                        showCaptionReplay = showCaptionReplay,
                         onReplayWithCaptions = {
                             if (!useLegacyLayout) onInteraction()
                             onReplayWithCaptions()
@@ -621,6 +624,7 @@ private fun CenterControls(
     metrics: PlayerLayoutMetrics,
     onSeekBack: () -> Unit,
     onReplayWithCaptions: () -> Unit = {},
+    showCaptionReplay: Boolean = false,
     onSeekForward: () -> Unit,
     onTogglePlayback: () -> Unit,
     modifier: Modifier = Modifier,
@@ -636,7 +640,7 @@ private fun CenterControls(
             metrics = metrics,
             onClick = onSeekBack,
         )
-        SideControlButton(
+        if (showCaptionReplay) SideControlButton(
             icon = Icons.Rounded.ClosedCaption,
             contentDescription = stringResource(Res.string.player_replay_with_captions),
             metrics = metrics,

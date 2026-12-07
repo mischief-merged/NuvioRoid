@@ -151,16 +151,6 @@ class CaptionReplayLogicTest {
     }
 
     @Test
-    fun aRepeatedVisibilityDuringReplayTogglesAndAMatchAfterDoesNot() {
-        assertFalse(nextSubtitleVisibility(requestedVisible = true, currentVisible = true, replayActive = true))
-        assertFalse(nextSubtitleVisibility(requestedVisible = false, currentVisible = true, replayActive = true))
-        assertTrue(nextSubtitleVisibility(requestedVisible = true, currentVisible = false, replayActive = true))
-        assertFalse(nextSubtitleVisibility(requestedVisible = false, currentVisible = false, replayActive = false))
-        assertTrue(nextSubtitleVisibility(requestedVisible = true, currentVisible = true, replayActive = false))
-        assertFalse(nextSubtitleVisibility(requestedVisible = false, currentVisible = true, replayActive = false))
-    }
-
-    @Test
     fun aReplayToggleHidesEvenWhenThePageStillThinksCaptionsAreOff() {
         assertEquals(SubtitleToggle.Hide, nextSubtitleToggle(replayActive = true, visible = true, trackSelected = true))
         assertEquals(SubtitleToggle.Hide, nextSubtitleToggle(replayActive = true, visible = true, trackSelected = false))

@@ -3,6 +3,8 @@ package com.nuvio.app.features.player
 import kotlin.time.TimeSource
 import kotlinx.atomicfu.atomic
 
+internal const val CaptionReplaySeekTimeoutMs = 10_000L
+
 private val captionReplaySeekIds = atomic(0L)
 private val captionSampleOrigin = TimeSource.Monotonic.markNow()
 internal fun playerSampleTimeMs(): Long = captionSampleOrigin.elapsedNow().inWholeMilliseconds
@@ -64,6 +66,8 @@ internal class CaptionReplayMachine(private val nowMs: () -> Long = ::playerSamp
 
     fun sample(snapshot: PlayerPlaybackSnapshot): CaptionReplayChoice? {
         val window = window ?: return null
+        val pending = state as? CaptionReplayState.SeekRequested
+        if (pending != null && nowMs() - pending.requestedAtMs >= CaptionReplaySeekTimeoutMs) return end(restore = true)
         cancelSeek(snapshot.cancelledReplaySeekId)?.let { return it }
         val sampleTimeMs = snapshot.sampledAtMs.takeIf { it > 0 } ?: nowMs()
         // A delayed poll must not replace a newer pause or charge paused time as playing.
@@ -76,15 +80,8 @@ internal class CaptionReplayMachine(private val nowMs: () -> Long = ::playerSamp
         if (elapsedPlaybackMs >= limitMs) return end(restore = true)
         when (val current = state) {
             is CaptionReplayState.SeekRequested -> {
-                // Native completion carries this request's identity. Platforms without it must
-                // supply a sample taken after the request, close to the requested landing.
-                val toleranceMs = minOf(250L, (mark - window.seekTargetMs).coerceAtLeast(0) / 2)
-                val confirmed = if (current.needsAcknowledgement) {
-                    snapshot.completedReplaySeekId == current.id
-                } else {
-                    snapshot.sampledAtMs > current.requestedAtMs &&
-                        snapshot.positionMs <= window.seekTargetMs + toleranceMs
-                }
+                // Only the completed engine seek carrying this request can open its window.
+                val confirmed = current.needsAcknowledgement && snapshot.completedReplaySeekId == current.id
                 if (!confirmed) return null
                 state = CaptionReplayState.WindowActive(window, current.id, snapshot.seekSerial)
                 elapsedPlaybackMs = 0.0
@@ -105,6 +102,9 @@ internal class CaptionReplayMachine(private val nowMs: () -> Long = ::playerSamp
         return if (snapshot.positionMs >= mark ||
             (snapshot.durationMs > 0 && snapshot.positionMs >= snapshot.durationMs)) end(restore = true) else null
     }
+
+    fun expirePendingSeek(requestId: Long): CaptionReplayChoice? =
+        if (this.requestId == requestId) end(restore = true) else null
 
     /** A native terminal outcome belongs to a request, regardless of whether it landed. */
     fun cancelSeek(requestId: Long): CaptionReplayChoice? {

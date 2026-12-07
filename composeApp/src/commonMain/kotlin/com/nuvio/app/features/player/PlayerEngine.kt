@@ -15,6 +15,8 @@ interface PlayerEngineController {
     }
     fun seekBy(offsetMs: Long)
     val confirmsCaptionReplaySeeks: Boolean get() = false
+    /** Requires request acknowledgements and working subtitle visibility restoration. */
+    val supportsCaptionReplay: Boolean get() = confirmsCaptionReplaySeeks
     fun seekToForCaptionReplay(positionMs: Long, requestId: Long) { seekTo(positionMs) }
     fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) { seekBy(offsetMs) }
     fun retry()
@@ -33,6 +35,7 @@ interface PlayerEngineController {
     fun selectAudioTrack(index: Int)
     fun selectSubtitleTrack(index: Int)
     fun setSubtitleUri(url: String)
+    fun externalSubtitleAttachment(): PlayerSubtitleAttachment? = null
     fun clearExternalSubtitle()
     fun clearExternalSubtitleAndSelect(trackIndex: Int)
     fun setOnExternalSubtitleLoadFailed(listener: ((String) -> Unit)?) {}
@@ -77,6 +80,9 @@ interface PlayerEngineController {
     /** The loaded file's chapters, unsorted; empty when the engine cannot read them. */
     suspend fun getChapters(): List<PlayerChapter> = emptyList()
 }
+
+/** The address actually being attached, including a local file with adjusted timing. */
+data class PlayerSubtitleAttachment(val url: String, val loadedTrackIndex: Int = -1)
 
 enum class PlayerControlsAction {
     ToggleChrome,
@@ -366,6 +372,7 @@ data class PlayerControlsState(
     val shortcutsItems: List<PlayerControlShortcutItem> = emptyList(),
     val seekBackLabel: String = "Seek backward 10 seconds",
     val replayCaptionsLabel: String = "Replay with captions",
+    val canReplayCaptions: Boolean = false,
     val subtitlesVisible: Boolean = true,
 )
 

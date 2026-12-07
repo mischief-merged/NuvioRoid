@@ -11,6 +11,38 @@ internal class CaptionReplayOrderingTest(private val name: String, private val o
     fun subtitleStateFollowsTheOrdering() {
         val run = ReplayEvents(starting)
         when (ordering) {
+            "paused seek never replies" -> {
+                run.sample(100_000, 0, playing = false)
+                run.press()
+                run.clock += 10_001
+                run.sample(100_000, 0, playing = false)
+            }
+            "preseek control sync" -> {
+                run.press()
+                run.sample(100_000, 0)
+                run.requested()
+                run.press()
+                assertEquals(80_000, run.machine.window?.seekTargetMs)
+                run.sample(80_300)
+                run.active()
+                run.sample(100_000)
+            }
+            "first frame beyond zero at four times speed" -> {
+                run.speed = 4f
+                run.position = 100
+                run.press()
+                run.sample(300)
+            }
+            "repeated zero landing" -> {
+                run.position = 600
+                run.press(); run.press(); run.press()
+                run.sample(300)
+                run.active()
+                run.sample(600)
+            }
+            "quit", "offline placeholder exit", "subtitle menu" -> { run.press(); run.end() }
+            "language row with stale visibility" -> { run.press(); run.end(); run.selectTrack() }
+            "late auto sync", "late subtitle failure" -> { run.press(); run.end(); run.selectTrack(); run.sample(100_000) }
             "second replay" -> {
                 run.press(); val first = run.id
                 run.press(); val second = run.id
@@ -141,14 +173,11 @@ internal class CaptionReplayOrderingTest(private val name: String, private val o
                 run.acknowledged = false
                 run.position = 600
                 run.press()
-                run.sample(0, sampledAt = run.clock - 1)
-                run.requested()
-                run.sample(1_600)
-                run.requested()
                 run.clock++
                 run.sample(0)
-                run.active()
-                run.sample(600)
+                run.requested()
+                run.clock += 10_001
+                run.sample(0)
             }
             "old cancellation after second replay" -> {
                 run.press(); val oldId = run.id
@@ -200,10 +229,11 @@ internal class CaptionReplayOrderingTest(private val name: String, private val o
             val starts = listOf(
                 CaptionReplayChoice(delayMs = 250, styleStamp = "serif"),
                 CaptionReplayChoice(builtInIndex = 0, visible = false, delayMs = -150, styleStamp = "sans", explicitSelection = true),
+                CaptionReplayChoice(addonKey = "pending", addonUrl = "https://example.invalid/pending", useCustomSubtitles = true, visible = false),
                 CaptionReplayChoice(addonKey = "loaded", addonUrl = "https://example.invalid/captions", loadedExternalIndex = 7,
                     useCustomSubtitles = true, visible = false, delayMs = 420, styleStamp = "serif", preferredApplied = true),
             )
-            val orders = listOf("second replay", "manual seek before landing", "manual seek after landing", "earlier fine seek",
+            val orders = listOf("quit", "offline placeholder exit", "subtitle menu", "language row with stale visibility", "late auto sync", "late subtitle failure", "paused seek never replies", "preseek control sync", "first frame beyond zero at four times speed", "repeated zero landing", "second replay", "manual seek before landing", "manual seek after landing", "earlier fine seek",
                 "stale earlier replay", "stale end sample", "ended bit on own confirming sample", "paused ended confirming sample", "terminal EOF before restore mark", "terminal EOF before landing", "past duration", "last second", "pause", "stale sample after pause", "delayed landing", "visibility before landing", "visibility after landing",
                 "manual track", "replacement", "close while paused", "stop", "error", "short replay between polls",
                 "preseek forward sample", "empty interval", "rapid presses", "playing time bound before landing",
@@ -242,7 +272,7 @@ private class ReplayEvents(starting: CaptionReplayChoice) {
             sampledAtMs = sampledAt, playbackSpeed = speed, cancelledReplaySeekId = cancelled)))
     }
     fun end() { apply(machine.end(restore = true)) }
-    fun hide() { machine.end(restore = false); choice = choice.copy(visible = false); expected = choice }
+    fun hide() { apply(machine.end(restore = true)); choice = choice.copy(visible = false); expected = choice }
     fun selectTrack() {
         machine.end(restore = false)
         choice = choice.copy(builtInIndex = 0, visible = true, addonKey = null, addonUrl = null,

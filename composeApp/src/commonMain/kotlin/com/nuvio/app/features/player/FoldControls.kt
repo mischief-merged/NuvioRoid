@@ -140,6 +140,7 @@ internal fun FoldControls(
     horizontalSafePadding: Dp,
     modifier: Modifier = Modifier,
     onReplayWithCaptions: () -> Unit = {},
+    showCaptionReplay: Boolean = false,
 ) {
     val currentOnWake by rememberUpdatedState(onWake)
     val contentAlpha by animateFloatAsState(
@@ -252,7 +253,7 @@ internal fun FoldControls(
                     modifier = Modifier.size(NuvioTokens.Icon.xl),
                 )
             }
-            Tile(onClick = interact(onReplayWithCaptions), modifier = Modifier.weight(1f).fillMaxHeight()) {
+            if (showCaptionReplay) Tile(onClick = interact(onReplayWithCaptions), modifier = Modifier.weight(1f).fillMaxHeight()) {
                 Icon(
                     imageVector = Icons.Rounded.ClosedCaption,
                     contentDescription = stringResource(Res.string.player_replay_with_captions),

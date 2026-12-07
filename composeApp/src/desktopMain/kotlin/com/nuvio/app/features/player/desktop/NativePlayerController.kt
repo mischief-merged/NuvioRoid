@@ -25,6 +25,7 @@ import com.nuvio.app.features.player.PlayerControlsState
 import com.nuvio.app.features.player.PlayerChapter
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.PlayerEngineController
+import com.nuvio.app.features.player.PlayerSubtitleAttachment
 import com.nuvio.app.features.player.PlayerMediaInfo
 import com.nuvio.app.features.player.mpvMediaInfo
 import com.nuvio.app.features.player.PlayerNowPlayingInfo
@@ -311,6 +312,8 @@ internal class NativePlayerController(
     private val subtitleAppearanceGeneration = AtomicLong(0L)
     @Volatile
     private var activeSubtitleJob: Job? = null
+    @Volatile
+    private var activeSubtitleUrl: String? = null
     @Volatile
     private var startupConfiguredForSource: String? = null
     @Volatile
@@ -1259,7 +1262,7 @@ internal class NativePlayerController(
     private fun fallbackSeekBy(offsetMs: Long) {
         val current = handle
         if (current != 0L) {
-            backend.seekBy(current, offsetMs)
+            withNativeHandle(current) { backend.seekBy(current, offsetMs) }
             _manualRefreshTick.update { it + 1L }
         }
     }
@@ -1728,33 +1731,33 @@ internal class NativePlayerController(
 
     override fun seekTo(positionMs: Long) {
         log.d { "seekTo positionMs=$positionMs handle=$handle" }
-        handle.takeIf { it != 0L }?.let { nativeSeekTo(it, positionMs) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { nativeSeekTo(current, positionMs) } }
         _manualRefreshTick.update { it + 1L }
     }
 
     override fun trySeekTo(positionMs: Long): Boolean {
         val current = handle.takeIf { it != 0L } ?: return false
         log.d { "trySeekTo positionMs=$positionMs handle=$current" }
-        nativeSeekTo(current, positionMs)
-        _manualRefreshTick.update { it + 1L }
-        return true
+        val accepted = withNativeHandle(current) { nativeSeekTo(current, positionMs); true } ?: false
+        if (accepted) _manualRefreshTick.update { it + 1L }
+        return accepted
     }
 
     override fun seekBy(offsetMs: Long) {
         log.d { "seekBy offsetMs=$offsetMs handle=$handle" }
-        handle.takeIf { it != 0L }?.let { backend.seekBy(it, offsetMs) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.seekBy(current, offsetMs) } }
         _manualRefreshTick.update { it + 1L }
     }
 
-    override val confirmsCaptionReplaySeeks: Boolean get() = true
+    override val confirmsCaptionReplaySeeks: Boolean get() = backend.supportsCaptionReplay
 
     override fun seekToForCaptionReplay(positionMs: Long, requestId: Long) {
-        handle.takeIf { it != 0L }?.let { backend.seekToForCaptionReplay(it, positionMs, requestId) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.seekToForCaptionReplay(current, positionMs, requestId) } }
         _manualRefreshTick.update { it + 1L }
     }
 
     override fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) {
-        handle.takeIf { it != 0L }?.let { backend.seekByForCaptionReplay(it, offsetMs, requestId) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.seekByForCaptionReplay(current, offsetMs, requestId) } }
         _manualRefreshTick.update { it + 1L }
     }
 
@@ -1867,8 +1870,21 @@ internal class NativePlayerController(
         applyPendingSubtitleSettings()
     }
 
+    override fun externalSubtitleAttachment(): PlayerSubtitleAttachment? {
+        val url = activeSubtitleUrl ?: startupSelectedOriginalUrl ?: return null
+        if (activeSubtitleJob?.isActive == true) return PlayerSubtitleAttachment(url)
+        val originalUrl = startupSelectedOriginalUrl
+        val path = if (originalUrl == url) startupSelectedLocalPath else null
+        val loadedIndex = if (path == null) -1 else {
+            decodeTracks { subtitleOps.subtitleTracksJson(it) }.firstOrNull { it.externalFilename == path }?.index ?: -1
+        }
+        return PlayerSubtitleAttachment(url, loadedIndex)
+    }
+
     override fun setSubtitleUri(url: String) {
         val currentHandle = handle.takeIf { it != 0L } ?: return
+        if (activeSubtitleUrl == url && activeSubtitleJob?.isActive == true) return
+        activeSubtitleUrl = url
         val generation = subtitleRequestGeneration.incrementAndGet()
         activeSubtitleJob?.cancel()
         val owner = pendingSource
@@ -1982,6 +1998,7 @@ internal class NativePlayerController(
         subtitleRequestGeneration.incrementAndGet()
         activeSubtitleJob?.cancel()
         activeSubtitleJob = null
+        activeSubtitleUrl = null
     }
 
     private fun configureStartupSubtitlesSafe(nativeHandle: Long, pending: PendingSource, clearExisting: Boolean = false) {
@@ -2070,7 +2087,7 @@ internal class NativePlayerController(
     )
 
     override fun setSubtitleVisible(visible: Boolean) {
-        handle.takeIf { it != 0L }?.let { backend.setSubtitleVisible(it, visible) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setSubtitleVisible(current, visible) } }
     }
 
     override fun setSubtitleDelayMs(delayMs: Int) {
@@ -2384,6 +2401,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         appendJsonField("seekBackLabel", seekBackLabel)
         append(',')
         appendJsonField("replayCaptionsLabel", replayCaptionsLabel)
+        append(',')
+        appendJsonField("canReplayCaptions", canReplayCaptions)
         append(',')
         appendJsonField("subtitlesVisible", subtitlesVisible)
         append(',')

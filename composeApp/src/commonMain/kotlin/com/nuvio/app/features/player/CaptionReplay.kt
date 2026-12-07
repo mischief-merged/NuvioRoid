@@ -5,6 +5,8 @@ import com.nuvio.app.features.party.PartyRepository
 import com.nuvio.app.features.party.PartySync
 import com.nuvio.app.isDesktop
 import kotlin.math.max
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** How far a missed line is rewound. The player already seeks in 10 second steps. */
 internal const val ShortRewindMs = 10_000L
@@ -177,21 +179,6 @@ internal fun nextSubtitleToggle(
     else -> SubtitleToggle.SelectTrack
 }
 
-/**
- * While a replay is showing, a request that repeats the current visibility is the page's
- * stale flag. That key toggles the player. Any other request is applied as sent, including
- * a matching value once the replay has already ended.
- */
-internal fun nextSubtitleVisibility(
-    requestedVisible: Boolean,
-    currentVisible: Boolean,
-    replayActive: Boolean,
-): Boolean = if (replayActive && requestedVisible == currentVisible) {
-    !currentVisible
-} else {
-    requestedVisible
-}
-
 /** Captions follow a seek only when that seek is allowed to move the playhead. */
 internal fun captionsFollowThisSeek(
     partyLocked: Boolean,
@@ -202,6 +189,8 @@ internal fun captionsFollowThisSeek(
 }
 
 internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
+    val controller = playerController ?: return
+    if (!controller.supportsCaptionReplay) return
     val offset = -ShortRewindMs
     if (isPartyControlLocked) {
         val decision = previewPartySeek(offset)
@@ -225,19 +214,28 @@ internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
         ),
         active = captionReplayWindow,
     )
-    val controller = playerController ?: return
+    captionReplaySeekTimeoutJob?.cancel()
+    captionReplaySeekTimeoutJob = null
     captionReplay.request(plan.window, playbackSnapshot, controller.confirmsCaptionReplaySeeks)
+    captionReplay.requestId?.let { id ->
+        captionReplaySeekTimeoutJob = scope.launch {
+            delay(CaptionReplaySeekTimeoutMs)
+            applyCaptionReplayRestore(captionReplay.expirePendingSeek(id))
+        }
+    }
     try {
         plan.applyTrackIndex?.let { applyTemporaryCaptionTrack(it) }
         if (plan.announceNoCaptions) showCaptionReplayNotice(captionReplayNoCaptionsText)
         captionReplay.dispatchSeek { seekPlayerBy(plan.seekOffsetMs) }
-    } catch (failure: Exception) {
+    } catch (_: Throwable) {
+        // Includes missing native entry points as well as rejected commands.
         endCaptionReplay(restore = true)
-        throw failure
     }
 }
 
 internal fun PlayerScreenRuntime.endCaptionReplay(restore: Boolean) {
+    captionReplaySeekTimeoutJob?.cancel()
+    captionReplaySeekTimeoutJob = null
     applyCaptionReplayRestore(captionReplay.end(restore))
 }
 
@@ -249,6 +247,10 @@ internal fun PlayerScreenRuntime.noteUserSeekEndsCaptionReplay() {
 
 internal fun PlayerScreenRuntime.advanceCaptionReplayFromPosition(positionMs: Long) {
     applyCaptionReplayRestore(captionReplay.sample(playbackSnapshot.copy(positionMs = positionMs)))
+    if (captionReplay.requestId == null) {
+        captionReplaySeekTimeoutJob?.cancel()
+        captionReplaySeekTimeoutJob = null
+    }
 }
 
 internal fun PlayerScreenRuntime.cancelCaptionReplaySeek(requestId: Long) {
@@ -257,8 +259,12 @@ internal fun PlayerScreenRuntime.cancelCaptionReplaySeek(requestId: Long) {
 
 private fun PlayerScreenRuntime.applyCaptionReplayRestore(saved: CaptionReplayChoice?) {
     if (saved == null) return
+    captionReplaySeekTimeoutJob?.cancel()
+    captionReplaySeekTimeoutJob = null
     try {
         restoreCaptionChoice(saved)
+    } catch (_: Throwable) {
+        // The saved runtime choice survives an unavailable or departing engine.
     } finally {
         captionReplay.restored()
     }
@@ -268,8 +274,10 @@ internal fun PlayerScreenRuntime.captionReplayBeforeSubtitleEvent(type: String) 
     when (type) {
         "selectBuiltInSubtitleTrack",
         "selectAddonSubtitle",
-        "subtitleVisibility",
         -> endCaptionReplay(restore = false)
+        "subtitleVisibility",
+        "subtitleMenuOpened",
+        -> endCaptionReplay(restore = true)
         "subtitleDelayDelta",
         "subtitleDelayReset",
         "subtitleAutoSyncCapture",
@@ -295,30 +303,39 @@ internal fun PlayerScreenRuntime.captionReplayBeforeSubtitleEvent(type: String) 
     }
 }
 
+/** Late subtitle results end the replay; their engine selection and delay win. */
+internal fun PlayerScreenRuntime.endCaptionReplayForSubtitleResult() {
+    val saved = captionReplayWindow?.saved ?: return
+    endCaptionReplay(restore = false)
+    subtitlesVisible = saved.visible
+    playerController?.setSubtitleVisible(saved.visible)
+}
+
 private fun PlayerScreenRuntime.currentCaptionReplayChoice(): CaptionReplayChoice {
     val addon = if (useCustomSubtitles) selectedAddonSubtitle else null
-    val loadedExternalIndex = if (useCustomSubtitles) loadedExternalSubtitleIndex() else -1
+    val attachment = if (useCustomSubtitles) playerController?.externalSubtitleAttachment() else null
     return CaptionReplayChoice(
         builtInIndex = if (useCustomSubtitles) -1 else selectedSubtitleIndex,
-        addonKey = addon?.selectionKey,
-        addonUrl = addon?.url,
+        addonKey = addon?.selectionKey ?: selectedAddonSubtitleId.takeIf { useCustomSubtitles },
+        addonUrl = attachment?.url ?: addon?.url,
         visible = subtitlesVisible,
         delayMs = subtitleDelayMs,
         styleStamp = subtitleStyle.appearance.fontId,
         useCustomSubtitles = useCustomSubtitles,
         explicitSelection = isUserExplicitSubtitleSelection,
         preferredApplied = preferredSubtitleSelectionApplied,
-        loadedExternalIndex = loadedExternalIndex,
+        loadedExternalIndex = attachment?.loadedTrackIndex ?: -1,
     )
 }
 
-/** The external file already in the player. Selecting it again must not remove or download it. */
-private fun PlayerScreenRuntime.loadedExternalSubtitleIndex(): Int =
-    subtitleTracks.firstOrNull { it.isSelected }?.index
-        ?: subtitleTracks.firstOrNull { it.isExternal }?.index
-        ?: -1
-
 private fun PlayerScreenRuntime.applyTemporaryCaptionTrack(trackIndex: Int) {
+    val saved = captionReplayWindow?.saved
+    if (saved?.useCustomSubtitles == true && saved.loadedExternalIndex < 0) {
+        // Its pending load owns the selection. Use that subtitle when it arrives.
+        subtitlesVisible = true
+        playerController?.setSubtitleVisible(true)
+        return
+    }
     playerController?.selectSubtitleTrack(trackIndex)
     selectedSubtitleIndex = trackIndex
     selectedAddonSubtitleId = null
@@ -331,34 +348,23 @@ private fun PlayerScreenRuntime.restoreCaptionChoice(saved: CaptionReplayChoice)
     isUserExplicitSubtitleSelection = saved.explicitSelection
     preferredSubtitleSelectionApplied = saved.preferredApplied
     subtitlesVisible = saved.visible
-    when {
-        saved.useCustomSubtitles && saved.loadedExternalIndex >= 0 -> {
-            selectedAddonSubtitleId = saved.addonKey
-            selectedSubtitleIndex = -1
-            useCustomSubtitles = true
-            playerController?.selectSubtitleTrack(saved.loadedExternalIndex)
-            playerController?.setSubtitleVisible(saved.visible)
+    selectedAddonSubtitleId = saved.addonKey.takeIf { saved.useCustomSubtitles }
+    selectedSubtitleIndex = if (saved.useCustomSubtitles) -1 else saved.builtInIndex
+    useCustomSubtitles = saved.useCustomSubtitles
+    val controller = playerController ?: return
+    try {
+        if (saved.useCustomSubtitles) {
+            val attachment = controller.externalSubtitleAttachment()
+            if (attachment != null && attachment.url == saved.addonUrl && attachment.loadedTrackIndex >= 0) {
+                controller.selectSubtitleTrack(attachment.loadedTrackIndex)
+            } else {
+                saved.addonUrl?.let(controller::setSubtitleUri)
+            }
+        } else {
+            controller.selectSubtitleTrack(saved.builtInIndex)
         }
-        saved.useCustomSubtitles -> {
-            selectedAddonSubtitleId = saved.addonKey
-            selectedSubtitleIndex = -1
-            useCustomSubtitles = true
-            playerController?.setSubtitleVisible(saved.visible)
-        }
-        saved.builtInIndex >= 0 -> {
-            playerController?.selectSubtitleTrack(saved.builtInIndex)
-            selectedSubtitleIndex = saved.builtInIndex
-            selectedAddonSubtitleId = null
-            useCustomSubtitles = false
-            playerController?.setSubtitleVisible(saved.visible)
-        }
-        else -> {
-            playerController?.selectSubtitleTrack(-1)
-            selectedSubtitleIndex = -1
-            selectedAddonSubtitleId = null
-            useCustomSubtitles = false
-            playerController?.setSubtitleVisible(saved.visible)
-        }
+    } finally {
+        controller.setSubtitleVisible(saved.visible)
     }
 }
 

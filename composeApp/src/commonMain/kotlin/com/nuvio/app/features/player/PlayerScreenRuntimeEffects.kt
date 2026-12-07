@@ -286,13 +286,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
 
     LaunchedEffect(playerController) {
         val controller = playerController ?: return@LaunchedEffect
-        controller.setOnExternalSubtitleLoadFailed { _ ->
-            selectedAddonSubtitleId = null
-            selectedSubtitleIndex = -1
-            useCustomSubtitles = false
-            isUserExplicitSubtitleSelection = false
-            refreshTracks()
-        }
+        configureExternalSubtitleFailureListener(controller)
     }
 
     LaunchedEffect(
@@ -1326,3 +1320,16 @@ internal fun findCredentialRefreshCandidate(
 
 private const val CREDENTIAL_REFRESH_POLL_COUNT = 30
 private const val CREDENTIAL_REFRESH_POLL_INTERVAL_MS = 500L
+
+internal fun PlayerScreenRuntime.configureExternalSubtitleFailureListener(controller: PlayerEngineController) {
+    controller.setOnExternalSubtitleLoadFailed { _ ->
+        if (playerController !== controller) return@setOnExternalSubtitleLoadFailed
+        endCaptionReplayForSubtitleResult()
+        controller.selectSubtitleTrack(-1)
+        selectedAddonSubtitleId = null
+        selectedSubtitleIndex = -1
+        useCustomSubtitles = false
+        isUserExplicitSubtitleSelection = false
+        refreshTracks()
+    }
+}

@@ -649,6 +649,7 @@ private fun PlayerScreenRuntime.reportLocalPlaybackCompleted() {
 }
 
 internal fun PlayerScreenRuntime.stopPlaybackAndFlushForQuit() {
+    endCaptionReplay(restore = true)
     // Taken before playback is forced off. An armed minute timer uses that to decide whether
     // it would pause before the file ends, and a sleep stop already holding stays held.
     val holdIncomplete = playbackHoldIncomplete()
