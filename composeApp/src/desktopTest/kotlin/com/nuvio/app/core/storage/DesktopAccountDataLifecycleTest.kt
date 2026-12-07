@@ -3969,16 +3969,31 @@ class DesktopAccountDataLifecycleTest {
         awaitAuthenticatedUser("user-a")
         // Import an expired candidate through the real sign-in path, then reject its next refresh.
         val factory = harness.engineFactory
+        val expiredSession = requireNotNull(harness.sessionManager.loadSession()).copy(
+            accessToken = "${user.accessToken}-expired",
+            expiresAt = Clock.System.now() - 60.seconds,
+        )
+        val expiredSessionJson = Json.encodeToString(expiredSession)
+        fun assertExpiredSession() {
+            val current = requireNotNull(SupabaseProvider.client.auth.currentSessionOrNull())
+            assertEquals(expiredSession.accessToken, current.accessToken)
+            assertEquals(expiredSession.expiresAt, current.expiresAt)
+            assertTrue(current.expiresAt < Clock.System.now())
+        }
+        val rejectedRefreshes = AtomicInteger()
         SupabaseProvider.engineFactory = {
             MockEngine { request ->
                 when {
-                    request.url.encodedQuery.contains("refresh_token") -> respond(
-                        """{"error":"invalid_grant","error_description":"Invalid Refresh Token: Refresh Token Not Found"}""",
-                        HttpStatusCode.BadRequest,
-                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                    )
+                    request.url.encodedQuery.contains("refresh_token") -> {
+                        rejectedRefreshes.incrementAndGet()
+                        respond(
+                            """{"error":"invalid_grant","error_description":"Invalid Refresh Token: Refresh Token Not Found"}""",
+                            HttpStatusCode.BadRequest,
+                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
                     request.url.encodedPath.endsWith("/auth/v1/token") -> respondJson(
-                        tokenSessionJson(user).replace("\"expires_in\":3600", "\"expires_in\":0"),
+                        expiredSessionJson,
                     )
                     request.url.encodedPath.endsWith("/auth/v1/user") -> respondJson(userJson(user))
                     else -> respondJson("[]")
@@ -3986,22 +4001,33 @@ class DesktopAccountDataLifecycleTest {
             }
         }
         assertTrue(AuthRepository.signInWithEmail(user.email, "pw").isSuccess)
+        assertExpiredSession()
         val partyLock = PartyRepository::class.java.getDeclaredField("mutex").also { it.isAccessible = true }
             .get(PartyRepository) as Mutex
         // This is the lock held by create/join/end/rejoin while their real request plugin runs.
         val returned = partyLock.withLock {
             withTimeoutOrNull(1_500) {
                 runCatching { SupabaseProvider.client.postgrest.from("addons").select() }
+                // Another request can start invalidation; it must finish while this lock is held.
+                AuthRepository.state.first { it == AuthState.Unauthenticated }
                 true
             }
         }
         assertEquals(true, returned, "Rejected refresh must return without waiting for the caller's party lock")
+        val firstRejectedRefreshes = rejectedRefreshes.get()
+        assertTrue(firstRejectedRefreshes > 0, "The first expired session must reach a rejected refresh")
         assertEquals(AuthState.Unauthenticated, AuthRepository.state.value)
         assertTrue(AuthRepository.signInWithEmail(user.email, "pw").isSuccess)
+        assertExpiredSession()
+        // Availability follows the server capabilities asynchronously; wait for the test server.
+        withTimeout(5_000) { PartyRepository.available.first { it } }
+        assertTrue(PartyRepository.canUse)
         assertEquals(true, withTimeoutOrNull(1_500) {
             PartyRepository.join("JOINME")
+            AuthRepository.state.first { it == AuthState.Unauthenticated }
             true
         }, "A real join request must unwind after refresh is rejected while it owns the party lock")
+        assertTrue(rejectedRefreshes.get() > firstRejectedRefreshes, "Both expired sessions must reach a rejected refresh")
         assertEquals(AuthState.Unauthenticated, AuthRepository.state.value)
         SupabaseProvider.engineFactory = factory
         partyLock.withLock {

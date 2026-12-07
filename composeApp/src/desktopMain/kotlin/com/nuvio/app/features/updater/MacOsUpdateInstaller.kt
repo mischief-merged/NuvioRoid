@@ -351,9 +351,7 @@ internal object MacOsUpdateInstaller {
         val runningSignature = commands.inspectSignature(normalizedTarget).getOrThrow()
         val runningVersion = installedVersion ?: readPayloadVersion(normalizedTarget)
         require(runningVersion != null && runningVersion.build > 0) { "installed-version-missing" }
-        if (normalizedTarget.startsWith(Path.of("/Volumes")) || commands.isOnDiskImage(normalizedTarget)) {
-            throw UpdateInstallException(message(Res.string.updates_install_from_image) + " " + message(Res.string.updates_install_failed_unchanged))
-        }
+        requireInstalledVolume(normalizedTarget, commands.isOnDiskImage)
         if (!commands.isWritable(targetParent)) {
             throw UpdateInstallException(runBlocking { getString(Res.string.updates_install_folder_not_writable, targetParent.toString()) } + " " + message(Res.string.updates_install_failed_unchanged))
         }
@@ -817,6 +815,12 @@ internal object MacOsUpdateInstaller {
             require(it == current.toRealPath()) { "bundle-link-invalid" }
         }
     }.getOrNull()
+
+    internal fun requireInstalledVolume(app: Path, isOnDiskImage: (Path) -> Boolean = ::isOnMountedDiskImage) {
+        if (isOnDiskImage(app)) {
+            throw UpdateInstallException(message(Res.string.updates_install_from_image) + " " + message(Res.string.updates_install_failed_unchanged))
+        }
+    }
 
     internal fun isOnMountedDiskImage(app: Path): Boolean {
         val result = commandOutput(listOf("/usr/bin/hdiutil", "info", "-plist"))

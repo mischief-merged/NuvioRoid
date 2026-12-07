@@ -228,6 +228,34 @@ class UpdaterNativeInstallTest {
         } finally { command("/usr/bin/hdiutil", "detach", "-force", mount.toString()) }
     }
 
+    @Test fun `system volume query accepts a regular temporary app bundle`() {
+        val app = bundle(root.resolve("regular-volume/NuvioRoid.app"), "1.1.3902", "old")
+        assertFalse(MacOsUpdateInstaller.isOnMountedDiskImage(app))
+        MacOsUpdateInstaller.requireInstalledVolume(app)
+        assertEquals("old", app.resolve("Contents/Resources/marker").readText())
+    }
+
+    @Test fun `translocated temporary app stays refused before image inspection`() {
+        val app = bundle(root.resolve("AppTranslocation/App/NuvioRoid.app"), "1.1.3902", "old")
+        val image = root.resolve("update.dmg").apply { writeText("image") }
+        var inspectedVolume = false
+        var openedImage = false
+        val result = MacOsUpdateInstaller.installVerifiedArtifact(
+            image, MacOsUpdateInstaller.computeSha256Hex(image), app,
+            appSupportDir = root.resolve("data"), backupRootDir = root.resolve("backups"), tempRoot = root.resolve("temp").createDirectories(),
+            commands = MacOsUpdateInstaller.defaultCommands().copy(
+                isOnDiskImage = { inspectedVolume = true; false },
+                attachDmg = { _, _ -> openedImage = true; Result.failure(IllegalStateException("stop")) },
+                scheduleExit = {},
+            ),
+        )
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"))
+        assertFalse(inspectedVolume)
+        assertFalse(openedImage)
+        assertEquals("old", app.resolve("Contents/Resources/marker").readText())
+    }
+
     @Test fun `default exchange command handles hostile folder names as literal arguments`() {
         val first = root.resolve("first ' \" ; $(touch escaped)\n.app").createDirectories()
         val second = root.resolve("second ' \" ; $(touch escaped)\n.app").createDirectories()
