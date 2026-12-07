@@ -4056,14 +4056,15 @@ window.playerUpdate = update => {
   }
   const nextIsPlaying = pendingIsPlaying === null ? nativeIsPlaying : pendingIsPlaying;
   const nextIsLoading = Boolean(update.loading || update.isLoading);
-  const unchanged = state.durationMs === durationMs &&
-    Math.floor(state.positionMs / 1000) === Math.floor(positionMs / 1000) &&
-    Math.floor(state.bufferedPositionMs / 1000) === Math.floor(bufferedPositionMs / 1000) &&
+  const chromeUnchanged = state.durationMs === durationMs &&
     state.isPlaying === nextIsPlaying &&
     state.isLoading === nextIsLoading &&
     state.volumeLevel === volumeLevel &&
     !audioTracksChanged &&
     !subtitleTracksChanged;
+  const unchanged = chromeUnchanged &&
+    Math.floor(state.positionMs / 1000) === Math.floor(positionMs / 1000) &&
+    Math.floor(state.bufferedPositionMs / 1000) === Math.floor(bufferedPositionMs / 1000);
   state = {
     ...state,
     durationMs,
@@ -4090,7 +4091,12 @@ window.playerUpdate = update => {
     }
   }
   if (unchanged) return;
-  renderChrome();
+  if (chromeUnchanged) {
+    setProgress(isScrubbing ? scrubPositionMs : positionMs, durationMs, bufferedPositionMs);
+    renderChapterMarks();
+  } else {
+    renderChrome();
+  }
   if ((audioTracksChanged && activeModal === "audio") ||
       (subtitleTracksChanged && activeModal === "subtitles") ||
       (nativeIsPlaying && activeModal === "chapters")) {

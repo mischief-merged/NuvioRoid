@@ -290,6 +290,9 @@ internal class NativePlayerController(
     private var lastKnownVideoSize: IntSize = IntSize.Zero
     private class VideoSizeRead(val handle: Long, val done: CountDownLatch = CountDownLatch(1))
     private var videoSizeRead: VideoSizeRead? = null
+    private var videoSizeReadHandle = 0L
+    private var lastVideoSizeReadNs = 0L
+    private var lastSnapshotIncludedVideoSize = false
     private class NativeUse { var count = 0; val idle = CountDownLatch(1) }
     private val nativeUses = mutableMapOf<Long, NativeUse>()
     @Volatile
@@ -612,6 +615,8 @@ internal class NativePlayerController(
                             handle = created
                             pending.nativeHandle = created
                             lastKnownVideoSize = IntSize.Zero
+                            videoSizeReadHandle = 0L
+                            lastSnapshotIncludedVideoSize = false
                             true
                         } else {
                             false
@@ -1306,9 +1311,16 @@ internal class NativePlayerController(
         }
     }
 
-    private fun refreshVideoSize(current: Long) {
+    private fun refreshVideoSize(current: Long, includeVideoSize: Boolean) {
         synchronized(lifecycleLock) {
             if (releaseRequested || handle != current || videoSizeRead != null) return
+            val returningToFullPlayer = includeVideoSize && !lastSnapshotIncludedVideoSize
+            lastSnapshotIncludedVideoSize = includeVideoSize
+            if (!includeVideoSize && lastKnownVideoSize != IntSize.Zero) return
+            val now = System.nanoTime()
+            if (!returningToFullPlayer && videoSizeReadHandle == current && now - lastVideoSizeReadNs < 2_000_000_000L) return
+            videoSizeReadHandle = current
+            lastVideoSizeReadNs = now
             val read = VideoSizeRead(current)
             videoSizeRead = read
             ControlsWorkers.executor.execute {
@@ -1344,43 +1356,52 @@ internal class NativePlayerController(
         awaitRead(done)
     }
 
-    private fun checkStartup(snapshot: PlayerPlaybackSnapshot) {
+    private fun checkStartup(snapshot: PlayerPlaybackSnapshot, owner: PendingSource?) {
         val now = startupNowMs()
         val offline = startupIsOffline()
         val expired = synchronized(lifecycleLock) {
             val pending = pendingSource ?: return
+            if (pending !== owner) return
             if (releaseRequested || pending.startupCompleted || pending.startupTimedOut) return
             if (!snapshot.isLoading) { pending.startupCompleted = true; return }
             val elapsed = pending.startupClock.read(now, held = !pending.startupWantsToPlay || offline)
             if (elapsed < startupTimeoutMs) return
             pending
         }
-        handle.takeIf { it != 0L }?.let { backend.setPaused(it, true) }
+        handle.takeIf { it != 0L }?.let { current ->
+            withNativeHandle(current, expired) { backend.setPaused(current, true) }
+        }
         failStartup(expired) { org.jetbrains.compose.resources.getString(Res.string.player_error_video_startup_timeout) }
     }
 
     fun snapshot(includeVideoSize: Boolean = true): PlayerPlaybackSnapshot {
+        val owner = pendingSource
         val current = handle
-        val sourceOwnsHandle = pendingSource?.let { it.nativeHandle == current } ?: true
-        val snapshot = if (current == 0L || releaseRequested || !sourceOwnsHandle) PlayerPlaybackSnapshot(isLoading = true) else runCatching {
-            val isLoading = backend.isLoading(current)
-            val isEnded = backend.isEnded(current)
-            if (includeVideoSize || lastKnownVideoSize == IntSize.Zero) refreshVideoSize(current)
-            val videoSize = lastKnownVideoSize
-            PlayerPlaybackSnapshot(
-                isLoading = isLoading,
-                isPlaying = !backend.isPaused(current) && !isLoading && !isEnded,
-                isEnded = isEnded,
-                durationMs = backend.durationMs(current),
-                positionMs = backend.positionMs(current),
-                bufferedPositionMs = backend.bufferedPositionMs(current),
-                playbackSpeed = backend.speed(current),
-                videoWidth = videoSize.width,
-                videoHeight = videoSize.height,
-            )
-        }.getOrDefault(PlayerPlaybackSnapshot(isLoading = true))
-        checkStartup(snapshot)
-        return snapshot
+        val snapshot = runCatching {
+            withNativeHandle(current, owner) {
+                if (owner != null && owner.nativeHandle != current) return@withNativeHandle PlayerPlaybackSnapshot()
+                val isLoading = backend.isLoading(current)
+                val isEnded = backend.isEnded(current)
+                refreshVideoSize(current, includeVideoSize)
+                val videoSize = lastKnownVideoSize
+                PlayerPlaybackSnapshot(
+                    isLoading = isLoading,
+                    isPlaying = !backend.isPaused(current) && !isLoading && !isEnded,
+                    isEnded = isEnded,
+                    durationMs = backend.durationMs(current),
+                    positionMs = backend.positionMs(current),
+                    bufferedPositionMs = backend.bufferedPositionMs(current),
+                    playbackSpeed = backend.speed(current),
+                    videoWidth = videoSize.width,
+                    videoHeight = videoSize.height,
+                )
+            }
+        }.getOrNull() ?: PlayerPlaybackSnapshot(isLoading = true)
+        checkStartup(snapshot, owner)
+        return synchronized(lifecycleLock) {
+            if (!releaseRequested && handle == current && pendingSource === owner) snapshot
+            else PlayerPlaybackSnapshot(isLoading = true)
+        }
     }
 
     fun releaseBeforeNavigation(onReleased: () -> Unit) {

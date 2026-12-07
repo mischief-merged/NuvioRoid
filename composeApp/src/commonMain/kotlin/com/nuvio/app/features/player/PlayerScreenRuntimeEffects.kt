@@ -414,26 +414,26 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         applyPreferredServerAudioTrack()
     }
 
-    LaunchedEffect(playbackSnapshot.isLoading, playerController, preferredAudioLanguageTargets) {
-        if (!playbackSnapshot.isLoading && playerController != null) {
+    LaunchedEffect(playbackChromeSnapshot.isLoading, playerController, preferredAudioLanguageTargets) {
+        if (!playbackChromeSnapshot.isLoading && playerController != null) {
             refreshTracks()
         }
     }
 
-    LaunchedEffect(playbackSnapshot.isLoading, playerController, playerControllerSourceUrl, activeSourceUrl) {
-        if (!playbackSnapshot.isLoading) loadChaptersIfNeeded()
+    LaunchedEffect(playbackChromeSnapshot.isLoading, playerController, playerControllerSourceUrl, activeSourceUrl) {
+        if (!playbackChromeSnapshot.isLoading) loadChaptersIfNeeded()
     }
 
     LaunchedEffect(
         playerController,
-        playbackSnapshot.isLoading,
+        playbackChromeSnapshot.isLoading,
         preferredAudioSelectionApplied,
         preferredSubtitleSelectionApplied,
         trackPreferenceRestoreApplied,
         addonSubtitles,
         isLoadingAddonSubtitles,
     ) {
-        if (playerController == null || playbackSnapshot.isLoading) {
+        if (playerController == null || playbackChromeSnapshot.isLoading) {
             return@LaunchedEffect
         }
         if (trackPreferenceRestoreApplied && preferredAudioSelectionApplied && preferredSubtitleSelectionApplied) {
@@ -470,15 +470,15 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     LaunchedEffect(
         playerController,
         playerControllerSourceUrl,
-        playbackSnapshot.isLoading,
-        playbackSnapshot.durationMs,
+        playbackChromeSnapshot.isLoading,
+        playbackChromeSnapshot.durationMs,
         activeInitialPositionMs,
         activeInitialProgressFraction,
         initialSeekApplied,
     ) {
         val controller = playerController ?: return@LaunchedEffect
         if (playerControllerSourceUrl != activeSourceUrl) return@LaunchedEffect
-        if (initialSeekApplied || playbackSnapshot.isLoading) return@LaunchedEffect
+        if (initialSeekApplied || playbackChromeSnapshot.isLoading) return@LaunchedEffect
         if (isPartySynced && PartyRepository.playback.value != null) {
             initialSeekApplied = true
             return@LaunchedEffect
@@ -489,8 +489,8 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
             ?.coerceIn(0f, 1f)
         val targetPositionMs = when {
             activeInitialPositionMs > 0L -> activeInitialPositionMs
-            progressFraction != null && playbackSnapshot.durationMs > 0L -> {
-                (playbackSnapshot.durationMs.toDouble() * progressFraction.toDouble()).toLong()
+            progressFraction != null && playbackChromeSnapshot.durationMs > 0L -> {
+                (playbackChromeSnapshot.durationMs.toDouble() * progressFraction.toDouble()).toLong()
             }
             progressFraction != null -> return@LaunchedEffect
             else -> 0L

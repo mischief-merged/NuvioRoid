@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Changed
+
+- Player controls no longer redraw with the playhead, and posters and episode cards load at the size they are shown (#124) ([#173](https://github.com/mischief-merged/NuvioRoid/pull/173)).
+
 ### Fixed
 
 - The auto-download rule dialog now names the download profile it uses and where to change it (#170) ([#172](https://github.com/mischief-merged/NuvioRoid/pull/172)).

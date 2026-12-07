@@ -233,7 +233,12 @@ internal class PlayerScreenRuntime(
     var shouldPlay by mutableStateOf(true)
     var resizeMode by mutableStateOf(playerSettingsUiState.resizeMode.supportedOnCurrentPlatform())
     var layoutSize by mutableStateOf(IntSize.Zero)
-    private var _playbackSnapshot by mutableStateOf(PlayerPlaybackSnapshot())
+    private val snapshotState = PlayerSnapshotState()
+    val playbackChromeSnapshot: PlayerPlaybackSnapshot get() = snapshotState.chrome
+    val playbackChromeSample: PlayerPlaybackSnapshot get() = snapshotState.chromeSample
+    private var _playbackSnapshot: PlayerPlaybackSnapshot
+        get() = snapshotState.snapshot
+        set(value) { snapshotState.snapshot = value }
     var playbackSnapshot: PlayerPlaybackSnapshot
         get() = _playbackSnapshot
         set(value) {
