@@ -91,10 +91,10 @@ internal class CaptionReplayOrderingTest(private val name: String, private val o
             "preseek forward sample" -> { run.position = 600; run.press(); run.sample(700, 0); run.requested(); run.sample(0); run.active(); run.sample(600) }
             "empty interval" -> { run.position = 0; run.press() }
             "rapid presses" -> {
-                repeat(15) { run.press() }
+                val requests = List(15) { run.press(); run.id }
                 val finalId = run.id
                 assertEquals(0, run.machine.window?.seekTargetMs)
-                for (oldId in 1 until finalId) { run.sample(100_500, oldId); run.requested() }
+                for (oldId in requests.dropLast(1)) { run.sample(100_500, oldId); run.requested() }
                 run.sample(0, finalId)
                 run.active()
                 run.sample(100_000, finalId)
@@ -114,6 +114,42 @@ internal class CaptionReplayOrderingTest(private val name: String, private val o
                 run.sample(0)
                 run.active()
                 run.sample(600)
+            }
+            "old cancellation after second replay" -> {
+                run.press(); val oldId = run.id
+                run.press()
+                run.sample(90_000, 0, cancelled = oldId)
+                run.requested()
+                run.sample(80_000)
+                run.active()
+                run.sample(85_000, cancelled = oldId)
+                run.active()
+                run.sample(0, 0, cancelled = run.id, playing = false)
+            }
+            "manual change before native cancellation" -> {
+                run.press(); run.hide()
+                run.sample(0, 0, cancelled = run.id)
+                run.sample(100_000)
+            }
+            "late completion after native cancellation" -> {
+                run.press()
+                run.sample(0, 0, cancelled = run.id)
+                assertEquals(CaptionReplayState.Idle, run.machine.state)
+                run.sample(90_000)
+                run.sample(100_000)
+            }
+            "different native seek before landing" -> {
+                run.press()
+                run.sample(0, 0, serial = 10, cancelled = run.id)
+                assertEquals(CaptionReplayState.Idle, run.machine.state)
+            }
+            "different native seek while ended and paused" -> {
+                run.position = 600_000
+                run.press()
+                run.sample(0, 0, serial = 10, cancelled = run.id, playing = false, ended = true)
+                assertEquals(CaptionReplayState.Idle, run.machine.state)
+                run.clock += 3_600_000
+                run.sample(0, 0, serial = 10, playing = false)
             }
             "different native seek" -> { run.press(); run.sample(90_000, serial = 10); run.sample(30_000, 0, serial = 11) }
             else -> error(ordering)
@@ -136,7 +172,8 @@ internal class CaptionReplayOrderingTest(private val name: String, private val o
                 "stale earlier replay", "stale end sample", "past duration", "last second", "pause", "stale sample after pause", "delayed landing", "visibility before landing", "visibility after landing",
                 "manual track", "replacement", "close while paused", "stop", "error", "short replay between polls",
                 "preseek forward sample", "empty interval", "rapid presses", "playing time bound before landing",
-                "playing time bound after landing", "speed bound", "fallback fresh sample", "different native seek")
+                "playing time bound after landing", "speed bound", "fallback fresh sample", "different native seek", "different native seek before landing", "different native seek while ended and paused",
+                "old cancellation after second replay", "manual change before native cancellation", "late completion after native cancellation")
             return starts.flatMapIndexed { index, start -> orders.map { arrayOf<Any>("$index $it", it, start) } }
         }
     }
@@ -162,12 +199,12 @@ private class ReplayEvents(starting: CaptionReplayChoice) {
         plan.applyTrackIndex?.let { choice = choice.copy(builtInIndex = it, addonKey = null, addonUrl = null,
             loadedExternalIndex = -1, useCustomSubtitles = false, visible = true) }
     }
-    fun sample(position: Long, id: Long = this.id, serial: Long = id, ended: Boolean = false, playing: Boolean = true, sampledAt: Long = clock) {
+    fun sample(position: Long, id: Long = this.id, serial: Long = id, ended: Boolean = false, playing: Boolean = true, sampledAt: Long = clock, cancelled: Long = 0) {
         this.position = position
         this.playing = playing
         apply(machine.sample(PlayerPlaybackSnapshot(isLoading = false, isPlaying = playing, isEnded = ended,
             positionMs = position, durationMs = 600_000, seekSerial = serial, completedReplaySeekId = id,
-            sampledAtMs = sampledAt, playbackSpeed = speed)))
+            sampledAtMs = sampledAt, playbackSpeed = speed, cancelledReplaySeekId = cancelled)))
     }
     fun end() { apply(machine.end(restore = true)) }
     fun hide() { machine.end(restore = false); choice = choice.copy(visible = false); expected = choice }

@@ -4,6 +4,7 @@ import com.nuvio.app.features.party.OwnSeek
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -177,6 +178,25 @@ class CaptionReplayLogicTest {
             planCaptionReplay(100_000, off, emptyList(), listOf("en"), null),
         )
         assertTrue(plans.all { !it.savesPreference })
+    }
+
+    @Test
+    fun aReplacementOwnerDoesNotReuseAnOldNativeRequestIdentity() {
+        val window = requireNotNull(planCaptionReplay(100_000, off, listOf(english), listOf("en"), null).window)
+        val oldOwner = CaptionReplayMachine()
+        oldOwner.request(window, PlayerPlaybackSnapshot(), needsAcknowledgement = true)
+        val oldId = requireNotNull(oldOwner.requestId)
+        val owner = CaptionReplayMachine()
+        owner.request(window, PlayerPlaybackSnapshot(), needsAcknowledgement = true)
+        val id = requireNotNull(owner.requestId)
+        assertNotEquals(oldId, id)
+        assertNull(owner.cancelSeek(oldId))
+        assertNull(owner.sample(PlayerPlaybackSnapshot(positionMs = 100_000, completedReplaySeekId = oldId,
+            cancelledReplaySeekId = oldId)))
+        assertEquals(id, owner.requestId)
+        assertEquals(off, owner.cancelSeek(id))
+        owner.restored()
+        assertEquals(CaptionReplayState.Idle, owner.state)
     }
 
 }

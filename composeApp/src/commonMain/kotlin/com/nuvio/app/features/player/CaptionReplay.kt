@@ -238,12 +238,7 @@ internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
 }
 
 internal fun PlayerScreenRuntime.endCaptionReplay(restore: Boolean) {
-    val saved = captionReplay.end(restore) ?: return
-    try {
-        restoreCaptionChoice(saved)
-    } finally {
-        captionReplay.restored()
-    }
+    applyCaptionReplayRestore(captionReplay.end(restore))
 }
 
 /** A different seek ends temporary captions before its own command is sent. */
@@ -253,7 +248,15 @@ internal fun PlayerScreenRuntime.noteUserSeekEndsCaptionReplay() {
 }
 
 internal fun PlayerScreenRuntime.advanceCaptionReplayFromPosition(positionMs: Long) {
-    val saved = captionReplay.sample(playbackSnapshot.copy(positionMs = positionMs)) ?: return
+    applyCaptionReplayRestore(captionReplay.sample(playbackSnapshot.copy(positionMs = positionMs)))
+}
+
+internal fun PlayerScreenRuntime.cancelCaptionReplaySeek(requestId: Long) {
+    applyCaptionReplayRestore(captionReplay.cancelSeek(requestId))
+}
+
+private fun PlayerScreenRuntime.applyCaptionReplayRestore(saved: CaptionReplayChoice?) {
+    if (saved == null) return
     try {
         restoreCaptionChoice(saved)
     } finally {

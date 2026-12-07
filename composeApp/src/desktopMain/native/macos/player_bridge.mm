@@ -213,7 +213,7 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (void)setResizeMode:(int)mode;
 - (long long)durationMs;
 - (long long)positionMs;
-- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial replayId:(uint64_t *)replayId;
+- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial replayId:(uint64_t *)replayId cancelledId:(uint64_t *)cancelledId;
 - (long long)bufferedPositionMs;
 - (BOOL)isLoading;
 - (BOOL)isEnded;
@@ -273,6 +273,7 @@ static NSString *NuvioPlaybackNetwork(void) {
                             speed:(double)speed;
 - (BOOL)updateCachedDuration:(double)duration
                     position:(double)position
+             positionIsValid:(BOOL)positionIsValid
               positionReadAt:(double)positionReadAt
           positionGeneration:(uint64_t)positionGeneration
                   cacheAhead:(double)cacheAhead
@@ -283,6 +284,9 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (double)activeSyncTimerIntervalSecondsForTest;
 - (BOOL)attemptedInitialFocusForTest;
 - (double)lastNowPlayingRateForTest;
+- (void)setPositionReadFailureForTest:(BOOL)failed;
+- (uint64_t)failedPositionPollsForTest;
+- (BOOL)readPositionSeconds:(double *)position from:(mpv_handle *)mpv;
 - (void)layoutControlsWebViewToBounds:(NSRect)bounds immediate:(BOOL)immediate;
 - (void)hostViewBoundsDidChange:(NSNotification *)notification;
 - (void)hostViewFrameDidChange:(NSNotification *)notification;
@@ -1362,6 +1366,9 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     uint64_t _cachedSeekSerial;
     uint64_t _requestedReplaySeekId;
     uint64_t _completedReplaySeekId;
+    uint64_t _cancelledReplaySeekId;
+    std::atomic_bool _positionReadFailureForTest;
+    std::atomic<uint64_t> _failedPositionPollsForTest;
     uint64_t _acceptedReplaySeekId;
     double _requestedReplayTargetSeconds;
     double _requestedReplayToleranceSeconds;
@@ -1448,6 +1455,8 @@ static char kPlayerUiQueueKey;
     _cachedPaused.store(!playWhenReady);
     _cachedLoading.store(true);
     _cachedEnded.store(false);
+    _positionReadFailureForTest.store(false);
+    _failedPositionPollsForTest.store(0);
     _mpvEventQueue = dispatch_queue_create("com.nuvio.desktop.mpv-events", DISPATCH_QUEUE_SERIAL);
     _mpvDrainQueue = dispatch_queue_create("com.nuvio.desktop.mpv-drain", DISPATCH_QUEUE_SERIAL);
     _mpvDrainStopped.store(false);
@@ -2240,7 +2249,13 @@ static char kPlayerUiQueueKey;
             if (self->_tracksDirty.exchange(false)) [self refreshTrackCache];
             uint64_t positionGeneration = [self cachedPositionGeneration];
             double duration = [self doubleProperty:"duration" fallback:0.0];
-            double position = [self doubleProperty:"time-pos" fallback:0.0];
+            double position = 0.0;
+            BOOL positionIsValid = [self readPositionSeconds:&position from:mpv];
+            if (!positionIsValid) {
+                if (self->_headlessForTest) self->_failedPositionPollsForTest.fetch_add(1);
+                // Display can keep the last position; a failed read is never landing proof.
+                position = [self estimatedPositionSeconds];
+            }
             double positionReadAt = CACurrentMediaTime();
             double volumeLevel = (miniMode || self->_headlessForTest) ? 1.0 : [self volume];
             double cacheAhead = [self cacheAheadSecondsForPosition:position];
@@ -2263,6 +2278,7 @@ static char kPlayerUiQueueKey;
             BOOL wasEnded = self->_cachedEnded.load();
             BOOL generationMatched = [self updateCachedDuration:duration
                                                        position:position
+                                                positionIsValid:positionIsValid
                                                  positionReadAt:positionReadAt
                                              positionGeneration:positionGeneration
                                                      cacheAhead:cacheAhead
@@ -2708,7 +2724,7 @@ static char kPlayerUiQueueKey;
     std::string seconds = std::to_string(targetSeconds);
     const char *command[] = {"seek", seconds.c_str(), "absolute+exact", NULL};
     [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime() replayId:requestId];
-    mpv_command_async(_mpv, requestId, command);
+    if (mpv_command_async(_mpv, requestId, command) < 0) [self cancelReplaySeek:requestId];
     _nowPlayingMetadataDirty = YES;
     [self updateNowPlayingWithTitle:@""
                            duration:_cachedDurationSeconds.load()
@@ -2733,7 +2749,7 @@ static char kPlayerUiQueueKey;
     std::string seconds = std::to_string((double)offsetMs / 1000.0);
     const char *command[] = {"seek", seconds.c_str(), "relative+exact", NULL};
     [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime() replayId:requestId];
-    mpv_command_async(_mpv, requestId, command);
+    if (mpv_command_async(_mpv, requestId, command) < 0) [self cancelReplaySeek:requestId];
     _nowPlayingMetadataDirty = YES;
     [self updateNowPlayingWithTitle:@""
                            duration:duration
@@ -2819,12 +2835,15 @@ static constexpr uint64_t kObserveAoUserdata = 2;
                 break;
             }
             case MPV_EVENT_COMMAND_REPLY: {
-                // Only the matching seek command may acknowledge a replay request.
+                if (event->error < 0) {
+                    [self cancelReplaySeek:event->reply_userdata];
+                    break;
+                }
                 {
                     std::lock_guard<std::mutex> guard(_cachedPositionLock);
-                    if (event->reply_userdata != 0 && event->reply_userdata == _requestedReplaySeekId && event->error >= 0) {
+                    if (event->reply_userdata != 0 && event->reply_userdata == _requestedReplaySeekId) {
                         _acceptedReplaySeekId = event->reply_userdata;
-                        // Reject property reads begun before this command's acknowledgement.
+                        // Reject property reads begun before this command's reply.
                         _cachedPositionGeneration += 1;
                     }
                 }
@@ -3060,10 +3079,10 @@ static constexpr uint64_t kObserveAoUserdata = 2;
 }
 
 - (long long)positionMs {
-    return [self positionMsForSeekSerial:NULL replayId:NULL];
+    return [self positionMsForSeekSerial:NULL replayId:NULL cancelledId:NULL];
 }
 
-- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial replayId:(uint64_t *)replayId {
+- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial replayId:(uint64_t *)replayId cancelledId:(uint64_t *)cancelledId {
     double position = 0.0;
     double stamp = 0.0;
     uint64_t serial = 0;
@@ -3073,6 +3092,7 @@ static constexpr uint64_t kObserveAoUserdata = 2;
         stamp = _cachedPositionStamp;
         serial = _cachedSeekSerial;
         if (replayId != NULL) *replayId = _completedReplaySeekId;
+        if (cancelledId != NULL) *cancelledId = _cancelledReplaySeekId;
     }
     if (!_cachedPaused.load() && !_cachedLoading.load() && !_cachedEnded.load()) {
         double maxLead = fmax(_activeSyncTimerInterval.load() * 1.25, 1.0);
@@ -3085,16 +3105,53 @@ static constexpr uint64_t kObserveAoUserdata = 2;
 }
 
 - (void)storeCachedSeekTarget:(double)seconds at:(double)stamp replayId:(uint64_t)requestId {
-    std::lock_guard<std::mutex> guard(_cachedPositionLock);
-    _requestedReplayToleranceSeconds = fmin(0.25, fmax(_cachedPositionSeconds.load() - seconds, 0.0) / 2.0);
-    _cachedPositionSeconds.store(std::isfinite(seconds) ? fmax(seconds, 0.0) : 0.0);
-    _cachedPositionStamp = stamp;
-    _cachedPositionGeneration += 1;
-    _cachedSeekSerial += 1;
-    _requestedReplaySeekId = requestId;
-    _requestedReplayTargetSeconds = seconds;
-    _acceptedReplaySeekId = 0;
-    _completedReplaySeekId = 0;
+    uint64_t cancelledId = 0;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        if (_requestedReplaySeekId != 0 && _requestedReplaySeekId != requestId) {
+            cancelledId = _requestedReplaySeekId;
+            _cancelledReplaySeekId = cancelledId;
+        }
+        _requestedReplayToleranceSeconds = fmin(0.25, fmax(_cachedPositionSeconds.load() - seconds, 0.0) / 2.0);
+        _cachedPositionSeconds.store(std::isfinite(seconds) ? fmax(seconds, 0.0) : 0.0);
+        _cachedPositionStamp = stamp;
+        _cachedPositionGeneration += 1;
+        _cachedSeekSerial += 1;
+        _requestedReplaySeekId = requestId;
+        _requestedReplayTargetSeconds = seconds;
+        _acceptedReplaySeekId = 0;
+        _completedReplaySeekId = 0;
+    }
+    if (cancelledId != 0) [self sendPlayerEvent:@"replaySeekCancelled" value:(double)cancelledId];
+}
+
+- (void)cancelReplaySeek:(uint64_t)requestId {
+    if (requestId == 0) return;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        if (_requestedReplaySeekId != requestId) return;
+        _cancelledReplaySeekId = requestId;
+        _requestedReplaySeekId = 0;
+        _acceptedReplaySeekId = 0;
+        _completedReplaySeekId = 0;
+        _cachedPositionGeneration += 1;
+    }
+    [self sendPlayerEvent:@"replaySeekCancelled" value:(double)requestId];
+}
+
+- (void)setPositionReadFailureForTest:(BOOL)failed {
+    if (_headlessForTest) _positionReadFailureForTest.store(failed);
+}
+
+- (uint64_t)failedPositionPollsForTest {
+    return _failedPositionPollsForTest.load();
+}
+
+- (BOOL)readPositionSeconds:(double *)position from:(mpv_handle *)mpv {
+    *position = NAN;
+    if (_positionReadFailureForTest.load()) return NO;
+    return mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, position) >= 0 &&
+        std::isfinite(*position) && *position >= 0.0;
 }
 
 // Capture a short landing when playback restarts, before a periodic poll can pass it.
@@ -3109,7 +3166,7 @@ static constexpr uint64_t kObserveAoUserdata = 2;
     }
     [self enqueueMpvBlock:^(mpv_handle *mpv) {
         double position = 0.0;
-        if (mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &position) < 0 || !std::isfinite(position)) return;
+        if (![self readPositionSeconds:&position from:mpv]) return;
         double stamp = CACurrentMediaTime();
         std::lock_guard<std::mutex> guard(self->_cachedPositionLock);
         if (self->_cachedPositionGeneration != generation || self->_requestedReplaySeekId != requestId ||
@@ -3223,6 +3280,7 @@ static constexpr uint64_t kObserveAoUserdata = 2;
 
 - (BOOL)updateCachedDuration:(double)duration
                     position:(double)position
+             positionIsValid:(BOOL)positionIsValid
               positionReadAt:(double)positionReadAt
           positionGeneration:(uint64_t)positionGeneration
                   cacheAhead:(double)cacheAhead
@@ -3236,11 +3294,13 @@ static constexpr uint64_t kObserveAoUserdata = 2;
     if (_cachedPositionGeneration != positionGeneration) return NO;
     _cachedLoading.store(loading);
     _cachedEnded.store(ended);
-    _cachedPositionSeconds.store(std::isfinite(position) ? fmax(position, 0.0) : 0.0);
-    _cachedPositionStamp = positionReadAt;
-    if (_acceptedReplaySeekId != 0 && _acceptedReplaySeekId == _requestedReplaySeekId &&
-        std::isfinite(position) && position <= _requestedReplayTargetSeconds + _requestedReplayToleranceSeconds) {
-        _completedReplaySeekId = _acceptedReplaySeekId;
+    if (positionIsValid) {
+        _cachedPositionSeconds.store(position);
+        _cachedPositionStamp = positionReadAt;
+        if (_acceptedReplaySeekId != 0 && _acceptedReplaySeekId == _requestedReplaySeekId &&
+            position <= _requestedReplayTargetSeconds + _requestedReplayToleranceSeconds) {
+            _completedReplaySeekId = _acceptedReplaySeekId;
+        }
     }
     _cachedSpeed.store(std::isfinite(speed) ? fmax(0.25, fmin(4.0, speed)) : 1.0);
     _cachedPaused.store(paused);
@@ -4668,6 +4728,24 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_lastNowPlayingRate
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setPositionReadFailureForTest(
+    JNIEnv *, jobject, jlong handle, jboolean failed
+) {
+    if (handle == 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player setPositionReadFailureForTest:failed == JNI_TRUE];
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_failedPositionPollsForTest(
+    JNIEnv *, jobject, jlong handle
+) {
+    if (handle == 0) return 0;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    return (jlong)[player failedPositionPollsForTest];
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_dispose(
     JNIEnv * /* env */,
     jobject /* bridge */,
@@ -4962,11 +5040,12 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionSample(
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     uint64_t serial = 0;
     uint64_t replayId = 0;
-    jlong position = [player positionMsForSeekSerial:&serial replayId:&replayId];
-    jlongArray array = env->NewLongArray(3);
+    uint64_t cancelledId = 0;
+    jlong position = [player positionMsForSeekSerial:&serial replayId:&replayId cancelledId:&cancelledId];
+    jlongArray array = env->NewLongArray(4);
     if (array == nullptr) return nullptr;
-    jlong values[3] = { position, (jlong)serial, (jlong)replayId };
-    env->SetLongArrayRegion(array, 0, 3, values);
+    jlong values[4] = { position, (jlong)serial, (jlong)replayId, (jlong)cancelledId };
+    env->SetLongArrayRegion(array, 0, 4, values);
     return array;
 }
 

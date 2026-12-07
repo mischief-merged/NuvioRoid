@@ -104,6 +104,8 @@ internal object NativePlayerBridge {
     external fun activeSyncTimerIntervalSecondsForTest(handle: Long): Double
     external fun attemptedInitialFocusForTest(handle: Long): Boolean
     external fun lastNowPlayingRateForTest(handle: Long): Double
+    external fun setPositionReadFailureForTest(handle: Long, failed: Boolean)
+    external fun failedPositionPollsForTest(handle: Long): Long
 
     /**
      * macOS only. Takes 32 by 32 grey pictures of the local video [path] at [fractions] of its duration

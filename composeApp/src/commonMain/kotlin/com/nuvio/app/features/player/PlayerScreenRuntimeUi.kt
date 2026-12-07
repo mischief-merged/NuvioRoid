@@ -1474,6 +1474,7 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
     captionReplayBeforeSubtitleEvent(type)
     when (type) {
         "playbackStopped" -> endCaptionReplay(restore = true)
+        "replaySeekCancelled" -> cancelCaptionReplaySeek(value.toLong())
         "tracksChanged" -> refreshTracks()
         "cursorActivity" -> {
             if (!playerControlsLocked && !args.isMinimized) {

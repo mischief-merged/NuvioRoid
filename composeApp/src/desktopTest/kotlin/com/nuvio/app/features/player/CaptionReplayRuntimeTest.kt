@@ -636,6 +636,49 @@ class CaptionReplayRuntimeTest {
         }
     }
 
+    @Test
+    fun nativeCancellationRestoresAPendingReplayOnceWithoutSpendingPausedTime() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        val id = requireNotNull(runtime.captionReplay.requestId)
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.SeekRequested)
+        assertTrue(runtime.handlePlayerControlsEvent("replaySeekCancelled", id.toDouble()))
+        assertTrue(runtime.handlePlayerControlsEvent("replaySeekCancelled", id.toDouble()))
+        runtime.landedSample(90_000)
+        assertEquals(CaptionReplayState.Idle, runtime.captionReplay.state)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(4, -1), controller.subtitleSelections)
+        assertEquals(listOf(true, false), controller.visibility)
+        assertNull(PlayerTrackPreferenceStorage.load(contentId))
+    }
+
+    @Test
+    fun anOldNativeCancellationCannotEndANewerReplayOrUndoAManualHide() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        val oldId = requireNotNull(runtime.captionReplay.requestId)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        val id = requireNotNull(runtime.captionReplay.requestId)
+        runtime.handlePlayerControlsEvent("replaySeekCancelled", oldId.toDouble())
+        assertEquals(id, runtime.captionReplay.requestId)
+        runtime.landedSample(80_000)
+        runtime.handlePlayerControlsEvent("replaySeekCancelled", oldId.toDouble())
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.WindowActive)
+        runtime.handlePlayerControlsEvent("toggleSubtitles", 0.0)
+        runtime.handlePlayerControlsEvent("replaySeekCancelled", id.toDouble())
+        assertEquals(CaptionReplayState.Idle, runtime.captionReplay.state)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(4), controller.subtitleSelections)
+        assertNull(PlayerTrackPreferenceStorage.load(contentId))
+    }
+
     private fun PlayerScreenRuntime.landedSample(positionMs: Long) {
         val controller = playerController as RecordingController
         val id = controller.replayRequests.lastOrNull() ?: playbackSnapshot.completedReplaySeekId

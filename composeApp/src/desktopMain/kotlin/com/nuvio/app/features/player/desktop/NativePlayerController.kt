@@ -1398,6 +1398,7 @@ internal class NativePlayerController(
                     videoHeight = videoSize.height,
                     seekSerial = sample.getOrElse(1) { 0L },
                     completedReplaySeekId = sample.getOrElse(2) { 0L },
+                    cancelledReplaySeekId = sample.getOrElse(3) { 0L },
                     sampledAtMs = sampledAtMs,
                 )
             }

@@ -1,6 +1,10 @@
 package com.nuvio.app.features.player.desktop
 
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
+import com.nuvio.app.features.player.CaptionReplayMachine
+import com.nuvio.app.features.player.CaptionReplayState
+import com.nuvio.app.features.player.CaptionReplayWindow
+import com.nuvio.app.features.player.CaptionReplayChoice
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -62,4 +66,92 @@ class CaptionReplayNativeSeekTest {
             media.delete()
         }
     }
+
+    @Test
+    fun failed_position_polls_cannot_confirm_a_replay_or_replace_the_playhead_with_zero() = withNativePlayer { controller, handle ->
+        controller.seekTo(1_600)
+        awaitNative { controller.snapshot().positionMs >= 1_500 }
+        NativePlayerBridge.setPositionReadFailureForTest(handle, true)
+        val before = NativePlayerBridge.failedPositionPollsForTest(handle)
+        controller.seekToForCaptionReplay(600, 71)
+        awaitNative { NativePlayerBridge.failedPositionPollsForTest(handle) >= before + 2 }
+        val failedRead = controller.snapshot()
+        assertEquals(0, failedRead.completedReplaySeekId)
+        assertTrue(failedRead.positionMs >= 500, "an unavailable position must keep the last valid playhead")
+        NativePlayerBridge.setPositionReadFailureForTest(handle, false)
+        awaitNative { controller.snapshot().completedReplaySeekId == 71L }
+    }
+
+    @Test
+    fun native_cancellation_reaches_a_pending_owner_while_paused_and_keeps_newer_requests() = withNativePlayer { controller, handle ->
+        NativePlayerBridge.setPositionReadFailureForTest(handle, true)
+        val owner = CaptionReplayMachine()
+        val saved = CaptionReplayChoice(builtInIndex = 0, visible = false, delayMs = 250, styleStamp = "serif")
+        val choice = java.util.concurrent.atomic.AtomicReference(saved.copy(visible = true))
+        val cancellations = java.util.concurrent.LinkedBlockingQueue<Long>()
+        var firstId = 0L
+        var secondId = 0L
+        onWindowThread {
+            controller.setControlCallbacks(onAction = { false }, onScrubChange = { false }, onScrubFinished = { false },
+                onEvent = { type, value ->
+                    if (type == "replaySeekCancelled") {
+                        val id = value.toLong()
+                        owner.cancelSeek(id)?.let { choice.set(it); owner.restored() }
+                        cancellations.offer(id)
+                        true
+                    } else false
+                })
+            val window = CaptionReplayWindow(saved, restoreAtPositionMs = 1_600, temporaryTrackIndex = 0, seekTargetMs = 600)
+            owner.request(window, controller.snapshot(), needsAcknowledgement = true)
+            firstId = requireNotNull(owner.requestId)
+            controller.seekToForCaptionReplay(600, firstId)
+            owner.request(window.copy(seekTargetMs = 0), controller.snapshot(), needsAcknowledgement = true)
+            secondId = requireNotNull(owner.requestId)
+            controller.seekToForCaptionReplay(0, secondId)
+        }
+        assertEquals(firstId, cancellations.poll(5, TimeUnit.SECONDS))
+        onWindowThread { assertEquals(secondId, owner.requestId) }
+        // This is the same native seek path used by play-at-end and media keys.
+        controller.seekTo(0)
+        assertEquals(secondId, cancellations.poll(5, TimeUnit.SECONDS))
+        onWindowThread { assertEquals(CaptionReplayState.Idle, owner.state) }
+        assertEquals(saved, choice.get())
+        assertEquals(secondId, controller.snapshot().cancelledReplaySeekId)
+        assertFalse(controller.snapshot().isPlaying)
+    }
+
+    private fun onWindowThread(block: () -> Unit) {
+        javax.swing.SwingUtilities.invokeAndWait { block() }
+    }
+
+    private fun withNativePlayer(test: (NativePlayerController, Long) -> Unit) {
+        assumeTrue(DesktopHostOs.current == DesktopHostOs.MACOS)
+        val media = Files.createTempFile("caption-replay-order-", ".mkv").toFile()
+        writePlayerMetadataFixture(media)
+        val disposed = CountDownLatch(1)
+        val nativeHandle = java.util.concurrent.atomic.AtomicLong()
+        val backend = object : NativePlayerBackend by RealNativePlayerBackend {}
+        val controller = NativePlayerController(NativePlayerHost(), backend = backend,
+            nativeCreate = { _, source, headers, play, position, _, _, _, _, sink ->
+                NativePlayerBridge.createHeadlessMacosForTest(source, headers, play, position, true, sink).also(nativeHandle::set)
+            },
+            nativeDispose = { RealNativePlayerBackend.dispose(it); disposed.countDown() },
+            isHostDisplayable = { true }, resolveHostView = { 1L }, startupIsOffline = { false })
+        try {
+            controller.attach(media.toURI().toString(), emptyMap(), false, 0L, 2, false) { if (it != null) error(it) }
+            awaitNative { !controller.snapshot().isLoading && controller.snapshot().durationMs > 0 }
+            test(controller, nativeHandle.get())
+        } finally {
+            controller.dispose()
+            assertTrue(disposed.await(5, TimeUnit.SECONDS))
+            media.delete()
+        }
+    }
+
+    private fun awaitNative(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+        while (!condition() && System.nanoTime() < deadline) Thread.sleep(10)
+        assertTrue(condition())
+    }
+
 }

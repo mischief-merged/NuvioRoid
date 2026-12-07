@@ -1,7 +1,9 @@
 package com.nuvio.app.features.player
 
 import kotlin.time.TimeSource
+import kotlinx.atomicfu.atomic
 
+private val captionReplaySeekIds = atomic(0L)
 private val captionSampleOrigin = TimeSource.Monotonic.markNow()
 internal fun playerSampleTimeMs(): Long = captionSampleOrigin.elapsedNow().inWholeMilliseconds
 
@@ -20,7 +22,6 @@ internal sealed interface CaptionReplayState {
 internal class CaptionReplayMachine(private val nowMs: () -> Long = ::playerSampleTimeMs) {
     var state: CaptionReplayState = CaptionReplayState.Idle
         private set
-    private var nextId = 0L
     private var elapsedPlaybackMs = 0.0
     private var limitMs = 0L
     private var lastTimeMs = nowMs()
@@ -43,7 +44,7 @@ internal class CaptionReplayMachine(private val nowMs: () -> Long = ::playerSamp
         check(state !is CaptionReplayState.Restoring)
         if (window == null) { state = CaptionReplayState.Idle; return }
         val clamped = window.copy(restoreAtPositionMs = playableCaptionPosition(window.restoreAtPositionMs, snapshot.durationMs))
-        state = CaptionReplayState.SeekRequested(clamped, ++nextId, nowMs(), needsAcknowledgement)
+        state = CaptionReplayState.SeekRequested(clamped, captionReplaySeekIds.incrementAndGet(), nowMs(), needsAcknowledgement)
         elapsedPlaybackMs = 0.0
         // A bounded amount of playing time also covers a failed seek or a frozen playhead.
         limitMs = (clamped.restoreAtPositionMs - clamped.seekTargetMs).coerceAtLeast(1) + 1_000
@@ -63,6 +64,7 @@ internal class CaptionReplayMachine(private val nowMs: () -> Long = ::playerSamp
 
     fun sample(snapshot: PlayerPlaybackSnapshot): CaptionReplayChoice? {
         val window = window ?: return null
+        cancelSeek(snapshot.cancelledReplaySeekId)?.let { return it }
         val sampleTimeMs = snapshot.sampledAtMs.takeIf { it > 0 } ?: nowMs()
         // A delayed poll must not replace a newer pause or charge paused time as playing.
         if (sampleTimeMs < lastTimeMs) return null
@@ -100,6 +102,16 @@ internal class CaptionReplayMachine(private val nowMs: () -> Long = ::playerSamp
         }
         return if (snapshot.isEnded || snapshot.positionMs >= mark ||
             (snapshot.durationMs > 0 && snapshot.positionMs >= snapshot.durationMs)) end(restore = true) else null
+    }
+
+    /** A native terminal outcome belongs to a request, regardless of whether it landed. */
+    fun cancelSeek(requestId: Long): CaptionReplayChoice? {
+        val ownedId = when (val current = state) {
+            is CaptionReplayState.SeekRequested -> current.id
+            is CaptionReplayState.WindowActive -> current.id
+            else -> return null
+        }
+        return if (requestId == ownedId) end(restore = true) else null
     }
 
     fun end(restore: Boolean): CaptionReplayChoice? {

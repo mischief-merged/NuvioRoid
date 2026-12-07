@@ -312,6 +312,8 @@ data class PlayerPlaybackSnapshot(
     val seekSerial: Long = 0,
     /** The identity acknowledged by this seek's command reply, never a different seek's serial. */
     val completedReplaySeekId: Long = 0,
+    /** Explicit cancellation of this request, independent of polling serials or window phase. */
+    val cancelledReplaySeekId: Long = 0,
     val sampledAtMs: Long = 0,
 )
 
