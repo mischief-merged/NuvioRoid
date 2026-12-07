@@ -9,6 +9,8 @@ import com.nuvio.app.features.membership.MemberAssetStorage
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.storage.storage
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -58,8 +61,18 @@ internal fun availableAvatarCatalog(
 ): List<AvatarCatalogItem> = standardCatalog + if (hasMemberAccess) memberCatalog else emptyList()
 
 object AvatarRepository {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scopeLock = SynchronizedObject()
+    private var scopeJob = SupervisorJob()
+    private var scope = CoroutineScope(scopeJob + Dispatchers.Default)
+    private val catalogLock = SynchronizedObject()
+    private var catalogGeneration = 0L
     private val log = Logger.withTag("AvatarRepository")
+
+    /**
+     * Test seam. Runs after a catalog payload is built and before that payload is written.
+     * The number is the catalog generation the payload belongs to.
+     */
+    internal var beforeAvatarPayloadSaveForTest: ((Long, String) -> Unit)? = null
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val _avatars = MutableStateFlow<List<AvatarCatalogItem>>(emptyList())
@@ -139,71 +152,98 @@ object AvatarRepository {
     }
 
     private fun ensureMemberAccessObserver() {
-        if (accessObserverStarted) return
-        accessObserverStarted = true
         MemberAccessRepository.ensureStarted()
-        hasMemberAccess = MemberAccessRepository.access.value.entitlements
-            .includes(CosmeticEntitlement.PROFILE_AVATARS)
-        publishCatalog()
-        if (hasMemberAccess) scope.launch { fetchMemberCatalog() }
-        scope.launch {
+        val observedScope = synchronized(catalogLock) {
+            if (accessObserverStarted) return
+            accessObserverStarted = true
+            hasMemberAccess = MemberAccessRepository.access.value.entitlements
+                .includes(CosmeticEntitlement.PROFILE_AVATARS)
+            publishCatalog()
+            scope
+        }
+        if (hasMemberAccess) observedScope.launch { fetchMemberCatalog() }
+        observedScope.launch {
             MemberAccessRepository.access.collectLatest { access ->
                 val nextAccess = access.entitlements.includes(CosmeticEntitlement.PROFILE_AVATARS)
-                if (nextAccess == hasMemberAccess) return@collectLatest
-                hasMemberAccess = nextAccess
-                if (nextAccess) {
-                    fetchMemberCatalog()
-                } else {
-                    publishCatalog()
+                val changed = synchronized(catalogLock) {
+                    if (nextAccess == hasMemberAccess) return@synchronized false
+                    hasMemberAccess = nextAccess
+                    if (!nextAccess) publishCatalog()
+                    true
                 }
+                if (changed && nextAccess) fetchMemberCatalog()
             }
         }
     }
 
     private suspend fun fetchStandardCatalog() {
-        if (standardFetchInFlight) return
-        standardFetchInFlight = true
+        val generation = synchronized(catalogLock) {
+            if (standardFetchInFlight) return
+            standardFetchInFlight = true
+            catalogGeneration
+        }
         try {
             val result = SupabaseProvider.publicClient.postgrest.rpc("get_avatar_catalog")
             val items = result.decodeList<AvatarCatalogItem>()
-            standardCatalog = items.filter { it.isActive }.sortedWith(
+            val filtered = items.filter { it.isActive }.sortedWith(
                 compareBy({ it.category }, { it.sortOrder }),
             )
-            standardLoaded = true
-            lastStandardRefresh = TimeSource.Monotonic.markNow()
-            publishCatalog()
-            saveCachedCatalog()
+            val accepted = synchronized(catalogLock) {
+                if (generation != catalogGeneration) return@synchronized false
+                standardCatalog = filtered
+                standardLoaded = true
+                lastStandardRefresh = TimeSource.Monotonic.markNow()
+                publishCatalog()
+                true
+            }
+            if (accepted) saveCachedCatalog(generation)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             log.e(error) { "Failed to fetch avatar catalog" }
         } finally {
-            standardFetchInFlight = false
+            synchronized(catalogLock) {
+                if (generation == catalogGeneration) standardFetchInFlight = false
+            }
         }
     }
 
     private suspend fun fetchMemberCatalog() {
-        if (memberFetchInFlight) return
-        memberFetchInFlight = true
+        val generation = synchronized(catalogLock) {
+            if (memberFetchInFlight) return
+            memberFetchInFlight = true
+            catalogGeneration
+        }
         try {
             val remote = SupabaseProvider.client.postgrest
                 .rpc("get_member_profile_avatar_catalog")
                 .decodeList<MemberAvatarCatalogItem>()
-            lastMemberRefresh = TimeSource.Monotonic.markNow()
-            memberCatalogMetadata = remote
-            saveCachedCatalog()
-            memberCatalog = coroutineScope {
+            val accepted = synchronized(catalogLock) {
+                if (generation != catalogGeneration) return@synchronized false
+                lastMemberRefresh = TimeSource.Monotonic.markNow()
+                memberCatalogMetadata = remote
+                true
+            }
+            if (!accepted) return
+            saveCachedCatalog(generation)
+            val loaded = coroutineScope {
                 remote.map { item ->
                     async { loadMemberAvatar(item) }
                 }.awaitAll().filterNotNull()
             }.sortedWith(compareBy({ it.category }, { it.sortOrder }))
-            publishCatalog()
+            synchronized(catalogLock) {
+                if (generation != catalogGeneration) return@synchronized
+                memberCatalog = loaded
+                publishCatalog()
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             log.w(error) { "Unable to load supporter avatar catalog" }
         } finally {
-            memberFetchInFlight = false
+            synchronized(catalogLock) {
+                if (generation == catalogGeneration) memberFetchInFlight = false
+            }
         }
     }
 
@@ -248,15 +288,54 @@ object AvatarRepository {
             memberOnly = true,
         )
 
-    private fun saveCachedCatalog() {
-        AvatarStorage.savePayload(
+    private fun saveCachedCatalog(generation: Long) {
+        val payload = synchronized(catalogLock) {
+            if (generation != catalogGeneration) return
             json.encodeToString(
                 StoredAvatarCatalogPayload(
                     items = standardCatalog,
                     memberItems = memberCatalogMetadata,
                 ),
-            ),
-        )
+            )
+        }
+        beforeAvatarPayloadSaveForTest?.invoke(generation, payload)
+        AvatarStorage.savePayload(payload, generation)
+    }
+
+    /** True only when [generation] is still the catalog this save may write. */
+    internal fun saveStillCurrent(generation: Long): Boolean = synchronized(catalogLock) {
+        generation >= 0L && generation == catalogGeneration
+    }
+
+    internal fun resetForTest() {
+        val previous = synchronized(scopeLock) {
+            scopeJob.also {
+                scopeJob = SupervisorJob()
+                scope = CoroutineScope(scopeJob + Dispatchers.Default)
+            }
+        }
+        previous.cancel()
+        synchronized(catalogLock) {
+            catalogGeneration += 1L
+            clearCatalogLocked()
+        }
+        runBlocking { previous.join() }
+        synchronized(catalogLock) { clearCatalogLocked() }
+    }
+
+    private fun clearCatalogLocked() {
+        standardCatalog = emptyList()
+        memberCatalog = emptyList()
+        memberCatalogMetadata = emptyList()
+        standardLoaded = false
+        cacheHydrated = false
+        accessObserverStarted = false
+        standardFetchInFlight = false
+        memberFetchInFlight = false
+        hasMemberAccess = false
+        lastStandardRefresh = null
+        lastMemberRefresh = null
+        _avatars.value = emptyList()
     }
 
     private fun publishCatalog() {

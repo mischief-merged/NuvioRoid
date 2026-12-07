@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- The account data lifecycle tests no longer fail at random (#162) ([#171](https://github.com/mischief-merged/NuvioRoid/pull/171)).
+
 ## [1.1.39.2] - 2026-12-05
 
 ### Added

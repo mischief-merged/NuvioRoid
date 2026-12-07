@@ -51,6 +51,7 @@ object ServerConnectionController {
     private val _state = MutableStateFlow(ServerConnectionUiState())
     val state: StateFlow<ServerConnectionUiState> = _state.asStateFlow()
     private var discoveryJob: Job? = null
+    private var switchJob: Job? = null
 
     fun discover(url: String) {
         if (_state.value.isDiscovering || _state.value.isSwitching) return
@@ -120,7 +121,7 @@ object ServerConnectionController {
         mobileSave: () -> Boolean,
     ) {
         if (_state.value.isSwitching) return
-        scope.launch {
+        switchJob = scope.launch {
             _state.update { it.copy(isSwitching = true, failure = null, switchFailure = null) }
             try {
                 when (
@@ -153,5 +154,17 @@ object ServerConnectionController {
                 _state.update { it.copy(isSwitching = false, switchFailure = ServerSwitchFailure.Restart) }
             }
         }
+    }
+
+    internal suspend fun resetForTest() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        val switching = switchJob
+        switchJob = null
+        switching?.cancel()
+        switching?.join()
+        _state.value = ServerConnectionUiState(
+            activeServer = ServerConfigurationRepository.active.value,
+        )
     }
 }

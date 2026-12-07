@@ -33,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -142,10 +143,20 @@ object LibraryRepository {
     }
 
     fun clearLocalState() {
+        detachLocalState()
+    }
+
+    internal suspend fun resetForTest() {
+        detachLocalState()?.join()
+    }
+
+    private fun detachLocalState(): Job? {
         val transition = synchronized(loadLock) { localState.reset() }
-        transition.detachedPushJob?.cancel()
+        val job = transition.detachedPushJob
+        job?.cancel()
         TrackingProviderRegistry.libraryProviders().forEach(TrackingLibraryProvider::clearLocalState)
         _uiState.value = LibraryUiState()
+        return job
     }
 
     internal fun runAccountStorageWipe(wipeStorage: () -> Unit) {
