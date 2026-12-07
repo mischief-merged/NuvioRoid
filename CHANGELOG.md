@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- The auto-download rule dialog now names the download profile it uses and where to change it (#170) ([#172](https://github.com/mischief-merged/NuvioRoid/pull/172)).
 - The account data lifecycle tests no longer fail at random (#162) ([#171](https://github.com/mischief-merged/NuvioRoid/pull/171)).
 
 ## [1.1.39.2] - 2026-12-05
