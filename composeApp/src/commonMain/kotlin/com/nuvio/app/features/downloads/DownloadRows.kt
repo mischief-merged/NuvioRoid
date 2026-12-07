@@ -2,6 +2,8 @@ package com.nuvio.app.features.downloads
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
 import com.nuvio.app.core.ui.NuvioTokens
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.gradientMask
 import com.nuvio.app.core.ui.nuvio
@@ -192,6 +195,7 @@ private fun DownloadRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Space.s4))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12),
         verticalAlignment = Alignment.CenterVertically,
@@ -230,7 +234,7 @@ private fun TransferButton(
     onClick: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
-    IconButton(onClick = onClick) {
+    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
         if (item.status == DownloadStatus.Failed) {
             Icon(
                 imageVector = Icons.Rounded.Refresh,
@@ -296,7 +300,7 @@ private fun TransferButton(
 
 @Composable
 private fun MoreActionsButton(onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
+    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
         Icon(
             imageVector = Icons.Rounded.MoreVert,
             contentDescription = stringResource(Res.string.details_actions_menu_label),

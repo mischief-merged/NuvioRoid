@@ -158,6 +158,7 @@ object ControllerManager {
 
     /** Marks spatial navigation as active without enabling controller-only hint UI. */
     fun notifyNavigationInput(): Boolean {
+        KeyboardFocus.arm()
         lastControllerInputEpochMs = System.currentTimeMillis()
         val transitioned = !_isNavigationActive.value
         if (transitioned) {
@@ -180,6 +181,7 @@ object ControllerManager {
     }
 
     fun forceDeactivateController() {
+        KeyboardFocus.disarm()
         ControllerFocusEngine.resumeSpatialFocus()
         if (_isControllerActive.value) {
             _isControllerActive.value = false

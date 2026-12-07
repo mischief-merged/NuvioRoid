@@ -18,11 +18,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.nuvio.app.core.ui.NuvioSectionLabel
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioTokens
@@ -114,6 +117,7 @@ internal fun AutoDownloadSection(
                 // and the action says what pressing it does.
                 modifier = Modifier
                     .fillMaxWidth()
+                    .nuvioFocusBorder(RoundedCornerShape(8.dp))
                     .clickable(onClickLabel = actionLabel, role = Role.Button) { ruleToEdit = profileId to rule.key }
                     .padding(vertical = NuvioTokens.Space.s6),
                 verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s2),

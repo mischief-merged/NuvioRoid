@@ -168,7 +168,9 @@ fun DetailActionButtons(
                 Spacer(modifier = Modifier.width(10.dp))
                 OutlinedButton(
                     onClick = streamInsteadAction.onClick,
-                    modifier = Modifier.height(buttonHeight),
+                    modifier = Modifier
+                        .height(buttonHeight)
+                        .nuvioFocusBorder(playShape),
                     shape = playShape,
                     border = BorderStroke(
                         width = 1.dp,

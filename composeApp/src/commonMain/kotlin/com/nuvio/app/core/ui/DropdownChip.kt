@@ -80,6 +80,7 @@ fun NuvioDropdownChip(
                 .then(
                     if (enabled) {
                         Modifier
+                            .nuvioFocusBorder(tokens.shapes.compactCard)
                             .clickable { isSheetVisible = true }
                             .controllerFocusable(
                                 id = focusId ?: "dropdown_chip_$title",

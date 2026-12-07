@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
@@ -53,6 +54,7 @@ import com.nuvio.app.core.ui.NuvioSectionLabel
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.details.components.audioLanguageLabel
 import com.nuvio.app.features.details.components.batchQualityLabel
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
@@ -1139,7 +1141,7 @@ private fun TripDownloadingRow(
                 color = tokens.colors.textSecondary,
             )
         }
-        IconButton(onClick = onPause) {
+        IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
             Icon(imageVector = Icons.Rounded.Pause, contentDescription = pauseDescription)
         }
     }
@@ -1178,12 +1180,12 @@ private fun TripPausedRow(
         }
         if (item.pausedByConnection) {
             val pauseDescription = stringResource(Res.string.downloads_pause_description, name)
-            IconButton(onClick = onPause) {
+            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
                 Icon(imageVector = Icons.Rounded.Pause, contentDescription = pauseDescription)
             }
         } else {
             val resumeDescription = stringResource(Res.string.downloads_resume_description, name)
-            IconButton(onClick = onResume) {
+            IconButton(onClick = onResume, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
                 Icon(imageVector = Icons.Rounded.PlayArrow, contentDescription = resumeDescription)
             }
         }
@@ -1391,6 +1393,7 @@ private fun TripTitleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(8.dp))
             .clickable(onClickLabel = actionLabel, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = actionLabel }
             .padding(horizontal = NuvioTokens.Space.s14, vertical = 8.dp),

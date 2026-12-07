@@ -109,6 +109,7 @@ fun MenuItem(
             .padding(horizontal = NuvioTokens.Space.s8)
             .clip(tokens.shapes.compactCard)
             .background(if (selected) tokens.colors.accent.copy(alpha = tokens.opacity.hover) else Color.Transparent)
+            .nuvioFocusBorder(tokens.shapes.compactCard)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(NuvioTokens.Space.s12),
         horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12),

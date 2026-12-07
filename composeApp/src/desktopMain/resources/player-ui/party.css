@@ -348,8 +348,9 @@
 .party-icon-button:focus-visible,
 .party-switch-row:focus-visible,
 .party-open-seat-row:focus-visible {
-  outline: 2px solid var(--theme-focus);
+  outline: 2px solid #f4f7fb;
   outline-offset: 2px;
+  box-shadow: 0 0 0 2px #0b0c10;
 }
 
 .party-spinner {
@@ -895,8 +896,9 @@
 .party-chat-new:focus-visible,
 .party-chat-send:focus-visible,
 .party-chat-failed:focus-visible {
-  outline: 2px solid var(--theme-focus);
+  outline: 2px solid #f4f7fb;
   outline-offset: 2px;
+  box-shadow: 0 0 0 2px #0b0c10;
 }
 
 .party-body:not([hidden]),

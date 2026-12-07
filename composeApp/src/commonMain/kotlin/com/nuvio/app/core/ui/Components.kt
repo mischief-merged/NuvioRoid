@@ -267,7 +267,9 @@ fun NuvioActionLabel(
         text = text,
         modifier = modifier.then(
             if (onClick != null) {
-                Modifier.clickable(onClick = onClick)
+                Modifier
+                    .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.sm))
+                    .clickable(onClick = onClick)
             } else {
                 Modifier
             }
@@ -389,7 +391,9 @@ fun NuvioInputField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .nuvioFocusBorder(shape)
+            .fillMaxWidth(),
         singleLine = true,
         shape = shape,
         placeholder = {
