@@ -37,6 +37,8 @@ static bool throwsCentre, throwsSettings, throwsRequest, throwsPost;
 static void (^settingsReply)(UNNotificationSettings *);
 static void (^permissionReply)(BOOL, NSError *);
 static bool wrongThread;
+static std::atomic<bool> blockBundleLookup{false}, lookupEntered{false}, releaseLookup{false};
+static std::atomic<bool> lookupOnMain{false}, mainMarker{false}, mainWasResponsive{false};
 static void checkThread() { if (![NSThread isMainThread]) wrongThread = true; }
 @interface NotificationProbeSettings : NSObject
 @property UNAuthorizationStatus authorizationStatus;
@@ -85,7 +87,14 @@ static void checkThread() { if (![NSThread isMainThread]) wrongThread = true; }
 @end
 static id currentApplication(id, SEL) { return runningProcess; }
 static id mainBundle(id, SEL) { return processBundle; }
-static id registered(id, SEL, NSString *) { checkThread(); return registeredURL; }
+static id registered(id, SEL, NSString *) {
+    if (blockBundleLookup) {
+        lookupOnMain = [NSThread isMainThread];
+        lookupEntered = true;
+        while (!releaseLookup) std::this_thread::yield();
+    }
+    return registeredURL;
+}
 static JavaVM fakeVm;
 static JNIEnv fakeEnv;
 static jint getVm(JNIEnv *, JavaVM **vm) { *vm = &fakeVm; return JNI_OK; }
@@ -112,7 +121,20 @@ static void pumpUntil(const std::atomic<bool>& done) {
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
     if (!done) @throw [NSException exceptionWithName:@"QueueTimeout" reason:nil userInfo:nil];
 }
-#define INSTALL() Java_com_nuvio_app_features_downloads_MacDownloadNotifications_install(&fakeEnv, nullptr, (jobject)1)
+static jboolean installFromWorker() {
+    std::atomic<bool> done{false};
+    jboolean result = JNI_FALSE;
+    std::thread worker([&] {
+        @autoreleasepool {
+            result = Java_com_nuvio_app_features_downloads_MacDownloadNotifications_install(&fakeEnv, nullptr, (jobject)1);
+        }
+        done = true;
+    });
+    pumpUntil(done);
+    worker.join();
+    return result;
+}
+#define INSTALL() installFromWorker()
 #define STOP() Java_com_nuvio_app_features_downloads_MacDownloadNotifications_uninstall(&fakeEnv, nullptr)
 #define ASK() Java_com_nuvio_app_features_downloads_MacDownloadNotifications_requestAuthorization(&fakeEnv, nullptr, (jstring)1)
 #define POST() Java_com_nuvio_app_features_downloads_MacDownloadNotifications_post(&fakeEnv, nullptr, (jstring)1, (jstring)1, (jstring)1)
@@ -144,6 +166,25 @@ int main(int argc, char **argv) {
             method_setImplementation(class_getClassMethod([NSRunningApplication class], @selector(currentApplication)), (IMP)currentApplication);
             method_setImplementation(class_getClassMethod([NSBundle class], @selector(mainBundle)), (IMP)mainBundle);
             method_setImplementation(class_getInstanceMethod([NSWorkspace class], @selector(URLForApplicationWithBundleIdentifier:)), (IMP)registered);
+            if (mode == "bundle-lookup") {
+                blockBundleLookup = true;
+                std::thread observer([] {
+                    while (!lookupEntered) std::this_thread::yield();
+                    dispatch_async(dispatch_get_main_queue(), ^{ mainMarker = true; });
+                    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                    while (!mainMarker && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+                    mainWasResponsive = mainMarker.load();
+                    releaseLookup = true;
+                });
+                bool installed = INSTALL();
+                observer.join();
+                STOP();
+                return installed && mainWasResponsive && !lookupOnMain && !wrongThread && references == 0 ? 0 : 19;
+            }
+            if (mode == "main-install") {
+                if (Java_com_nuvio_app_features_downloads_MacDownloadNotifications_install(&fakeEnv, nullptr, (jobject)1) || calls || references) return 20;
+                STOP(); return 0;
+            }
             if (mode == "wrong-process") {
                 process.bundleURL = [NSURL fileURLWithPath:@"/different/Probe.app"];
                 if (INSTALL() || calls || references) return 16;
@@ -167,6 +208,16 @@ int main(int argc, char **argv) {
             }
             reply(UNAuthorizationStatusNotDetermined);
             auto oldSettings = settingsReply;
+            if (mode == "permission-in-flight") {
+                bool first = ASK(), second = ASK();
+                if (!first || second || requests != 1 ||
+                    !Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorizationRequestPending(&fakeEnv, nullptr)) return 17;
+                permissionReply(YES, nil);
+                if (ASK() || Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorizationRequestPending(&fakeEnv, nullptr) ||
+                    Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorization(&fakeEnv, nullptr) != 2) return 18;
+                POST(); STOP();
+                return posts == 1 && references == 0 && !wrongThread ? 0 : 21;
+            }
             if (mode == "permission-error") {
                 ASK();
                 if (requests != 1) return 6;

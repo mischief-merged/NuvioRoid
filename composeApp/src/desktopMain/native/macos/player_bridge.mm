@@ -6086,6 +6086,12 @@ static void refreshDownloadNotificationAuthorization(std::shared_ptr<DownloadNot
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_install(JNIEnv *env, jobject, jobject listener) {
     if (!listener || downloadNotificationClosing) return JNI_FALSE;
+    // Bundle and registration lookups belong to the caller's worker, never the main queue.
+    if ([NSThread isMainThread]) { downloadNotificationAuthorization = 3; return JNI_FALSE; }
+    bool bundled = false;
+    @autoreleasepool { bundled = hasDownloadNotificationBundle(); }
+    if (!bundled) { downloadNotificationAuthorization = 3; return JNI_FALSE; }
+    if (downloadNotificationClosing) return JNI_FALSE;
     auto session = std::make_shared<DownloadNotificationSession>();
     if (env->GetJavaVM(&session->vm) != JNI_OK) return JNI_FALSE;
     jclass cls = env->GetObjectClass(listener);
@@ -6098,7 +6104,6 @@ Java_com_nuvio_app_features_downloads_MacDownloadNotifications_install(JNIEnv *e
     __block bool installed = false;
     runOnMainSync(^{
         @try {
-            if (!hasDownloadNotificationBundle()) return;
             {
                 std::lock_guard<std::mutex> guard(downloadNotificationLock);
                 if (downloadNotificationSession || downloadNotificationClosing) return;

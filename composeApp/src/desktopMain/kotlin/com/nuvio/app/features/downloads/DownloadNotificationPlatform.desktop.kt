@@ -222,12 +222,11 @@ internal object DesktopDownloadNotifications {
                                             delay(pollMs)
                                         }
                                         if (!mayDeliver(key)) return@withTimeoutOrNull false
-                                        if (native.authorization() == 0) {
-                                            if (!native.requestAuthorization(key)) return@withTimeoutOrNull false
-                                            while (native.authorization() == 0 && native.authorizationRequestPending()) {
-                                                if (!mayDeliver(key)) return@withTimeoutOrNull false
-                                                delay(pollMs)
-                                            }
+                                        if (native.authorization() == 0) native.requestAuthorization(key)
+                                        // A refused request can share another prompt or already have permission.
+                                        while (native.authorizationRequestPending()) {
+                                            if (!mayDeliver(key)) return@withTimeoutOrNull false
+                                            delay(pollMs)
                                         }
                                         native.authorization() == 2 && mayDeliver(key)
                                     } == true

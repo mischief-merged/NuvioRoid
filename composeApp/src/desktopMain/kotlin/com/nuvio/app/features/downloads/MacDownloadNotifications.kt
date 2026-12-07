@@ -11,6 +11,7 @@ internal interface DownloadNotificationNative {
     fun uninstall()
     fun refreshAuthorization()
     fun authorization(): Int
+    /** A false result can mean another request is pending or permission already changed. */
     fun requestAuthorization(identifier: String): Boolean
     fun authorizationRequestPending(): Boolean
     fun post(identifier: String, title: String, body: String)

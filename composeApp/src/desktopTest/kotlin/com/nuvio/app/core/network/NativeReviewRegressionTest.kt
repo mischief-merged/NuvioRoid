@@ -41,6 +41,9 @@ class NativeReviewRegressionTest {
     }
     @Test fun `download notifications reject malformed and unregistered application bundles`() =
         probe("DownloadNotificationBundleProbe")
+    @Test fun `notification bundle lookup leaves the main queue responsive`() = probe("DownloadNotificationLifecycleProbe", "bundle-lookup")
+    @Test fun `notification installation refuses a main thread caller before lookup`() = probe("DownloadNotificationLifecycleProbe", "main-install")
+    @Test fun `notification permission requests report a shared pending prompt and an already granted result`() = probe("DownloadNotificationLifecycleProbe", "permission-in-flight")
     @Test fun `notification shutdown drains queued native callbacks`() = probe("DownloadNotificationLifecycleProbe", "shutdown")
     @Test fun `notification installation rejects a different registered copy`() = probe("DownloadNotificationLifecycleProbe", "unregistered")
     @Test fun `notification installation rejects an unbundled process inside an app folder`() = probe("DownloadNotificationLifecycleProbe", "wrong-process")

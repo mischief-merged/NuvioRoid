@@ -7,6 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlin.test.*
 
@@ -35,7 +36,12 @@ class DownloadNotificationWorkerTest {
         val authorizationReads = AtomicInteger()
         val requests = AtomicInteger()
         @Volatile var status = 2
-        @Volatile var pending = false
+        private val asking = AtomicBoolean(false)
+        var pending: Boolean
+            get() = asking.get()
+            set(value) { asking.set(value) }
+        fun beginRequest(): Boolean = asking.compareAndSet(false, true)
+        var onRequest: (String) -> Boolean = { false }
         @Volatile var removed = false
         var beforeUninstall: () -> Unit = {}
         var beforePost: () -> Unit = {}
@@ -46,7 +52,7 @@ class DownloadNotificationWorkerTest {
         override fun refreshAuthorization() = Unit
         override fun authorization(): Int { authorizationReads.incrementAndGet(); return status }
         override fun authorizationRequestPending() = pending
-        override fun requestAuthorization(identifier: String): Boolean { requests.incrementAndGet(); return false }
+        override fun requestAuthorization(identifier: String): Boolean { requests.incrementAndGet(); return onRequest(identifier) }
         override fun post(identifier: String, title: String, body: String) {
             beforePost()
             if (listener.canPresent(identifier)) posts += title to body
@@ -174,6 +180,46 @@ class DownloadNotificationWorkerTest {
         native.status = 0
         start()
         until { native.requests.get() == 1 }
+        delay(100)
+        val reads = native.authorizationReads.get()
+        delay(150)
+        assertEquals(reads, native.authorizationReads.get())
+        assertTrue(native.posts.isEmpty())
+    }
+
+    @Test fun concurrentNoticesShareThePendingPromptAndBothPostAfterGrant() = runBlocking {
+        load(listOf(item().copy(pausedByFolder = true), item(2, DownloadStatus.Failed)))
+        native.status = 0
+        native.onRequest = { native.beginRequest() }
+        start()
+        until { native.requests.get() == 2 && native.pending }
+        assertTrue(native.posts.isEmpty())
+        native.status = 2
+        native.pending = false
+        until { native.posts.size == 2 }
+        assertEquals(2, native.posts.distinct().size)
+        DownloadNotificationPlatform.commandQueue.send(DownloadNotificationCommand.Observe)
+        delay(100)
+        assertEquals(2, native.posts.size)
+    }
+
+    @Test fun aRefusedRequestStillPostsWhenPermissionWasJustGranted() = runBlocking {
+        load(listOf(item().copy(pausedByFolder = true)))
+        native.status = 0
+        native.onRequest = { native.status = 2; false }
+        start()
+        until { native.posts.size == 1 }
+        assertEquals(1, native.requests.get())
+    }
+
+    @Test fun denyingTheSharedPromptStopsPollingAndPostsNothing() = runBlocking {
+        load(listOf(item().copy(pausedByFolder = true), item(2, DownloadStatus.Failed)))
+        native.status = 0
+        native.onRequest = { native.beginRequest() }
+        start()
+        until { native.requests.get() == 2 && native.pending }
+        native.status = 1
+        native.pending = false
         delay(100)
         val reads = native.authorizationReads.get()
         delay(150)
