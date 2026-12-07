@@ -480,6 +480,12 @@ internal class PlayerScreenRuntime(
     var autoFetchedAddonSubtitlesForKey by mutableStateOf<String?>(null)
     var trackPreferenceRestoreApplied by mutableStateOf(false)
     var subtitleDelayMs by mutableStateOf(0)
+    /** Temporary caption replay. Plain fields so arming the window does not redraw the controls. */
+    var captionReplayWindow: CaptionReplayWindow? = null
+    var captionReplayHolding: Boolean = false
+    var captionReplayOwnsSeek: Boolean = false
+    var subtitlesVisible: Boolean = true
+    var captionReplayNoCaptionsText: String = "No captions are available"
     var subtitleFontImportToken by mutableStateOf(0)
     var subtitleFontsRevision by mutableStateOf(0)
     var subtitleFontImportFailed by mutableStateOf(false)

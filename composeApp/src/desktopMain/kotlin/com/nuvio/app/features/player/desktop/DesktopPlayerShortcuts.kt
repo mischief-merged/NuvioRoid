@@ -30,6 +30,7 @@ internal enum class DesktopPlayerShortcutCommand {
     TOGGLE_SUBTITLE_VISIBILITY,
     SUBTITLE_DELAY_EARLIER,
     SUBTITLE_DELAY_LATER,
+    REPLAY_WITH_CAPTIONS,
 }
 
 internal enum class DesktopPlayerShortcutGroup {
@@ -148,6 +149,7 @@ internal fun resolveDesktopPlayerShortcut(
         "KeyG" -> DesktopPlayerShortcutCommand.SUBTITLE_DELAY_EARLIER
         "KeyH" -> DesktopPlayerShortcutCommand.SUBTITLE_DELAY_LATER
         "KeyP" -> DesktopPlayerShortcutCommand.TOGGLE_PIP
+        "KeyR" -> if (input.shift) null else DesktopPlayerShortcutCommand.REPLAY_WITH_CAPTIONS
         else -> null
     }
 }
@@ -155,6 +157,7 @@ internal fun resolveDesktopPlayerShortcut(
 internal fun defaultDesktopPlayerShortcuts(): List<DesktopPlayerShortcutEntry> = listOf(
     DesktopPlayerShortcutEntry("Space / K", "Play or pause", DesktopPlayerShortcutGroup.PLAYBACK),
     DesktopPlayerShortcutEntry("Left / Right", "Seek back or forward 10 s", DesktopPlayerShortcutGroup.PLAYBACK),
+    DesktopPlayerShortcutEntry("R", "Replay the last 10 seconds with captions", DesktopPlayerShortcutGroup.PLAYBACK),
     DesktopPlayerShortcutEntry("Up / Down", "Turn volume up or down", DesktopPlayerShortcutGroup.PLAYBACK),
     DesktopPlayerShortcutEntry("M", "Mute or unmute", DesktopPlayerShortcutGroup.PLAYBACK),
     DesktopPlayerShortcutEntry("F", "Enter or exit fullscreen", DesktopPlayerShortcutGroup.NAVIGATION),

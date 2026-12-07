@@ -114,6 +114,8 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
 
     restorePersistedAudioPreference(preference)
 
+    if (captionReplayHolding) return true
+
     when (preference.subtitleType) {
         PersistedSubtitleSelectionType.DISABLED -> {
             playerController?.selectSubtitleTrack(-1)
@@ -231,6 +233,7 @@ internal fun PlayerScreenRuntime.refreshTracks() {
 private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTracks(
     preferredAudioTargets: List<String>,
 ) {
+    if (captionReplayHolding) return
     if (isUserExplicitSubtitleSelection) return
 
     val preferredSubtitleLanguage = normalizeLanguageCode(

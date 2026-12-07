@@ -1,0 +1,214 @@
+package com.nuvio.app.features.player
+
+import com.nuvio.app.features.party.OwnSeek
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class CaptionReplayLogicTest {
+    private val spanish = SubtitleTrack(index = 0, id = "es", label = "Spanish", language = "es")
+    private val english = SubtitleTrack(index = 4, id = "en", label = "English", language = "en")
+    private val forcedEnglish = SubtitleTrack(
+        index = 2,
+        id = "en-forced",
+        label = "English Forced",
+        language = "en",
+        isForced = true,
+    )
+    private val off = CaptionReplayChoice(delayMs = 250, styleStamp = "serif")
+    private val hiddenSpanish = CaptionReplayChoice(
+        builtInIndex = 0,
+        visible = false,
+        delayMs = 250,
+        styleStamp = "serif",
+    )
+    private val showingEnglish = CaptionReplayChoice(
+        builtInIndex = 4,
+        visible = true,
+        delayMs = 250,
+        styleStamp = "serif",
+    )
+
+    @Test
+    fun restoreAfterTheWindowPutsOffBackToOff() {
+        val plan = planCaptionReplay(
+            positionMs = 100_000,
+            choice = off,
+            tracks = listOf(spanish, english),
+            preferredTargets = listOf("en"),
+            active = null,
+        )
+        val window = requireNotNull(plan.window)
+        assertEquals(CaptionReplayStep.ShowCaptions, plan.step)
+        assertEquals(-ShortRewindMs, plan.seekOffsetMs)
+        assertEquals(4, plan.applyTrackIndex)
+        assertEquals(off, window.saved)
+        assertEquals(100_000, window.restoreAtPositionMs)
+        assertFalse(plan.savesPreference)
+        assertFalse(window.caughtUpArmed)
+
+        val stillThere = advanceCaptionReplay(window, 100_000)
+        assertEquals(CaptionReplayTick.Keep, stillThere.tick)
+        assertFalse(requireNotNull(stillThere.window).caughtUpArmed)
+
+        val armed = advanceCaptionReplay(requireNotNull(stillThere.window), 90_000)
+        assertEquals(CaptionReplayTick.Keep, armed.tick)
+        assertTrue(requireNotNull(armed.window).caughtUpArmed)
+
+        val restored = advanceCaptionReplay(requireNotNull(armed.window), 100_000)
+        assertEquals(CaptionReplayTick.Restore, restored.tick)
+        assertNull(restored.window)
+        val end = endCaptionReplayWindow(armed.window, restore = true)
+        assertNull(end.window)
+        assertEquals(off, end.restore)
+    }
+
+    @Test
+    fun restoreAfterTheWindowPutsAnExistingHiddenTrackBack() {
+        val plan = planCaptionReplay(
+            positionMs = 50_000,
+            choice = hiddenSpanish,
+            tracks = listOf(spanish, english),
+            preferredTargets = listOf("en"),
+            active = null,
+        )
+        val window = requireNotNull(plan.window)
+        assertEquals(hiddenSpanish, window.saved)
+        assertEquals(250, window.saved.delayMs)
+        assertEquals("serif", window.saved.styleStamp)
+        assertEquals(4, plan.applyTrackIndex)
+        assertFalse(plan.savesPreference)
+        val end = endCaptionReplayWindow(window, restore = true)
+        assertEquals(hiddenSpanish, end.restore)
+        assertFalse(requireNotNull(end.restore).visible)
+        assertEquals(0, end.restore.builtInIndex)
+    }
+
+    @Test
+    fun alreadyOnIsOnlyTheRewind() {
+        val plan = planCaptionReplay(
+            positionMs = 80_000,
+            choice = showingEnglish,
+            tracks = listOf(spanish, english),
+            preferredTargets = listOf("en"),
+            active = null,
+        )
+        assertEquals(CaptionReplayStep.Rewind, plan.step)
+        assertEquals(-ShortRewindMs, plan.seekOffsetMs)
+        assertNull(plan.window)
+        assertNull(plan.applyTrackIndex)
+        assertFalse(plan.announceNoCaptions)
+        assertFalse(plan.savesPreference)
+    }
+
+    @Test
+    fun noEmbeddedTrackRewindsAndSaysSoWithoutLookingAtAddons() {
+        val plan = planCaptionReplay(
+            positionMs = 80_000,
+            choice = off,
+            tracks = emptyList(),
+            preferredTargets = listOf("en"),
+            active = null,
+        )
+        assertEquals(CaptionReplayStep.RewindNoCaptions, plan.step)
+        assertEquals(-ShortRewindMs, plan.seekOffsetMs)
+        assertTrue(plan.announceNoCaptions)
+        assertNull(plan.window)
+        assertNull(plan.applyTrackIndex)
+        assertFalse(plan.savesPreference)
+        assertEquals(-1, pickCaptionReplayTrackIndex(emptyList(), listOf("en")))
+    }
+
+    @Test
+    fun preferredLanguagePicksTheEngineTrackAndSkipsForcedWhenANormalTrackExists() {
+        assertEquals(4, pickCaptionReplayTrackIndex(listOf(spanish, english), listOf("en")))
+        assertEquals(
+            0,
+            pickCaptionReplayTrackIndex(listOf(forcedEnglish, spanish), listOf("en")),
+        )
+        assertEquals(2, pickCaptionReplayTrackIndex(listOf(forcedEnglish), listOf("en")))
+        assertEquals(listOf("en"), captionReplayLanguageTargets("en", null))
+        assertEquals(emptyList(), captionReplayLanguageTargets(SubtitleLanguageOption.NONE, null))
+        assertEquals(emptyList(), captionReplayLanguageTargets(SubtitleLanguageOption.FORCED, null))
+    }
+
+    @Test
+    fun pressingAgainExtendsTheSameWindowFromTheNewPosition() {
+        val first = planCaptionReplay(
+            positionMs = 100_000,
+            choice = off,
+            tracks = listOf(spanish, english),
+            preferredTargets = listOf("en"),
+            active = null,
+        )
+        val second = planCaptionReplay(
+            positionMs = 90_000,
+            choice = off.copy(builtInIndex = 4, visible = true),
+            tracks = listOf(spanish, english),
+            preferredTargets = listOf("en"),
+            active = first.window,
+        )
+        val window = requireNotNull(second.window)
+        assertEquals(off, window.saved)
+        assertEquals(100_000, window.restoreAtPositionMs)
+        assertEquals(4, window.temporaryTrackIndex)
+        assertNull(second.applyTrackIndex)
+        assertFalse(window.caughtUpArmed)
+        assertFalse(second.savesPreference)
+        assertEquals(-ShortRewindMs, second.seekOffsetMs)
+    }
+
+    @Test
+    fun aManualChangeDropsTheWindowWithoutRestoring() {
+        val window = CaptionReplayWindow(saved = off, restoreAtPositionMs = 100_000, temporaryTrackIndex = 4)
+        val end = endCaptionReplayWindow(window, restore = false)
+        assertNull(end.window)
+        assertNull(end.restore)
+    }
+
+    @Test
+    fun aSeekOrCloseRestoresTheSavedChoice() {
+        val window = CaptionReplayWindow(saved = hiddenSpanish, restoreAtPositionMs = 40_000, temporaryTrackIndex = 4)
+        val end = endCaptionReplayWindow(window, restore = true)
+        assertNull(end.window)
+        assertEquals(hiddenSpanish, end.restore)
+    }
+
+    @Test
+    fun aShortOpeningStillArmsWhenTheRewindLandsAtTheStart() {
+        val plan = planCaptionReplay(
+            positionMs = 200,
+            choice = off,
+            tracks = listOf(english),
+            preferredTargets = listOf("en"),
+            active = null,
+        )
+        val armed = advanceCaptionReplay(requireNotNull(plan.window), 0)
+        assertEquals(CaptionReplayTick.Keep, armed.tick)
+        assertTrue(requireNotNull(armed.window).caughtUpArmed)
+        val restored = advanceCaptionReplay(armed.window, 200)
+        assertEquals(CaptionReplayTick.Restore, restored.tick)
+        assertNull(restored.window)
+    }
+
+    @Test
+    fun captionsFollowASeekOnlyWhenThatSeekIsAllowedToMove() {
+        assertTrue(captionsFollowThisSeek(partyLocked = false, decision = null))
+        assertTrue(captionsFollowThisSeek(partyLocked = false, decision = OwnSeek.Blocked))
+        assertTrue(captionsFollowThisSeek(partyLocked = true, decision = OwnSeek.Behind(1_000)))
+        assertFalse(captionsFollowThisSeek(partyLocked = true, decision = OwnSeek.CatchUp))
+        assertFalse(captionsFollowThisSeek(partyLocked = true, decision = OwnSeek.Blocked))
+    }
+
+    @Test
+    fun everyPlanRefusesToSaveTheTemporaryChoice() {
+        val plans = listOf(
+            planCaptionReplay(100_000, off, listOf(english), listOf("en"), null),
+            planCaptionReplay(100_000, showingEnglish, listOf(english), listOf("en"), null),
+            planCaptionReplay(100_000, off, emptyList(), listOf("en"), null),
+        )
+        assertTrue(plans.all { !it.savesPreference })
+    }
+}

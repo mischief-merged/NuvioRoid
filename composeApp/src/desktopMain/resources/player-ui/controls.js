@@ -240,6 +240,8 @@ let state = {
   isFullscreen: false,
   volumeLevel: null,
   subtitlesLabel: "Subs",
+  seekBackLabel: "Seek backward 10 seconds",
+  replayCaptionsLabel: "Replay with captions",
   audioLabel: "Audio",
   sourcesLabel: "Sources",
   availableOfflineLabel: "Available offline",
@@ -3151,6 +3153,8 @@ const renderChrome = () => {
   setActionButtonLabel("resize", state.resizeModeLabel || "Fit");
   setActionButtonLabel("speed", state.playbackSpeedLabel || "1x");
   setActionButtonLabel("subtitles", state.subtitlesLabel || "Subs");
+  setActionButtonLabel("seekBack", state.seekBackLabel || "Seek backward 10 seconds");
+  setActionButtonLabel("replayWithCaptions", state.replayCaptionsLabel || "Replay with captions");
   setActionButtonLabel("audio", state.audioLabel || "Audio");
   setActionButtonLabel("sources", state.sourcesLabel || "Sources");
   setActionButtonLabel("episodes", state.episodesLabel || "Episodes");
@@ -3308,6 +3312,8 @@ const shortcutCommandForEvent = event => {
       return "keyboardVolumeUp";
     case "ArrowDown":
       return "keyboardVolumeDown";
+    case "KeyR":
+      return isShift ? "" : "replayWithCaptions";
     default:
       return "";
   }

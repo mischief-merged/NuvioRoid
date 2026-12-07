@@ -51,6 +51,7 @@ internal fun PlayerScreenRuntime.updatePlaybackSnapshot(
     }
     playbackSnapshotKey = playbackKey
     playbackSnapshotMark = TimeSource.Monotonic.markNow()
+    advanceCaptionReplayFromPosition(playbackSnapshot.positionMs)
     if (
         awaitingPausedSeekSnapshot &&
         !shouldPlay &&
@@ -183,6 +184,7 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         playbackSnapshotEpoch = PlaybackClearEpochs.currentEpoch()
         pendingSeekScrobbleRestart = false
         awaitingPausedSeekSnapshot = false
+        endCaptionReplay(restore = true)
         resetTrackSelectionState()
     }
 

@@ -27,6 +27,7 @@ internal enum class PlayerCommand {
     NativeModalLeft,
     NativeModalRight,
     NativeModalSelect,
+    ReplayWithCaptions,
 }
 
 internal object PlayerControllerBridge {

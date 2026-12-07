@@ -1274,6 +1274,7 @@ private fun PlayerScreenRuntime.retryServerSourceAfterError(message: String?): B
             controlsVisible = !playerControlsLocked
             return@launch
         }
+        endCaptionReplay(restore = true)
         startupSubtitleSelection = null
         externalSubtitles = playback.subtitles
         activeSourceUrl = playback.url

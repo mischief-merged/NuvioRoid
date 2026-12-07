@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Replay10
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import androidx.compose.material3.Icon
@@ -140,6 +141,7 @@ internal fun PlayerControlsShell(
     foldLayout: Boolean = false,
     gestureController: PlayerGestureController? = null,
     onWake: () -> Unit = {},
+    onReplayWithCaptions: () -> Unit = {},
 ) {
     if (foldLayout) {
         FoldControls(
@@ -162,6 +164,7 @@ internal fun PlayerControlsShell(
             onTogglePlayback = onTogglePlayback,
             onSeekBack = onSeekBack,
             onSeekForward = onSeekForward,
+            onReplayWithCaptions = onReplayWithCaptions,
             onScrubChange = onScrubChange,
             onScrubFinished = onScrubFinished,
             onSubtitleClick = onSubtitleClick,
@@ -295,6 +298,10 @@ internal fun PlayerControlsShell(
                         onSeekBack = {
                             if (!useLegacyLayout) onInteraction()
                             onSeekBack()
+                        },
+                        onReplayWithCaptions = {
+                            if (!useLegacyLayout) onInteraction()
+                            onReplayWithCaptions()
                         },
                         onSeekForward = {
                             if (!useLegacyLayout) onInteraction()
@@ -613,6 +620,7 @@ private fun CenterControls(
     snapshot: PlayerPlaybackSnapshot,
     metrics: PlayerLayoutMetrics,
     onSeekBack: () -> Unit,
+    onReplayWithCaptions: () -> Unit = {},
     onSeekForward: () -> Unit,
     onTogglePlayback: () -> Unit,
     modifier: Modifier = Modifier,
@@ -627,6 +635,12 @@ private fun CenterControls(
             contentDescription = stringResource(Res.string.compose_player_seek_back_10),
             metrics = metrics,
             onClick = onSeekBack,
+        )
+        SideControlButton(
+            icon = Icons.Rounded.ClosedCaption,
+            contentDescription = stringResource(Res.string.player_replay_with_captions),
+            metrics = metrics,
+            onClick = onReplayWithCaptions,
         )
         PlayPauseControlButton(
             isPlaying = snapshot.isPlaying,

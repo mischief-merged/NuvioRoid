@@ -58,6 +58,7 @@ internal fun PlayerScreenRuntime.playReplacementSource(
     byFailover: Boolean = false,
     preparedSubtitles: PreparedStartupSubtitles? = null,
 ) {
+    endCaptionReplay(restore = true)
     if (playerSettingsUiState.streamReuseLastLinkEnabled) {
         saveDirectStreamForReuse(stream, url, videoId, activeSeasonNumber, activeEpisodeNumber)
     }

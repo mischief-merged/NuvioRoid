@@ -102,6 +102,7 @@ enum class PlayerControlsAction {
     VideoSettings,
     DoubleTapSeekBack,
     DoubleTapSeekForward,
+    ReplayWithCaptions,
 }
 
 data class PlayerControlSubtitleFont(
@@ -360,6 +361,8 @@ data class PlayerControlsState(
     val shortcutsGroupPlaybackLabel: String = "Playback",
     val shortcutsGroupNavigationLabel: String = "Navigation",
     val shortcutsItems: List<PlayerControlShortcutItem> = emptyList(),
+    val seekBackLabel: String = "Seek backward 10 seconds",
+    val replayCaptionsLabel: String = "Replay with captions",
 )
 
 data class PlayerControlShortcutItem(

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -138,6 +139,7 @@ internal fun FoldControls(
     onWake: () -> Unit,
     horizontalSafePadding: Dp,
     modifier: Modifier = Modifier,
+    onReplayWithCaptions: () -> Unit = {},
 ) {
     val currentOnWake by rememberUpdatedState(onWake)
     val contentAlpha by animateFloatAsState(
@@ -246,6 +248,14 @@ internal fun FoldControls(
                 Icon(
                     imageVector = Icons.Rounded.Replay10,
                     contentDescription = stringResource(Res.string.compose_player_seek_back_10),
+                    tint = Color.White,
+                    modifier = Modifier.size(NuvioTokens.Icon.xl),
+                )
+            }
+            Tile(onClick = interact(onReplayWithCaptions), modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Icon(
+                    imageVector = Icons.Rounded.ClosedCaption,
+                    contentDescription = stringResource(Res.string.player_replay_with_captions),
                     tint = Color.White,
                     modifier = Modifier.size(NuvioTokens.Icon.xl),
                 )

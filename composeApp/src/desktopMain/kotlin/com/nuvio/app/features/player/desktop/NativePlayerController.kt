@@ -2295,6 +2295,7 @@ private fun String.toPlayerControlsAction(): PlayerControlsAction? =
         "toggle" -> PlayerControlsAction.TogglePlayback
         "keyboardToggle" -> PlayerControlsAction.KeyboardTogglePlayback
         "seekBack" -> PlayerControlsAction.SeekBack
+        "replayWithCaptions" -> PlayerControlsAction.ReplayWithCaptions
         "keyboardSeekBack" -> PlayerControlsAction.KeyboardSeekBack
         "seekForward" -> PlayerControlsAction.SeekForward
         "keyboardSeekForward" -> PlayerControlsAction.KeyboardSeekForward
@@ -2360,6 +2361,10 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         appendJsonField("volumeLevel", volumeLevel)
         append(',')
         appendJsonField("subtitlesLabel", subtitlesLabel)
+        append(',')
+        appendJsonField("seekBackLabel", seekBackLabel)
+        append(',')
+        appendJsonField("replayCaptionsLabel", replayCaptionsLabel)
         append(',')
         appendJsonField("audioLabel", audioLabel)
         append(',')

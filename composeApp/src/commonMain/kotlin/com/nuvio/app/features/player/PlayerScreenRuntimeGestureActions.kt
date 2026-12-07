@@ -223,6 +223,7 @@ internal fun PlayerScreenRuntime.seekFromNativeControls(offsetMs: Long, revealCo
         seekBy(offsetMs, revealControls)
         return true
     }
+    noteUserSeekEndsCaptionReplay()
     prepareSeekByForNativeFallback(offsetMs, revealControls)
     return false
 }
@@ -234,6 +235,7 @@ internal fun PlayerScreenRuntime.finishTimelineSeek(positionMs: Long) {
         scrubbingPositionMs = null
         return
     }
+    noteUserSeekEndsCaptionReplay()
     finishTimelineScrub(targetMs)
     if (!playbackSnapshot.isEnded || targetMs < playbackSnapshot.positionMs) {
         refreshPlaybackActivityAfterClearIfNeeded()
@@ -248,6 +250,7 @@ internal fun PlayerScreenRuntime.skipInterval(interval: SkipInterval) {
     val rawMs = interval.internalSkipAction(skipIntervals, durationMs)?.targetMs ?: return
     val requestedMs = if (durationMs > 0L) rawMs.coerceAtMost(durationMs - 1) else rawMs
     val seekMs = if (isPartyControlLocked) ownSeekTarget(requestedMs) ?: return else requestedMs
+    noteUserSeekEndsCaptionReplay()
     if (!playbackSnapshot.isEnded || seekMs < playbackSnapshot.positionMs) {
         refreshPlaybackActivityAfterClearIfNeeded()
     }
@@ -282,6 +285,7 @@ internal fun PlayerScreenRuntime.seekBy(offsetMs: Long, revealControls: Boolean 
     val requestedMs = (fromMs + offsetMs).coerceAtLeast(0L)
         .let { if (playbackSnapshot.durationMs > 0L) it.coerceAtMost(playbackSnapshot.durationMs) else it }
     val targetMs = if (isPartyControlLocked) ownSeekTarget(requestedMs) ?: return else requestedMs
+    noteUserSeekEndsCaptionReplay()
     if (!playbackSnapshot.isEnded || offsetMs < 0L) {
         refreshPlaybackActivityAfterClearIfNeeded()
     }
@@ -348,6 +352,7 @@ private fun PlayerScreenRuntime.handleDoubleTapSeek(
         }
     }
     val targetPositionMs = if (isPartyControlLocked) ownSeekTarget(requestedPositionMs) ?: return else requestedPositionMs
+    noteUserSeekEndsCaptionReplay()
     if (!playbackSnapshot.isEnded || direction == PlayerSeekDirection.Backward) {
         refreshPlaybackActivityAfterClearIfNeeded()
     }
@@ -487,6 +492,7 @@ internal fun PlayerScreenRuntime.rememberSurfaceGestureCallbacks(): PlayerSurfac
             } else {
                 requestedPositionMs
             }
+            noteUserSeekEndsCaptionReplay()
             if (!playbackSnapshot.isEnded || targetPositionMs < playbackSnapshot.positionMs) {
                 refreshPlaybackActivityAfterClearIfNeeded()
             }
@@ -498,4 +504,4 @@ internal fun PlayerScreenRuntime.rememberSurfaceGestureCallbacks(): PlayerSurfac
     )
 }
 
-private val PendingSeekWindow = 1_500.milliseconds
+internal val PendingSeekWindow = 1_500.milliseconds
