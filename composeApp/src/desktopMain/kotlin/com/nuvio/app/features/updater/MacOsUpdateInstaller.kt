@@ -208,7 +208,8 @@ internal object MacOsUpdateInstaller {
                 return Sha256VerificationResult.Refused(message)
             }
 
-        require(Files.size(source) in 1..MAX_UPDATE_BYTES) { "download-too-large" }
+        val sourceSize = Files.size(source)
+        if (sourceSize !in 1..MAX_UPDATE_BYTES) throw UpdateImageChangedException(message(Res.string.updates_image_size_changed))
         val actual = runCatching {
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(64 * 1024)
@@ -227,9 +228,13 @@ internal object MacOsUpdateInstaller {
                     output.flush()
                 }
             }
+            if (count != sourceSize || Files.size(source) != sourceSize) {
+                throw UpdateImageChangedException(message(Res.string.updates_image_size_changed))
+            }
             digest.digest().joinToString("") { "%02x".format(it) }
         }.getOrElse { error ->
             runCatching { deletePathWithoutFollowingSymlinks(destination) }
+            if (error is UpdateImageChangedException) throw error
             return Sha256VerificationResult.Refused(
                 message(Res.string.updates_checksum_unreadable),
             )
@@ -347,7 +352,9 @@ internal object MacOsUpdateInstaller {
             ?: error("Could not find the folder containing NuvioRoid.app.")
         require(!Files.isSymbolicLink(targetApp) && isValidAppBundle(targetApp)) { "installed-bundle-invalid" }
         val normalizedTarget = targetApp.toRealPath()
-        require(!normalizedTarget.toString().contains("/AppTranslocation/")) { "installed-location-required" }
+        if (normalizedTarget.toString().contains("/AppTranslocation/")) {
+            throw UpdateInstallException(message(Res.string.updates_install_translocated))
+        }
         val runningSignature = commands.inspectSignature(normalizedTarget).getOrThrow()
         val runningVersion = installedVersion ?: readPayloadVersion(normalizedTarget)
         require(runningVersion != null && runningVersion.build > 0) { "installed-version-missing" }
@@ -592,10 +599,10 @@ internal object MacOsUpdateInstaller {
     ): Result<Unit> = runCatching {
         val payloadVersion = readPayloadVersion(appPath)
         if (payloadVersion == null) {
-            error("The downloaded app bundle is missing version information.")
+            throw UpdateInstallException(message(Res.string.updates_payload_build_missing))
         }
         if (payloadVersion.build <= 0) {
-            error(runBlocking { getString(Res.string.updates_payload_build_missing) })
+            throw UpdateInstallException(message(Res.string.updates_payload_build_missing))
         }
         if (installedVersion != null && payloadVersion <= installedVersion) {
             error(

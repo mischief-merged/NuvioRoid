@@ -7,6 +7,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlin.test.BeforeTest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -26,11 +27,9 @@ import kotlin.test.assertTrue
 class UpdaterFixRoundTest {
     private val root = Files.createTempDirectory("update-fix-test-")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-    private val originalTemp = System.getProperty("java.io.tmpdir")
-    @BeforeTest fun isolateTemp() { System.setProperty("java.io.tmpdir", root.toString()) }
+    private val downloads = DesktopUpdateDownloads(tempRoot = { root.resolve("downloads").createDirectories() })
     @AfterTest fun cleanUp() {
-        System.setProperty("java.io.tmpdir", originalTemp)
-        scope.cancel()
+        runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin() }
         MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(root)
     }
 
@@ -157,6 +156,40 @@ class UpdaterFixRoundTest {
         assertTrue(message.contains("writable Applications folder"), message)
         assertTrue(message.contains("Nothing was changed"), message)
     }
+    @Test fun `translocated app refusal explains moving the app and leaves it unchanged`() {
+        val target = bundle(root.resolve("AppTranslocation/random/NuvioRoid.app"), "1.1.39.2", "old")
+        val image = root.resolve("image.dmg").apply { writeText("image") }
+        val result = MacOsUpdateInstaller.installVerifiedArtifact(image, MacOsUpdateInstaller.computeSha256Hex(image), target,
+            appSupportDir = root.resolve("data"), backupRootDir = root.resolve("backups"), tempRoot = root.resolve("temp").createDirectories(), commands = commands())
+        val message = result.exceptionOrNull()!!.message!!
+        assertTrue(message.contains("Move the app"), message)
+        assertTrue(message.contains("installed app was left unchanged"), message)
+        assertEquals("old", target.resolve("Contents/marker").readText())
+    }
+    @Test fun `invalid staged image size has specific guidance and leaves installed app unchanged`() {
+        bundle(installed, "1.1.39.2", "old")
+        val image = root.resolve("empty.dmg").apply { writeText("") }
+        val result = MacOsUpdateInstaller.installVerifiedArtifact(image, "a".repeat(64), installed,
+            appSupportDir = root.resolve("data"), backupRootDir = root.resolve("backups"), tempRoot = root.resolve("temp").createDirectories(), commands = commands())
+        val message = result.exceptionOrNull()!!.message!!
+        assertTrue(message.contains("size"), message)
+        assertTrue(message.contains("installed app was left unchanged"), message)
+        assertEquals("old", installed.resolve("Contents/marker").readText())
+    }
+    @Test fun `missing payload version or build gives specific unchanged guidance`() {
+        for (version in listOf("", "1.1.40")) {
+            val base = commands()
+            val result = install(base.copy(attachDmg = { image, mount ->
+                base.attachDmg(image, mount).also {
+                    bundle(mount.resolve("NuvioRoid.app"), version, "new")
+                }
+            }))
+            val message = result.exceptionOrNull()!!.message!!
+            assertTrue(message.contains("version") && message.contains("build"), message)
+            assertTrue(message.contains("installed app was left unchanged"), message)
+            assertEquals("old", installed.resolve("Contents/marker").readText())
+        }
+    }
     @Test fun `detach failure retries later logs mount point and never walks mounted stage`() {
         var mount: Path? = null
         var attempts = 0
@@ -207,7 +240,7 @@ class UpdaterFixRoundTest {
     @Test fun `bad checksum cleans only the downloaded copy and its wrapper`() = runBlocking {
         val local = root.resolve("source.dmg").apply { writeText("keep") }
         var copy: Path? = null
-        val controller = controller(download = { _, name, progress -> AppUpdaterPlatform.downloadUpdateAsset(local.toString(), name, progress).also { copy = Path.of(it.getOrThrow()) } }, verify = { _, _ -> Result.failure(IllegalStateException("checksum mismatch")) })
+        val controller = controller(download = { _, name, progress -> downloads.downloadUpdateAsset(local.toString(), name, progress).also { copy = Path.of(it.getOrThrow()) } }, verify = { _, _ -> Result.failure(IllegalStateException("checksum mismatch")) })
         stage(controller)
         withTimeout(5000) { controller.uiState.first { !it.isDownloading && !it.isVerifying } }
         assertFalse(Files.exists(copy))
@@ -217,12 +250,13 @@ class UpdaterFixRoundTest {
     @Test fun `superseded or failed checks release the staged download`() = runBlocking {
         for (failed in listOf(false, true)) {
             val source = root.resolve("source-$failed.dmg").apply { writeText("keep") }
-            val downloaded = Path.of(AppUpdaterPlatform.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
+            val downloaded = Path.of(downloads.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
             var checks = 0
             val controller = controller(fetch = { if (++checks == 1) Result.success(update()) else if (failed) Result.failure(IllegalStateException("offline")) else Result.success(update("1.1.41.1")) }, download = { _, _, _ -> Result.success(downloaded.toString()) })
             stage(controller)
             controller.checkForUpdates(true, false)
             withTimeout(5000) { controller.uiState.first { !it.isChecking } }
+            withTimeout(5000) { while (Files.exists(downloaded)) kotlinx.coroutines.delay(10) }
             assertFalse(Files.exists(downloaded), "failed=$failed")
             assertFalse(Files.exists(downloaded.parent))
             assertEquals("keep", source.readText())
@@ -230,10 +264,12 @@ class UpdaterFixRoundTest {
     }
     @Test fun `missing staged image clears Retry so it downloads again`() = runBlocking {
         val source = root.resolve("source.dmg").apply { writeText("keep") }
-        val copy = Path.of(AppUpdaterPlatform.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
+        val copy = Path.of(downloads.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
         var downloads = 0
         val controller = controller(download = { _, _, _ -> downloads++; Result.success(copy.toString()) }, install = { path, _, _, _ ->
-            MacOsUpdateInstaller.installVerifiedArtifact(Path.of(path), "a".repeat(64), installed, commands = commands())
+            MacOsUpdateInstaller.installVerifiedArtifact(Path.of(path), "a".repeat(64), installed,
+                appSupportDir = root.resolve("data"), backupRootDir = root.resolve("backups"),
+                tempRoot = root.resolve("temp").createDirectories(), commands = commands())
         })
         stage(controller)
         Files.delete(copy)
@@ -247,22 +283,22 @@ class UpdaterFixRoundTest {
     }
     @Test fun `cleanup refuses local source images and linked download wrappers`() = runBlocking {
         val source = root.resolve("local.dmg").apply { writeText("keep") }
-        AppUpdaterPlatform.deleteDownloadedUpdate(source.toString())
-        val temp = MacOsUpdateInstaller.tempUpdatesDir()
+        downloads.deleteDownloadedUpdate(source.toString())
+        val temp = root.resolve("downloads").createDirectories()
         val linked = temp.resolve("download-link-${System.nanoTime()}")
         try {
             Files.createSymbolicLink(linked, root)
-            AppUpdaterPlatform.deleteDownloadedUpdate(linked.resolve("local.dmg").toString())
+            downloads.deleteDownloadedUpdate(linked.resolve("local.dmg").toString())
             assertEquals("keep", source.readText())
         } finally { Files.deleteIfExists(linked) }
     }
-    @Test fun `cancelling delivery of a completed native download releases its owned file`() = runBlocking {
+    @Test fun `cancelling a native copy keeps its bytes inside the per test root`() = runBlocking {
         val source = root.resolve("source.dmg").apply { writeText("keep") }
         var created: Path? = null
         lateinit var job: Job
         job = scope.launch(start = CoroutineStart.LAZY) {
-            AppUpdaterPlatform.downloadUpdateAsset(source.toString(), "cancel.dmg") { _, _ ->
-                created = Files.list(MacOsUpdateInstaller.tempUpdatesDir()).use { wrappers ->
+            downloads.downloadUpdateAsset(source.toString(), "cancel.dmg") { _, _ ->
+                created = Files.list(root.resolve("downloads").createDirectories()).use { wrappers ->
                     wrappers.map { it.resolve("cancel.dmg") }.filter { Files.exists(it) }.findFirst().orElseThrow()
                 }
                 job.cancel()
@@ -271,23 +307,33 @@ class UpdaterFixRoundTest {
         job.start()
         job.join()
         assertTrue(created != null)
-        assertFalse(Files.exists(created))
-        assertFalse(Files.exists(created!!.parent))
+        assertTrue(Files.exists(created))
+        assertTrue(created!!.startsWith(root))
         assertEquals("keep", source.readText())
     }
     @Test fun `cleanup retains user content substituted at the download path`() = runBlocking {
         val source = root.resolve("source.dmg").apply { writeText("keep") }
-        val downloaded = Path.of(AppUpdaterPlatform.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
+        val downloaded = Path.of(downloads.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
         Files.delete(downloaded)
         downloaded.createDirectories().resolve("user-file").writeText("keep")
-        AppUpdaterPlatform.deleteDownloadedUpdate(downloaded.toString())
+        downloads.deleteDownloadedUpdate(downloaded.toString())
         assertEquals("keep", downloaded.resolve("user-file").readText())
+    }
+    @Test fun `a staged image changed to a different size has specific unchanged guidance`() = runBlocking {
+        val source = root.resolve("source.dmg").apply { writeText("keep") }
+        val image = Path.of(downloads.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
+        Files.writeString(image, "changed size")
+        val error = runCatching { downloads.checkSizeUnchanged(image) }.exceptionOrNull()
+        assertTrue(error is UpdateImageChangedException)
+        assertTrue(error!!.message!!.contains("size"))
+        assertTrue(error.message!!.contains("installed app was left unchanged"))
+        assertEquals("keep", source.readText())
     }
     @Test fun `cleanup removes only the owned file and retains unexpected wrapper content`() = runBlocking {
         val source = root.resolve("source.dmg").apply { writeText("keep") }
-        val downloaded = Path.of(AppUpdaterPlatform.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
+        val downloaded = Path.of(downloads.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
         val sibling = downloaded.parent.resolve("user-file").apply { writeText("keep") }
-        AppUpdaterPlatform.deleteDownloadedUpdate(downloaded.toString())
+        downloads.deleteDownloadedUpdate(downloaded.toString())
         assertFalse(Files.exists(downloaded))
         assertEquals("keep", sibling.readText())
     }
@@ -322,13 +368,14 @@ class UpdaterFixRoundTest {
         scope, UpdatePreferences(readChannel = { null }, writeChannel = {}, writeIgnoredTag = {}, readAutoDailyCheck = { true }, writeAutoDailyCheck = {}, readLastCheckEpochMs = { null }, writeLastCheckEpochMs = {}, readLastWhatsNewVersion = { "1.1.39.2" }, writeLastWhatsNewVersion = {}, persistDefaults = false),
         fetchUpdate = fetch, installGate = InstallGate({ playing }, { false }), downloadAsset = download, verifyAsset = verify, installAsset = install,
         readIgnoredTag = { null }, updaterEnabled = true, usesForkFeed = true, localForkVersion = NuvioRoidVersion.parse("1.1.39.2")!!,
-        notesArchive = ReleaseNotesArchive(read = { null }, write = {}),
+        notesArchive = ReleaseNotesArchive(read = { null }, write = {}), discardAsset = downloads::deleteDownloadedUpdate,
     )
     private suspend fun stage(controller: AppUpdaterController) {
         controller.checkForUpdates(true, false)
         withTimeout(5000) { controller.uiState.first { !it.isChecking && it.update != null } }
         controller.downloadUpdate()
         withTimeout(5000) { controller.uiState.first { !it.isDownloading && !it.isVerifying } }
+        controller.installDownloadedUpdate()
     }
     private val installed get() = root.resolve("apps/NuvioRoid.app")
     private fun install(commands: MacOsInstallCommands): Result<Unit> {

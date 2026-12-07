@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -72,6 +73,8 @@ import nuvio.composeapp.generated.resources.action_later
 import nuvio.composeapp.generated.resources.action_retry
 import nuvio.composeapp.generated.resources.action_update
 import nuvio.composeapp.generated.resources.updates_action_restart_to_update
+import nuvio.composeapp.generated.resources.updates_action_download
+import nuvio.composeapp.generated.resources.updates_action_cancel_download
 import nuvio.composeapp.generated.resources.updates_debug_test_complete
 import nuvio.composeapp.generated.resources.updates_details_channel_label
 import nuvio.composeapp.generated.resources.updates_details_size_label
@@ -143,6 +146,7 @@ fun AppUpdaterHost(
                     onInstall = { if (AppUpdaterPlatform.usesForkUpdateFeed) showUpdateDetails = true else controller.installDownloadedUpdate() },
                     onShowUpdateDetails = { showUpdateDetails = true },
                     onDismiss = controller::dismissDialog,
+                    onCancelDownload = controller::cancelDownload,
                 )
             }
         }
@@ -174,6 +178,7 @@ fun AppUpdaterHost(
                     controller::downloadUpdate
                 },
                 onDismiss = { showUpdateDetails = false },
+                onCancelDownload = controller::cancelDownload,
             )
         } else {
             LegacyReleaseNotesDialog(
@@ -200,13 +205,14 @@ fun AppUpdaterHost(
 }
 
 @Composable
-private fun AppUpdateBanner(
+internal fun AppUpdateBanner(
     state: AppUpdaterUiState,
     update: AppUpdate,
     onDownload: () -> Unit,
     onInstall: () -> Unit,
     onShowUpdateDetails: () -> Unit,
     onDismiss: () -> Unit,
+    onCancelDownload: () -> Unit = {},
 ) {
     val tokens = MaterialTheme.nuvio
     val usesForkFeed = AppUpdaterPlatform.usesForkUpdateFeed
@@ -371,6 +377,11 @@ private fun AppUpdateBanner(
                 }
             }
 
+            if (state.isDownloading || state.isVerifying) {
+                TextButton(onClick = onCancelDownload) {
+                    Text(stringResource(Res.string.updates_action_cancel_download))
+                }
+            }
             if (!busy && !debugTestComplete) {
                 Button(
                     onClick = if (state.downloadedUpdatePath != null) onInstall else onDownload,
@@ -381,8 +392,9 @@ private fun AppUpdateBanner(
                 ) {
                     Text(
                         when {
-                            state.errorMessage != null -> stringResource(Res.string.action_retry)
+                            usesForkFeed && state.downloadedUpdatePath == null -> stringResource(Res.string.updates_action_download)
                             usesForkFeed -> stringResource(Res.string.updates_action_restart_to_update)
+                            state.errorMessage != null -> stringResource(Res.string.action_retry)
                             state.downloadedUpdatePath != null -> stringResource(Res.string.action_install)
                             else -> stringResource(Res.string.action_update)
                         },
@@ -413,6 +425,7 @@ internal fun UpdateDetailsSheet(
     update: AppUpdate,
     onUpdate: () -> Unit,
     onDismiss: () -> Unit,
+    onCancelDownload: () -> Unit = {},
 ) {
     val channelLabel = formatFeedChannelLabel(state.feedInfo)
     val sizeLabel = update.assetSizeBytes?.let(::formatFileSize)
@@ -489,6 +502,22 @@ internal fun UpdateDetailsSheet(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+        if (busy) {
+            Text(
+                text = when {
+                    state.isInstalling -> stringResource(Res.string.updates_installing)
+                    state.isVerifying -> stringResource(Res.string.updates_verifying_download)
+                    state.downloadProgress != null -> stringResource(Res.string.updates_downloading_progress, (state.downloadProgress * 100).toInt())
+                    else -> stringResource(Res.string.updates_preparing_download)
+                },
+            )
+            val progress = state.downloadProgress
+            if (state.isDownloading && progress != null) {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        state.errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -511,13 +540,16 @@ internal fun UpdateDetailsSheet(
                 text = stringResource(Res.string.action_close),
                 onClick = onDismiss,
             )
+            if (state.isDownloading || state.isVerifying) {
+                DialogButton(
+                    text = stringResource(Res.string.updates_action_cancel_download),
+                    onClick = onCancelDownload,
+                )
+            }
             if (!busy && !state.isDebugTest && state.deferredInstallReason == null) {
                 DialogButton(
-                    text = stringResource(Res.string.updates_action_restart_to_update),
-                    onClick = {
-                        onDismiss()
-                        onUpdate()
-                    },
+                    text = stringResource(if (state.downloadedUpdatePath == null) Res.string.updates_action_download else Res.string.updates_action_restart_to_update),
+                    onClick = onUpdate,
                     style = DialogButtonStyle.Primary,
                 )
             }

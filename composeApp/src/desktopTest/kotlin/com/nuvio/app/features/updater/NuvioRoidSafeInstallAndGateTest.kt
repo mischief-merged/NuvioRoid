@@ -288,6 +288,7 @@ class NuvioRoidSafeInstallAndGateTest {
         controller.downloadUpdate()
 
         // Blocked because video is playing
+        controller.installDownloadedUpdate()
         assertEquals(0, installCount)
         assertEquals(InstallBlockReason.VIDEO_PLAYING, controller.uiState.value.deferredInstallReason)
         assertEquals(stagedDmg.toString(), controller.uiState.value.downloadedUpdatePath)
@@ -355,7 +356,7 @@ class NuvioRoidSafeInstallAndGateTest {
     }
 
     @Test
-    fun `quiet banner shows version, release notes, and Restart to update`() {
+    fun `quiet banner shows version release notes and Download update`() {
         val controller = createTestController(
             remoteUpdate = testAppUpdate(expectedSha256 = "a".repeat(64)).copy(
                 notes = "Faster downloads and safer updates",
@@ -376,7 +377,7 @@ class NuvioRoidSafeInstallAndGateTest {
 
         compose.onNodeWithText("NuvioRoid 0.1.36.99", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Faster downloads and safer updates", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Restart to update").assertIsDisplayed()
+        compose.onNodeWithText("Download update").assertIsDisplayed()
     }
 
     @Test
@@ -389,7 +390,7 @@ class NuvioRoidSafeInstallAndGateTest {
         )
         controller.checkForUpdates(true, false)
         compose.setContent { NuvioTheme { AppUpdaterHost(controller) { Text("App content") } } }
-        compose.onNodeWithText("Restart to update").performClick()
+        compose.onNodeWithText("Download update").performClick()
         assertEquals(0, downloads)
         compose.onNode(isDialog()).assertIsDisplayed()
         assertTrue(compose.onAllNodesWithText("Release notes").fetchSemanticsNodes().isNotEmpty())

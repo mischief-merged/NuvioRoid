@@ -25,8 +25,7 @@ private const val lastCheckEpochMsKey = "last_check_epoch_ms"
 private const val lastWhatsNewVersionKey = "last_seen_whats_new_version"
 
 private val updateTransfer = UpdateTransfer()
-private data class OwnedUpdateImage(val wrapper: Path, val wrapperKey: Any?, val imageKey: Any?)
-private val downloadedImages = java.util.concurrent.ConcurrentHashMap<Path, OwnedUpdateImage>()
+private val updateDownloads = DesktopUpdateDownloads(MacOsUpdateInstaller::tempUpdatesDir, updateTransfer)
 
 actual object AppUpdaterPlatform {
     private val currentOs: DesktopUpdaterOs = DesktopUpdaterOs.current()
@@ -122,29 +121,7 @@ actual object AppUpdaterPlatform {
 
     actual fun nowEpochMs(): Long = System.currentTimeMillis()
 
-    actual fun deleteDownloadedUpdate(path: String) {
-        val target = runCatching { Path.of(path).toAbsolutePath().normalize() }.getOrNull() ?: return
-        // Only completed downloads created in this process are owned by this updater.
-        val owned = downloadedImages[target] ?: return
-        val wrapper = owned.wrapper
-        if (Files.isSymbolicLink(wrapper) || Files.isSymbolicLink(wrapper.parent)) return
-        if (runCatching { wrapper.toRealPath() != wrapper || fileKey(wrapper) != owned.wrapperKey }.getOrDefault(true)) return
-        val attrs = try {
-            Files.readAttributes(target, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        } catch (_: java.nio.file.NoSuchFileException) { null }
-        catch (_: Exception) { return }
-        if (attrs != null) {
-            if (!attrs.isRegularFile || owned.imageKey == null || attrs.fileKey() != owned.imageKey) return
-            // Unlink only this owned file, never a directory substituted at its path.
-            runCatching { Files.deleteIfExists(target) }
-        }
-        // Remove only an empty wrapper, retaining any unexpected files.
-        runCatching { Files.deleteIfExists(wrapper) }
-        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) downloadedImages.remove(target)
-    }
-
-    private fun fileKey(path: Path): Any? =
-        Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+    actual fun deleteDownloadedUpdate(path: String) = updateDownloads.deleteDownloadedUpdate(path)
 
     actual suspend fun readLocalFeedText(location: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -162,41 +139,8 @@ actual object AppUpdaterPlatform {
     actual suspend fun fetchUpdateFeedText(url: String, headers: Map<String, String>): Result<FeedHttpResponse> =
         withContext(Dispatchers.IO) { runCatching { updateTransfer.text(url, headers) } }
 
-    actual suspend fun downloadUpdateAsset(
-        assetUrl: String,
-        assetName: String,
-        onProgress: (Long, Long?) -> Unit,
-    ): Result<String> {
-        var completedPath: String? = null
-        return try {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    require(assetName.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]*"))) { "invalid-image-name" }
-                    val temp = Files.createTempDirectory(MacOsUpdateInstaller.tempUpdatesDir(), "download-").toRealPath()
-                    try {
-                        val destination = temp.resolve(assetName)
-                        if (PrivateManifestUpdateFeed.isHttpLocation(assetUrl)) {
-                            updateTransfer.download(assetUrl, destination, onProgress)
-                        } else {
-                            require(!assetUrl.contains("://") || assetUrl.startsWith("file://")) { "https-required" }
-                            copyBoundedUpdate(resolveLocalPath(assetUrl), destination, onProgress)
-                        }
-                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        downloadedImages[destination] = OwnedUpdateImage(temp, fileKey(temp), fileKey(destination))
-                        destination.toString().also { completedPath = it }
-                    } catch (error: Throwable) {
-                        MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(temp)
-                        throw error
-                    }
-                }
-            }
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                completedPath?.let { deleteDownloadedUpdate(it) }
-            }
-            throw error
-        }
-    }
+    actual suspend fun downloadUpdateAsset(assetUrl: String, assetName: String, onProgress: (Long, Long?) -> Unit): Result<String> =
+        updateDownloads.downloadUpdateAsset(assetUrl, assetName, onProgress)
 
     actual suspend fun verifyDownloadedUpdate(path: String, expectedSha256: String?): Result<Unit> =
         withContext(Dispatchers.IO) {
@@ -237,6 +181,7 @@ actual object AppUpdaterPlatform {
                 require(UpdatePreferences.shared.awaitPersistence()) { "settings-save-failed" }
                 val version = requireNotNull(expectedVersion?.let { NuvioRoidVersion.parse(it) }) { "advertised-version-missing" }
                 context.ensureActive()
+                updateDownloads.checkSizeUnchanged(Path.of(path))
                 val result = MacOsUpdateInstaller.installVerifiedArtifact(
                     stagedArtifact = Path.of(path), expectedSha256 = expectedSha256,
                     expectedVersion = version,
@@ -255,14 +200,7 @@ actual object AppUpdaterPlatform {
 
         }
 
-    private fun resolveLocalPath(location: String): Path {
-        val trimmed = location.trim()
-        return when {
-            trimmed.startsWith("file://", ignoreCase = true) -> Paths.get(URI(trimmed))
-            trimmed.startsWith("~/") -> Path.of(System.getProperty("user.home"), trimmed.substring(2))
-            else -> Path.of(trimmed)
-        }.toAbsolutePath().normalize()
-    }
+
 }
 
 private enum class DesktopUpdaterOs {

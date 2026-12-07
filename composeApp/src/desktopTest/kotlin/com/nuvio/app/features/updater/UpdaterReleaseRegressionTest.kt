@@ -29,12 +29,10 @@ class UpdaterReleaseRegressionTest {
     private val root = Files.createTempDirectory("update-release-test-")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
-    private val originalTemp = System.getProperty("java.io.tmpdir")
-    @BeforeTest fun isolateTemp() { System.setProperty("java.io.tmpdir", root.toString()) }
+    private val downloads = DesktopUpdateDownloads(tempRoot = { root.resolve("downloads").createDirectories() })
 
     @AfterTest fun cleanUp() {
-        System.setProperty("java.io.tmpdir", originalTemp)
-        scope.cancel()
+        runBlocking { scope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin() }
         MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(root)
     }
 
@@ -91,7 +89,7 @@ class UpdaterReleaseRegressionTest {
         }
         server.start()
         try {
-            val result = AppUpdaterPlatform.downloadUpdateAsset("http://127.0.0.1:${server.address.port}/update.dmg", "update.dmg") { _, _ -> }
+            val result = downloads.downloadUpdateAsset("http://127.0.0.1:${server.address.port}/update.dmg", "update.dmg") { _, _ -> }
             assertTrue(result.isFailure)
             assertEquals(0, requests.get())
         } finally { server.stop(0) }
@@ -101,7 +99,7 @@ class UpdaterReleaseRegressionTest {
         val image = root.resolve("large.dmg")
         java.io.RandomAccessFile(image.toFile(), "rw").use { it.setLength(3L * 1024 * 1024 * 1024) }
         var progressCalls = 0
-        val result = AppUpdaterPlatform.downloadUpdateAsset(image.toString(), "large.dmg") { _, _ ->
+        val result = downloads.downloadUpdateAsset(image.toString(), "large.dmg") { _, _ ->
             progressCalls++
             error("stop before consuming the sparse image")
         }
@@ -308,6 +306,7 @@ class UpdaterReleaseRegressionTest {
         )
         controller.checkForUpdates(true, false); testScheduler.runCurrent()
         controller.downloadUpdate(); testScheduler.runCurrent()
+        controller.installDownloadedUpdate(); testScheduler.runCurrent()
         assertEquals(InstallBlockReason.DOWNLOAD_ACTIVE, controller.uiState.value.deferredInstallReason)
         busy = false
         testScheduler.advanceTimeBy(2000); testScheduler.runCurrent()

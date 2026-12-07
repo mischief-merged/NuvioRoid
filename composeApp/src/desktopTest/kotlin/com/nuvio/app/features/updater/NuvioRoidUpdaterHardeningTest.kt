@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -34,20 +35,18 @@ import kotlin.test.assertTrue
 class NuvioRoidUpdaterHardeningTest {
     private lateinit var tempDir: Path
     private lateinit var scope: CoroutineScope
-    private lateinit var originalTempDir: String
+    private lateinit var downloads: DesktopUpdateDownloads
 
     @BeforeTest
     fun setUp() {
-        originalTempDir = System.getProperty("java.io.tmpdir")
         tempDir = Files.createTempDirectory("nuvioroid-hardening-test")
-        System.setProperty("java.io.tmpdir", tempDir.toString())
+        downloads = DesktopUpdateDownloads(tempRoot = { tempDir.resolve("downloads").createDirectories() })
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     }
 
     @AfterTest
     fun tearDown() {
-        scope.cancel()
-        System.setProperty("java.io.tmpdir", originalTempDir)
+        runBlocking { scope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin() }
         deleteNoFollow(tempDir)
     }
 
@@ -278,11 +277,11 @@ class NuvioRoidUpdaterHardeningTest {
         val userDataDir = tempDir.resolve("user-data-2").createDirectories()
         val userFile = userDataDir.resolve("keep.mkv").apply { writeText("keep me") }
         val source = tempDir.resolve("source.dmg").apply { writeText("image") }
-        val downloaded = Path.of(AppUpdaterPlatform.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
+        val downloaded = Path.of(downloads.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
         val stagedDir = downloaded.parent
         Files.createSymbolicLink(stagedDir.resolve("linked"), userDataDir)
         try {
-            AppUpdaterPlatform.deleteDownloadedUpdate(downloaded.toString())
+            downloads.deleteDownloadedUpdate(downloaded.toString())
             assertTrue(userFile.exists(), "deleteDownloadedUpdate must not follow symlinks")
             assertEquals("keep me", userFile.readText())
             assertFalse(downloaded.exists(), "The updater-created image should be removed")
@@ -581,14 +580,14 @@ class NuvioRoidUpdaterHardeningTest {
 
         val sourceDir = tempDir.resolve("share/release").createDirectories()
         sourceDir.resolve("canary.txt").writeText("overwrite attempt")
-        val downloadResult = AppUpdaterPlatform.downloadUpdateAsset(
+        val downloadResult = downloads.downloadUpdateAsset(
             assetUrl = sourceDir.toString(),
             assetName = "..",
             onProgress = { _, _ -> },
         )
         assertTrue(downloadResult.isFailure, "Staging assetName '..' must fail")
         assertFalse(
-            MacOsUpdateInstaller.tempUpdatesDir().parent.resolve("canary.txt").exists(),
+            tempDir.resolve("downloads").createDirectories().parent.resolve("canary.txt").exists(),
             "Staging '..' must never write into parent of tempUpdatesDir",
         )
     }
@@ -689,6 +688,7 @@ class NuvioRoidUpdaterHardeningTest {
 
         controller.checkForUpdates(force = true, showNoUpdateFeedback = false)
         controller.downloadUpdate()
+        controller.installDownloadedUpdate()
 
         assertFalse(trashedOrRelaunched, "Installer must abort before trashing/relaunching when activity resumes")
         assertEquals("old", installedApp.resolve("Contents/marker.txt").readText())

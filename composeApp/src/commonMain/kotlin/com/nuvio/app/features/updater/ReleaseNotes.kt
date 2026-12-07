@@ -33,13 +33,14 @@ internal object ReleaseNotesParser {
     private val markdownHeadingPattern = Regex("""^#{1,6}\s+(.+?)\s*#*$""")
     private val boldHeadingPattern = Regex("""^\*\*(.+?)\*\*\s*:?\s*$""")
     private val plainSectionHeadingPattern = Regex(
-        """^(New|What'?s\s+new|Added|Features|Improved|Improvements|Changed|Performance|Fixed|Fixes|Bug\s+fixes|Known\s+issues?)\s*:?\s*$""",
+        """^(New|What'?s\s+new|Added|Features|Improved|Improvements|Changed|Performance|Fixed|Fixes|Bug\s+fixes|Known\s+issues?|Install|Installation)\s*:?\s*$""",
         RegexOption.IGNORE_CASE,
     )
     private val bulletPattern = Regex("""^(?:[-*•]|\d+[.)])\s+(.+)$""")
     private val inlineBoldDoubleStarPattern = Regex("""\*\*([^*]+)\*\*""")
     private val inlineBoldUnderscorePattern = Regex("""__([^_]+)__""")
     private val inlineCodePattern = Regex("""`([^`]+)`""")
+    private val linkDefinitionPattern = Regex("""^\[[^]]+]:\s*.+$""")
 
     fun parse(markdown: String): ParsedReleaseNotes {
         val withoutComments = htmlCommentPattern.replace(markdown.replace("\r\n", "\n"), "")
@@ -50,13 +51,22 @@ internal object ReleaseNotesParser {
         val orderedBuckets = linkedMapOf<Pair<ReleaseNoteSectionKind, String>, MutableList<String>>()
         var currentKey: Pair<ReleaseNoteSectionKind, String>? = null
         var seenAnySectionOrItem = false
+        var omittedHeadingDepth: Int? = null
 
         for (rawLine in withoutComments.lineSequence()) {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
+            if (linkDefinitionPattern.matches(trimmed)) continue
 
             val headingText = extractHeadingText(trimmed)
             if (headingText != null) {
+                val depth = if (trimmed.startsWith('#')) trimmed.takeWhile { it == '#' }.length else 2
+                if (omittedHeadingDepth?.let { depth > it } == true) continue
+                omittedHeadingDepth = null
+                if (headingText.trim().trimEnd(':').lowercase() in setOf("install", "installation")) {
+                    omittedHeadingDepth = depth
+                    continue
+                }
                 val mappedKind = mapSectionKind(headingText)
                 if (!seenAnySectionOrItem && mappedKind == null && looksLikeVersionHeader(headingText)) {
                     continue
@@ -68,6 +78,7 @@ internal object ReleaseNotesParser {
                 seenAnySectionOrItem = true
                 continue
             }
+            if (omittedHeadingDepth != null) continue
 
             val targetKey = currentKey ?: (ReleaseNoteSectionKind.OTHER to ReleaseNoteSectionKind.OTHER.title).also {
                 currentKey = it
@@ -170,10 +181,52 @@ internal object ReleaseNotesParser {
     }
 
     private fun cleanInlineMarkdown(text: String): String {
-        var result = text.trim()
+        var result = plainLinkLabels(text.trim())
         result = inlineBoldDoubleStarPattern.replace(result, "$1")
         result = inlineBoldUnderscorePattern.replace(result, "$1")
         result = inlineCodePattern.replace(result, "$1")
         return result.trim()
+    }
+
+    // Keep labels as ordinary text. Destinations never become interactive links.
+    private fun plainLinkLabels(text: String): String = buildString {
+        var index = 0
+        while (index < text.length) {
+            val start = if (text[index] == '!' && text.getOrNull(index + 1) == '[') index + 1 else index
+            if (text[start] == '[') {
+                val end = text.indexOf(']', start + 1)
+                if (end < 0) { append(text.substring(index)); break }
+                if (end >= 0) {
+                    val next = text.getOrNull(end + 1)
+                    var after = end + 2
+                    if (next == '(') {
+                        var depth = 1
+                        while (after < text.length && depth > 0) {
+                            when (text[after]) {
+                                '\\' -> after++
+                                '(' -> depth++
+                                ')' -> depth--
+                            }
+                            after++
+                        }
+                        if (depth == 0) {
+                            append(text.substring(start + 1, end))
+                            index = after
+                            continue
+                        }
+                        append(text.substring(index))
+                        break
+                    } else if (next == '[') {
+                        val referenceEnd = text.indexOf(']', after)
+                        if (referenceEnd >= 0) {
+                            append(text.substring(start + 1, end))
+                            index = referenceEnd + 1
+                            continue
+                        }
+                    }
+                }
+            }
+            append(text[index++])
+        }
     }
 }

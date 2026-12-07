@@ -96,7 +96,7 @@ class UpdaterNativeInstallTest {
         }
         server.start()
         try {
-            val transfer = UpdateTransfer(HttpClient.newBuilder().sslContext(context).connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build())
+            val transfer = UpdateTransfer(testUpdateClient(context, root))
             val base = "https://localhost:${server.address.port}"
             val result = transfer.download("$base/good", root.resolve("good.dmg")) { _, _ -> }
             assertEquals(listOf<Byte>(1, 2, 3), Files.readAllBytes(result).toList())
@@ -124,23 +124,26 @@ class UpdaterNativeInstallTest {
         }
         server.start()
         try {
-            val transfer = UpdateTransfer(HttpClient.newBuilder().sslContext(context).followRedirects(HttpClient.Redirect.NEVER).build())
+            val transfer = UpdateTransfer(testUpdateClient(context, root))
             val result = fetchHttpsFeedText("https://localhost:${server.address.port}/releases/feed", emptyMap()) { address, headers -> transfer.text(address, headers) }
             assertEquals("sum", result.getOrThrow().body)
         } finally { server.stop(0) }
     }
 
-    @Test fun `streamed body cap cancels before writing bytes beyond the limit`() {
-        var cancelled = false
-        val bytes = java.net.http.HttpResponse.BodySubscribers.ofByteArray()
-        val bounded = BoundedSubscriber(bytes, 3)
-        bounded.onSubscribe(object : Flow.Subscription {
-            override fun request(n: Long) = Unit
-            override fun cancel() { cancelled = true }
-        })
-        bounded.onNext(listOf(ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4))))
-        assertTrue(cancelled)
-        assertTrue(runCatching { bounded.body.toCompletableFuture().join() }.isFailure)
+    @Test fun `streamed body cap refuses an unannounced oversized secure body`() {
+        val context = tlsContext()
+        val server = HttpsServer.create(InetSocketAddress("localhost", 0), 0)
+        server.httpsConfigurator = HttpsConfigurator(context)
+        server.createContext("/chunked") { exchange ->
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { it.write(byteArrayOf(1, 2, 3, 4)) }
+        }
+        server.start()
+        try {
+            val transfer = UpdateTransfer(testUpdateClient(context, root), imageLimit = 3)
+            assertTrue(runCatching { transfer.download("https://localhost:${server.address.port}/chunked", root.resolve("large.dmg")) { _, _ -> } }.isFailure)
+            assertFalse(Files.exists(root.resolve("large.dmg")))
+        } finally { server.stop(0) }
     }
 
     @Test fun `failed reopen restores and reopens the old app without changing data`() {
@@ -250,7 +253,8 @@ class UpdaterNativeInstallTest {
             ),
         )
         assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"))
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("installed app was left unchanged"))
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("Move the app"))
         assertFalse(inspectedVolume)
         assertFalse(openedImage)
         assertEquals("old", app.resolve("Contents/Resources/marker").readText())

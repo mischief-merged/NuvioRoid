@@ -3747,7 +3747,12 @@
     </plurals>
     <string name="updates_secure_feed_required">Online update feeds and their redirects must use HTTPS. Use a local manifest file for a private server without HTTPS.</string>
     <string name="updates_staged_bytes_changed">The update files changed while being prepared, so the update stopped. Download the update again.</string>
-    <string name="updates_payload_build_missing">This app package is missing its full version and build number, so it was not installed.</string>
+    <string name="updates_payload_build_missing">The downloaded app is missing its full version or build number. The installed app was left unchanged. Download the update again.</string>
+    <string name="updates_transfer_stalled">No update data arrived for a minute, so the download stopped. Your partial download was kept. Try downloading again when your connection is working.</string>
+    <string name="updates_action_download">Download update</string>
+    <string name="updates_action_cancel_download">Cancel download</string>
+    <string name="updates_install_translocated">Move the app to your Applications folder and open it there before updating. The installed app was left unchanged.</string>
+    <string name="updates_image_size_changed">The downloaded update has an unexpected size. The installed app was left unchanged. Download the update again.</string>
     <string name="updates_install_failed_unchanged">The update could not be installed. Nothing was changed. You can keep using this version.</string>
     <string name="updates_transfer_failed">The update could not be downloaded safely. Nothing was changed. Try again later.</string>
     <string name="updates_check_failed_quiet">Updates could not be checked. Nothing was changed. Try again later.</string>
