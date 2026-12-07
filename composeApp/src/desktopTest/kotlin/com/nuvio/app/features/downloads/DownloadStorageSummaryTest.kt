@@ -209,12 +209,26 @@ class DownloadStorageSummaryTest {
         compose.onNodeWithText(text(Res.string.downloads_storage_summary, "2.0 GB", "50.0 GB")).assertExists()
         compose.onNode(hasText(text(Res.string.downloads_storage_location_line_away, "Archive", "7.0 GB"))).assertDoesNotExist()
 
-        compose.onNodeWithText(text(Res.string.downloads_storage_show_locations)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_storage_show_locations)).activateWithDownloadsRing()
 
         compose.onNodeWithText(text(Res.string.downloads_storage_location_line, "downloads", "2.0 GB", "50.0 GB")).assertExists()
         compose.onNodeWithText(text(Res.string.downloads_storage_location_line_away, "Archive", "7.0 GB")).assertExists()
-        compose.onNodeWithText(text(Res.string.downloads_storage_manage)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_storage_manage)).activateWithDownloadsRing()
         assertTrue(managed)
+    }
+
+    @Test
+    fun both_storage_limit_buttons_draw_the_shared_ring() {
+        val state = DownloadFolderState(listOf(location("app", "downloads", gb, 50 * gb)), usageMeasured = true)
+        compose.setContent { NuvioTheme {
+            DownloadStorageSummary(state, autoLimitGb = 50, onManageLocations = null,
+                onChangeStorageLimit = { _, _ -> }, totalLimitGb = 100,
+                onChangeTotalStorageLimit = { _, _ -> })
+        } }
+        try {
+            compose.onNode(hasContentDescription(text(Res.string.downloads_auto_storage_limit))).assertDownloadsFocusRing()
+            compose.onNode(hasContentDescription(text(Res.string.downloads_total_storage_limit))).assertDownloadsFocusRing()
+        } finally { com.nuvio.app.controller.ControllerManager.forceDeactivateController() }
     }
 
     @Test

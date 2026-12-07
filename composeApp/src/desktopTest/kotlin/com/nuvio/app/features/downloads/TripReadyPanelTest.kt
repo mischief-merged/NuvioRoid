@@ -322,15 +322,15 @@ class TripReadyPanelTest {
         }
 
         // Open Trip ready from the Downloads header.
-        compose.onNodeWithText(tripReadyButtonLabel).assertIsDisplayed().performClick()
+        compose.onNodeWithText(tripReadyButtonLabel).assertIsDisplayed().activateWithDownloadsRing()
         compose.onNodeWithText(tripReadyTitle).assertIsDisplayed()
 
         // Total verified offline hours = 45m + 90m = 2 hrs 15 min (suspect & unplugged excluded).
         compose.onNodeWithText("2 hrs 15 min").assertIsDisplayed()
 
         // Fill for my trip: select 4 hrs, preview plan FIRST and verify nothing started yet.
-        compose.onNodeWithText("4 hrs").performClick()
-        compose.onNodeWithText(preview4HrText).performClick()
+        compose.onNodeWithText("4 hrs").activateWithDownloadsRing()
+        compose.onNodeWithText(preview4HrText).activateWithDownloadsRing()
         compose.waitUntil(timeoutMillis = 3_000L) {
             compose.onAllNodesWithText(planHeading4Hr).fetchSemanticsNodes().isNotEmpty()
         }
@@ -346,7 +346,7 @@ class TripReadyPanelTest {
 
         // Start downloading AFTER reviewing the plan.
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(startDownloadingText))
-        compose.onNodeWithText(startDownloadingText).performClick()
+        compose.onNodeWithText(startDownloadingText).activateWithDownloadsRing()
         compose.waitUntil(timeoutMillis = 3_000L) {
             compose.onAllNodesWithText("Queued 1 of 1 planned episodes.").fetchSemanticsNodes().isNotEmpty()
         }
@@ -363,7 +363,7 @@ class TripReadyPanelTest {
         scrollToAndAssert("Arrival")
 
         // Back button exits Trip ready back to Downloads root.
-        compose.onNodeWithContentDescription(backDesc).performClick()
+        compose.onNodeWithContentDescription(backDesc).activateWithDownloadsRing()
         compose.onNodeWithText(downloadsTitle).assertIsDisplayed()
     }
 
@@ -439,7 +439,7 @@ class TripReadyPanelTest {
 
         // Checking network on the plan card: shows checking message without "Download anyway".
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(preview8HrText))
-        compose.onNodeWithText(preview8HrText).performClick()
+        compose.onNodeWithText(preview8HrText).activateWithDownloadsRing()
         compose.waitUntil(timeoutMillis = 3_000L) {
             compose.onAllNodesWithText(planHeading8Hr).fetchSemanticsNodes().isNotEmpty()
         }
@@ -452,7 +452,7 @@ class TripReadyPanelTest {
         hold.setTravelEnabled(false)
         hold.report(NetworkPathReport.Known(expensive = true, constrained = false, networkKey = "en0|r1"))
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(preview8HrText))
-        compose.onNodeWithText(preview8HrText).performClick()
+        compose.onNodeWithText(preview8HrText).activateWithDownloadsRing()
         compose.waitUntil(timeoutMillis = 3_000L) {
             compose.onAllNodesWithText(downloadAnywayText).fetchSemanticsNodes().size == 2
         }
@@ -548,19 +548,19 @@ class TripReadyPanelTest {
         }
 
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(preview8HrText))
-        compose.onNodeWithText(preview8HrText).performClick()
+        compose.onNodeWithText(preview8HrText).activateWithDownloadsRing()
         compose.waitUntil(timeoutMillis = 5_000L) {
             compose.onAllNodesWithText(startDownloadingText).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(startDownloadingText))
-        compose.onNodeWithText(startDownloadingText).performClick()
+        compose.onNodeWithText(startDownloadingText).activateWithDownloadsRing()
 
         // Wait for two downloads to be enqueued and actively receiving, and verify progress reflects 2 of 4.
         compose.waitUntil(timeoutMillis = 5_000L) {
             DownloadsRepository.uiState.value.items.count { it.tripFill && it.status == DownloadStatus.Downloading } == 2 &&
                 compose.onAllNodesWithText("Queued 2 of 4:", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("Stop queueing").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Stop queueing").assertIsDisplayed().activateWithDownloadsRing()
 
         compose.waitUntil(timeoutMillis = 5_000L) {
             compose.onAllNodesWithText("Queued 2 of 4 planned episodes.").fetchSemanticsNodes().isNotEmpty()
@@ -699,12 +699,12 @@ class TripReadyPanelTest {
             }
 
             compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(preview8HrText))
-            compose.onNodeWithText(preview8HrText).performClick()
+            compose.onNodeWithText(preview8HrText).activateWithDownloadsRing()
             compose.waitUntil(timeoutMillis = 5_000L) {
                 compose.onAllNodesWithText(startDownloadingText).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(startDownloadingText))
-            compose.onNodeWithText(startDownloadingText).performClick()
+            compose.onNodeWithText(startDownloadingText).activateWithDownloadsRing()
 
             // While both workers are resolving sources before any enqueue, label stays at 0 of 4.
             compose.waitUntil(timeoutMillis = 5_000L) {
@@ -738,7 +738,7 @@ class TripReadyPanelTest {
             assertEquals(0, compose.onAllNodesWithText("Queued 2 of 4:", substring = true).fetchSemanticsNodes().size)
 
             // Stopping in this preparation/failover window reports 1 of 4, matching the running label.
-            compose.onNodeWithText("Stop queueing").assertIsDisplayed().performClick()
+            compose.onNodeWithText("Stop queueing").assertIsDisplayed().activateWithDownloadsRing()
             compose.waitUntil(timeoutMillis = 5_000L) {
                 compose.onAllNodesWithText("Queued 1 of 4 planned episodes.").fetchSemanticsNodes().isNotEmpty()
             }

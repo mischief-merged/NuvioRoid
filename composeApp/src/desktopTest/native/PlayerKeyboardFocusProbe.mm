@@ -74,13 +74,13 @@ static void click(NSWindow *window, NSView *view, CGFloat x, CGFloat yFromTop) {
     pump(0.02);
 }
 
-static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSString *characters) {
+static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSString *characters, NSEventModifierFlags extra = 0) {
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:view];
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     NSEvent *down = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                       location:NSZeroPoint
-                                 modifierFlags:(code == 48 ? NSEventModifierFlagOption : 0)
+                                 modifierFlags:((code == 48 ? NSEventModifierFlagOption : 0) | extra)
                                      timestamp:now
                                   windowNumber:window.windowNumber
                                        context:nil
@@ -90,7 +90,7 @@ static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSStri
                                       keyCode:code];
     NSEvent *up = [NSEvent keyEventWithType:NSEventTypeKeyUp
                                     location:NSZeroPoint
-                               modifierFlags:(code == 48 ? NSEventModifierFlagOption : 0)
+                               modifierFlags:((code == 48 ? NSEventModifierFlagOption : 0) | extra)
                                    timestamp:now + 0.01
                                 windowNumber:window.windowNumber
                                      context:nil
@@ -144,10 +144,14 @@ static BOOL tabTo(NSWindow *window, WKWebView *view, NSString *target) {
     return NO;
 }
 
-static BOOL focusExisting(WKWebView *view, NSString *target) {
-    pump(0.3);
-    NSString *script = [NSString stringWithFormat:@"(()=>{const n=document.getElementById('%@');if(!n||n.hidden||n.getBoundingClientRect().width<1)return false; n.focus(); return document.activeElement===n})()", target];
-    return [eval(view, script) isEqual:@YES];
+static NSString *traverseOverlay(NSWindow *window, WKWebView *view, NSString *selector) {
+    for (int i = 0; i < 24; i++) {
+        pressKey(window, view, 48, @"\t", i < 12 ? 0 : NSEventModifierFlagShift);
+        NSString *script = [NSString stringWithFormat:@"(()=>{const n=document.activeElement;if(!n.closest('%@'))return n.id||n.tagName;for(let p=n;p;p=p.parentElement){const s=getComputedStyle(p);if(p.hidden||s.visibility==='hidden'||Number(s.opacity)<0.01)return n.id;}return 'visible'})()", selector];
+        NSString *result = text(eval(view, script));
+        if (![result isEqual:@"visible"]) return result;
+    }
+    return @"visible";
 }
 
 static NSString *ring(WKWebView *view) {
@@ -159,9 +163,11 @@ static NSString *chrome(WKWebView *view, NSString *selector) {
     return text(eval(view, [NSString stringWithFormat:@"(()=>{const s=getComputedStyle(document.querySelector('%@'));return Number(s.opacity)<0.01 && s.pointerEvents==='none'?'hidden':'shown'})()", selector]));
 }
 
-static void resetPage(WKWebView *view) {
+static void resetPage(WKWebView *view, FocusMessages *messages) {
     eval(view, @"document.getElementById('playerRoot').focus(); window.playerControls({controlsVisible:true,isPlaying:true,isLoading:false,showOpeningOverlay:false,title:'Probe',durationMs:120000,positionMs:2000,volumeLevel:1,closeModalsToken:Date.now(),playbackErrorMessage:'',playbackErrorTitle:'',isInPip:false,isLocked:false,skipPromptVisible:false,nextEpisodeVisible:false,party:{available:true,active:true,members:[{id:'one',initial:'N'}]}}); true");
     pump(0.3);
+    [messages.events removeAllObjects];
+    messages.held = NO;
 }
 
 static NSUInteger count(FocusMessages *messages, NSString *type, BOOL positiveOnly) {
@@ -206,7 +212,7 @@ static int runProbe(int argc, char **argv) {
             report(@"page-load", text(eval(view, @"document.readyState")));
             return 2;
         }
-        resetPage(view);
+        resetPage(view, messages);
         eval(view, @"window.playerControls({controlsVisible:true,showSubmitIntro:true,isPlaying:false,showOpeningOverlay:false,isLoading:false}); document.getElementById('submitIntroButton').click(); true");
         pump(0.4);
         if (!clickElement(window, view, @"submitIntroStartInput")) return 3;
@@ -214,7 +220,7 @@ static int runProbe(int argc, char **argv) {
         pressKey(window, view, 48, @"\t");
         report(@"time-tab", ring(view));
         pressKey(window, view, 53, @"\x1b");
-        resetPage(view);
+        resetPage(view, messages);
         if (!tabTo(window, view, @"toggle")) return 4;
         report(@"play-key", ring(view));
         [messages.events removeAllObjects];
@@ -224,17 +230,30 @@ static int runProbe(int argc, char **argv) {
         pump(3.5);
         report(@"button-idle", chrome(view, @".progress"));
         report(@"button-idle-focus", text(eval(view, @"document.activeElement.id")));
-        resetPage(view);
-        if (!tabTo(window, view, @"volumeSlider")) return 4;
-        report(@"slider-key", ring(view));
-        [messages.events removeAllObjects];
-        pressKey(window, view, 124, @"\uf703");
-        pump(0.1);
-        report(@"slider-hold", messages.held ? @"held" : @"released");
-        pump(3.5);
-        report(@"slider-idle", chrome(view, @".progress"));
-        report(@"slider-idle-focus", text(eval(view, @"document.activeElement.id")));
-        resetPage(view);
+        for (NSString *slider in @[@"volumeSlider", @"seek"]) {
+            resetPage(view, messages);
+            if (!tabTo(window, view, slider)) return 4;
+            NSString *prefix = [slider isEqual:@"seek"] ? @"seek" : @"slider";
+            report([prefix stringByAppendingString:@"-key"], ring(view));
+            NSArray *codes = @[@124, @123, @126, @125];
+            NSArray *chars = @[@"\uf703", @"\uf702", @"\uf700", @"\uf701"];
+            BOOL adjusted = YES;
+            for (NSUInteger i = 0; i < codes.count; i++) {
+                double before = [eval(view, [NSString stringWithFormat:@"Number(document.getElementById('%@').value)", slider]) doubleValue];
+                pressKey(window, view, [codes[i] unsignedShortValue], chars[i]);
+                double after = [eval(view, [NSString stringWithFormat:@"Number(document.getElementById('%@').value)", slider]) doubleValue];
+                BOOL increasing = i == 0 || i == 2;
+                if ((increasing ? after <= before : after >= before) || ![text(eval(view, @"document.activeElement.id")) isEqual:slider]) adjusted = NO;
+            }
+            report([prefix stringByAppendingString:@"-arrows"], adjusted ? @"adjusted-in-place" : @"lost");
+            report([prefix stringByAppendingString:@"-bridge"], [@(count(messages, [slider isEqual:@"seek"] ? @"scrubFinish" : @"volumeChange", NO)) stringValue]);
+            report([prefix stringByAppendingString:@"-before-idle-focus"], text(eval(view, @"document.activeElement.id")));
+            report([prefix stringByAppendingString:@"-hold"], messages.held ? @"held" : @"released");
+            pump(3.5);
+            report([prefix stringByAppendingString:@"-idle"], chrome(view, @".progress"));
+            report([prefix stringByAppendingString:@"-idle-focus"], text(eval(view, @"document.activeElement.id")));
+        }
+        resetPage(view, messages);
         eval(view, @"document.getElementById('playerRoot').focus(); window.playerControls({controlsVisible:false,isPlaying:true}); true");
         pump(0.3);
         report(@"chrome-before", chrome(view, @".progress"));
@@ -243,7 +262,7 @@ static int runProbe(int argc, char **argv) {
         report(@"chrome-after", chrome(view, @".progress"));
         if (!clickElement(window, view, @"backButton")) return 5;
         report(@"button-click", ring(view));
-        resetPage(view);
+        resetPage(view, messages);
         eval(view, @"document.getElementById('partyButton').click(); true");
         pump(0.4);
         if (!clickElement(window, view, @"partyTabChat")) return 6;
@@ -251,60 +270,75 @@ static int runProbe(int argc, char **argv) {
         if (!clickElement(window, view, @"partyChatInput")) return 6;
         report(@"chat-click", [text(eval(view, @"document.activeElement.id")) isEqual:@"partyChatInput"] ? ring(view) : @"MISSED");
         pressKey(window, view, 53, @"\x1b");
-        resetPage(view);
+        resetPage(view, messages);
         eval(view, @"window.playerControls({controlsVisible:false,skipPromptVisible:true,skipPromptLabel:'Skip',skipPromptProgress:0.1,isPlaying:true}); document.getElementById('playerRoot').focus(); true");
         [messages.events removeAllObjects];
-        if (!focusExisting(view, @"skipPrompt")) return 7;
+        if (!tabTo(window, view, @"skipPrompt")) return 7;
         pump(0.3);
         report(@"skip-focus", chrome(view, @".progress"));
         NSUInteger toggles = count(messages, @"toggleChrome", NO);
         NSUInteger holds = count(messages, @"chromeInteraction", YES);
-        resetPage(view);
+        resetPage(view, messages);
         eval(view, @"window.playerControls({controlsVisible:false,nextEpisodeVisible:true,nextEpisodePlayable:true,nextEpisodeTitle:'Next',isPlaying:true}); document.getElementById('playerRoot').focus(); true");
         [messages.events removeAllObjects];
-        if (!focusExisting(view, @"nextEpisodeCard")) return 7;
+        if (!tabTo(window, view, @"nextEpisodeCard")) return 7;
         pump(0.3);
         report(@"next-focus", chrome(view, @".progress"));
         toggles += count(messages, @"toggleChrome", NO); holds += count(messages, @"chromeInteraction", YES);
-        resetPage(view);
+        resetPage(view, messages);
         eval(view, @"window.playerControls({controlsVisible:false,isLoading:true,showOpeningOverlay:true}); document.getElementById('playerRoot').focus(); true");
         [messages.events removeAllObjects];
-        if (!focusExisting(view, @"openingBackButton")) return 7;
+        if (!tabTo(window, view, @"openingBackButton")) return 7;
         pump(0.3);
         report(@"opening-focus", chrome(view, @".progress"));
         toggles += count(messages, @"toggleChrome", NO); holds += count(messages, @"chromeInteraction", YES);
-        resetPage(view);
+        resetPage(view, messages);
         eval(view, @"window.playerControls({controlsVisible:true,isInPip:true}); true");
         pump(0.3);
         if (!clickElement(window, view, @"pipLockButton")) return 7;
         eval(view, @"window.playerControls({controlsVisible:false}); document.getElementById('playerRoot').focus(); true");
         [messages.events removeAllObjects];
-        if (!focusExisting(view, @"pipLockBadge")) return 7;
+        if (!tabTo(window, view, @"pipLockBadge")) return 7;
         pump(0.3);
+        report(@"lock-tab", traverseOverlay(window, view, @"#pipLockBadge"));
         report(@"lock-focus", chrome(view, @".progress"));
         toggles += count(messages, @"toggleChrome", NO); holds += count(messages, @"chromeInteraction", YES);
-        resetPage(view);
+        pressKey(window, view, 36, @"\r");
+        report(@"lock-unlocked", text(eval(view, @"JSON.stringify({locked:isPipLocked,classes:root.className,focus:document.activeElement.id,contentInert:document.querySelector(\".content\").inert,headerInert:document.querySelector(\".header-actions\").inert,scope:keyboardOverlay()?.id,tab:pipButton.tabIndex})")));
+        report(@"lock-restored", tabTo(window, view, @"pipLockButton") && tabTo(window, view, @"toggle") ? @"yes" : @"no");
+        resetPage(view, messages);
         eval(view, @"window.playerControls({controlsVisible:false,isPlaying:true}); document.getElementById('playerRoot').focus(); true");
         [messages.events removeAllObjects];
         pressKey(window, view, 44, @"?");
         pump(0.4);
-        if (!focusExisting(view, @"shortcutsCloseButton")) return 7;
+        if (!tabTo(window, view, @"shortcutsCloseButton")) return 7;
         pump(0.3);
         report(@"modal-ring", ring(view));
+        report(@"modal-tab", traverseOverlay(window, view, @"#shortcutsModal"));
         report(@"modal-focus", chrome(view, @".progress"));
         report(@"modal-header", chrome(view, @".header-actions"));
         toggles += count(messages, @"toggleChrome", NO); holds += count(messages, @"chromeInteraction", YES);
         report(@"nonhud-toggle", [@(toggles) stringValue]);
         report(@"nonhud-hold", [@(holds) stringValue]);
         pressKey(window, view, 53, @"\x1b");
-        resetPage(view);
+        report(@"modal-restored", tabTo(window, view, @"backButton") ? @"yes" : @"no");
+        resetPage(view, messages);
         eval(view, @"window.playerControls({controlsVisible:false,playbackErrorTitle:'Cannot play',playbackErrorMessage:'Try another video'}); document.getElementById('playerRoot').focus(); true");
-        if (!focusExisting(view, @"playbackErrorAction")) return 7;
+        if (!tabTo(window, view, @"playbackErrorAction")) return 7;
         pump(0.3);
         report(@"error-ring", ring(view));
+        report(@"error-tab", traverseOverlay(window, view, @"#playbackError"));
         report(@"error-chrome", chrome(view, @".progress"));
-        resetPage(view);
+        eval(view, @"window.playerControls({playbackErrorTitle:'',playbackErrorMessage:''}); true");
+        report(@"error-restored", tabTo(window, view, @"backButton") ? @"yes" : @"no");
+        resetPage(view, messages);
+        if (!tabTo(window, view, @"streamInfoButton")) return 7;
+        pressKey(window, view, 36, @"\r");
+        pump(0.4);
+        report(@"info-tab", traverseOverlay(window, view, @"#streamInfoModal"));
+        pressKey(window, view, 53, @"\x1b");
         if (!tabTo(window, view, @"backButton")) return 7;
+        report(@"overlay-restored", @"yes");
         report(@"tooltip-key", text(eval(view, @"(()=>{const t=document.querySelector('[role=tooltip]');return t && !t.hidden && getComputedStyle(t).display!=='none' && t.getBoundingClientRect().width>0?'shown':'missing'})()")));
         [config.userContentController removeScriptMessageHandlerForName:@"player"];
         [window orderOut:nil];

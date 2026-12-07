@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,8 +25,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.nuvio.app.core.ui.NuvioSectionLabel
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.NuvioSectionLabel
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioTokens
@@ -94,7 +95,7 @@ internal fun AutoDownloadSection(
                 modifier = Modifier.semantics { heading() },
             )
             TextButton(
-                modifier = Modifier.semantics { contentDescription = checkNowText },
+                modifier = Modifier.semantics { contentDescription = checkNowText }.nuvioFocusBorder(ButtonDefaults.textShape),
                 onClick = {
                     controller.checkNow()
                     NuvioToastController.show(checkingText)
@@ -178,13 +179,13 @@ internal fun AutoDownloadSection(
                         color = tokens.colors.textPrimary,
                     )
                     TextButton(
-                        modifier = Modifier.semantics { contentDescription = keepDescription },
+                        modifier = Modifier.semantics { contentDescription = keepDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                         onClick = { controller.keepDownload(profileId, item.id) },
                     ) {
                         Text(text = stringResource(Res.string.downloads_auto_keep), style = MaterialTheme.typography.labelLarge)
                     }
                     TextButton(
-                        modifier = Modifier.semantics { contentDescription = deleteDescription },
+                        modifier = Modifier.semantics { contentDescription = deleteDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                         onClick = { deletionToConfirm = profileId to item },
                     ) {
                         Text(text = stringResource(Res.string.downloads_auto_delete_now), style = MaterialTheme.typography.labelLarge)
@@ -252,7 +253,7 @@ internal fun AutoDownloadSection(
                     if (entry.canUndo) {
                         val undoDescription = stringResource(Res.string.downloads_undo_deleted_description, entryLabel)
                         TextButton(
-                            modifier = Modifier.semantics { contentDescription = undoDescription },
+                            modifier = Modifier.semantics { contentDescription = undoDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                             onClick = { controller.undoDeletedDownload(profileId, entry) },
                         ) {
                             Text(

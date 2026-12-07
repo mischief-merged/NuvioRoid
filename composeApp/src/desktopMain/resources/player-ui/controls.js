@@ -545,6 +545,7 @@ const setPipLocked = locked => {
     pipLockBadge.hidden = !locked;
   }
   syncPipLockLabels();
+  syncKeyboardAccess();
 };
 const prefersReducedMotion = window.matchMedia &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -2609,7 +2610,7 @@ const getActiveModalElement = () => {
 
 const getModalFocusableElements = modalEl => {
   if (!modalEl) return [];
-  return Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])'))
+  return Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), a[href], [tabindex]:not([tabindex="-1"])'))
     .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
 };
 
@@ -3272,6 +3273,7 @@ const renderChrome = () => {
     renderNativePlaybackPrompts();
   }
   renderPartyChrome();
+  syncKeyboardAccess();
   syncChromeAutoHideTimer(showOpening);
 };
 
@@ -3296,6 +3298,73 @@ const isHudControl = target => {
   if (!target || target === root || !target.closest) return false;
   const control = target.closest("button, input, textarea, select, a");
   return Boolean(control && control.closest(".header-actions, .center-controls, .progress"));
+};
+
+// Block whole covered subtrees so newly rendered controls inherit the same focus boundary.
+const keyboardBlockedSubtrees = new Set();
+const keyboardOverlay = () => {
+  if (playbackErrorText()) return document.getElementById("playbackError");
+  if (isPipLocked) return pipLockBadge;
+  if (isOpeningOverlayActive()) return document.getElementById("openingOverlay");
+  return modalByName[activeModal] || null;
+};
+const syncKeyboardAccess = () => {
+  keyboardBlockedSubtrees.forEach(element => { element.inert = false; });
+  keyboardBlockedSubtrees.clear();
+  const block = element => {
+    if (!element) return;
+    element.inert = true;
+    keyboardBlockedSubtrees.add(element);
+  };
+  const overlay = keyboardOverlay();
+  if (overlay) {
+    const blockSiblings = parent => {
+      Array.from(parent.children).forEach(child => {
+        if (child === overlay) return;
+        if (child.contains(overlay)) blockSiblings(child);
+        else if (child.matches("button, input, textarea, select, a[href], [tabindex]") ||
+          child.querySelector("button, input, textarea, select, a[href], [tabindex]")) block(child);
+      });
+    };
+    blockSiblings(root);
+    if (document.activeElement !== root && !overlay.contains(document.activeElement)) focusShortcutRoot();
+  } else {
+    block(document.getElementById("openingOverlay"));
+    block(document.getElementById("playbackError"));
+    block(pipLockBadge);
+    modalElements.forEach(block);
+    if (!skipPrompt.classList.contains("visible")) block(skipPrompt);
+    if (!nextEpisodeCard.classList.contains("visible")) block(nextEpisodeCard);
+    // Visible playback prompts take precedence over sleeping HUD controls in Tab order.
+    if (!state.controlsVisible && (skipPrompt.classList.contains("visible") || nextEpisodeCard.classList.contains("visible"))) {
+      root.querySelectorAll(".header-actions, .center-controls, .progress").forEach(block);
+    }
+  }
+};
+const trapOverlayTab = event => {
+  const boundary = keyboardOverlay();
+  const overlay = boundary === modalByName.party && isPartyConfirmOpen() ? partyConfirm : boundary;
+  if (event.key !== "Tab" || !overlay) return false;
+  const items = getModalFocusableElements(overlay).filter(element => {
+    for (let node = element; node && node !== root; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (node.inert || node.hidden || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  });
+  const index = items.indexOf(document.activeElement);
+  // Preserve native traversal within the boundary, including the browser's focus-visible update.
+  if (index >= 0 && (event.shiftKey ? index > 0 : index < items.length - 1)) return false;
+  event.preventDefault();
+  if (items.length === 0) {
+    overlay.tabIndex = -1;
+    overlay.focus({ preventScroll: true });
+  } else {
+    const next = index < 0 ? (event.shiftKey ? items.length - 1 : 0)
+      : (index + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+    focusControlForKeyboard(items[next]);
+  }
+  return true;
 };
 
 const focusControlForKeyboard = element => {
@@ -4779,6 +4848,7 @@ document.addEventListener("keydown", () => {
 }, true);
 
 document.addEventListener("keydown", event => {
+  if (trapOverlayTab(event)) return;
   if (state.isInMiniPlayer) return;
   if (event.key === "Escape" && isPartyConfirmOpen()) {
     event.preventDefault();
@@ -5127,6 +5197,11 @@ document.addEventListener("keydown", event => {
       isSpaceBoosting = true;
       startSpeedBoost();
     }, 220);
+    return;
+  }
+  // Let the browser adjust a focused range and emit its normal input/change events.
+  if (event.target && event.target.matches('input[type="range"]') && event.code.startsWith("Arrow")) {
+    noteChromeActivity();
     return;
   }
   const command = shortcutCommandForEvent(event);

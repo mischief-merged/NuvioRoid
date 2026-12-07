@@ -1206,7 +1206,7 @@ class DownloadsScreenTest {
         withStoredRun {
             show()
 
-            compose.onNodeWithContentDescription(text(Res.string.downloads_choose_another_source_description, "S2 E4 \u2022 Four")).performClick()
+            compose.onNodeWithContentDescription(text(Res.string.downloads_choose_another_source_description, "S2 E4 \u2022 Four")).activateWithDownloadsRing()
 
             assertEquals("tt1:2:4", chooseSourceFor?.videoId)
             assertEquals("tt1", chooseSourceFor?.parentMetaId)
@@ -1232,7 +1232,7 @@ class DownloadsScreenTest {
 
             compose.onNodeWithContentDescription(
                 text(Res.string.downloads_run_dismiss_description, text(Res.string.downloads_run_title_season, "Pantheon", text(Res.string.episodes_season, 2))),
-            ).performClick()
+            ).activateWithDownloadsRing()
             compose.waitForIdle()
 
             compose.onNodeWithText(text(Res.string.downloads_runs_heading)).assertDoesNotExist()

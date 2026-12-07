@@ -89,6 +89,9 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class AutoDownloadSectionTest {
+    @org.junit.After
+    fun resetKeyboardFocus() { com.nuvio.app.controller.ControllerManager.forceDeactivateController() }
+
     @get:Rule
     val compose = createComposeRule()
 
@@ -208,7 +211,7 @@ class AutoDownloadSectionTest {
 
         compose.onNodeWithContentDescription(text(Res.string.downloads_auto_check_now))
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
-            .requestFocus()
+            .assertDownloadsFocusRing()
             .performKeyInput { pressKey(Key.Enter) }
 
         assertEquals(1, controller.checks)
@@ -291,7 +294,7 @@ class AutoDownloadSectionTest {
             .assertHasClickAction()
         compose.onNodeWithContentDescription(text(Res.string.downloads_auto_keep_description, "Show", 1, 4))
             .assert(button)
-            .requestFocus()
+            .assertDownloadsFocusRing()
             .performKeyInput { pressKey(Key.Enter) }
 
         assertEquals(listOf(profile to "watched"), controller.kept)
@@ -302,7 +305,7 @@ class AutoDownloadSectionTest {
         scheduleRemoval(inMs = 5 * hour)
         show()
 
-        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_keep_description, "Show", 1, 4)).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_keep_description, "Show", 1, 4)).activateWithDownloadsRing()
 
         assertEquals(listOf(profile to "watched"), controller.kept)
         assertEquals(emptyList(), controller.deletedNow)
@@ -313,12 +316,12 @@ class AutoDownloadSectionTest {
         scheduleRemoval(inMs = 5 * hour)
         show()
 
-        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_delete_now_description, "Show", 1, 4)).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_delete_now_description, "Show", 1, 4)).activateWithDownloadsRing()
 
         assertEquals(emptyList(), controller.deletedNow)
         compose.onNodeWithText(text(Res.string.downloads_auto_delete_now_title)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_auto_delete_now_message_trash, "Show", 1, 4)).assertIsDisplayed()
-        compose.onNodeWithText(text(Res.string.action_cancel)).performClick()
+        compose.onNodeWithText(text(Res.string.action_cancel)).activateWithDownloadsRing()
 
         assertEquals(emptyList(), controller.deletedNow)
         compose.onNodeWithText(text(Res.string.downloads_auto_delete_now_title)).assertDoesNotExist()
@@ -328,11 +331,11 @@ class AutoDownloadSectionTest {
     fun confirming_delete_now_deletes_the_episode_for_the_profile_it_was_pressed_for() {
         scheduleRemoval(inMs = 5 * hour)
         show()
-        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_delete_now_description, "Show", 1, 4)).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_delete_now_description, "Show", 1, 4)).activateWithDownloadsRing()
 
         compose.runOnIdle { shownProfile = otherProfile }
         compose.waitForIdle()
-        compose.onNode(hasText(text(Res.string.downloads_auto_delete_now)) and hasAnyAncestor(isDialog())).performClick()
+        compose.onNode(hasText(text(Res.string.downloads_auto_delete_now)) and hasAnyAncestor(isDialog())).activateWithDownloadsRing()
 
         assertEquals(listOf(profile to "watched"), controller.deletedNow)
     }
@@ -343,7 +346,7 @@ class AutoDownloadSectionTest {
         scheduleRemoval(inMs = 5 * hour)
         show()
 
-        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_delete_now_description, "Show", 1, 4)).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_auto_delete_now_description, "Show", 1, 4)).activateWithDownloadsRing()
 
         compose.onNodeWithText(text(Res.string.downloads_auto_delete_now_message_held, "Show", 1, 4)).assertIsDisplayed()
     }
@@ -370,7 +373,7 @@ class AutoDownloadSectionTest {
         )))
         controller.removals.value = controller.removals.value.map { it.copy(ruleKey = null) }
         show()
-        compose.onNodeWithContentDescription(text(Res.string.downloads_movie_delete_now_description, "Show")).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_movie_delete_now_description, "Show")).activateWithDownloadsRing()
         assertTrue(controller.deletedNow.isEmpty())
     }
 
@@ -385,7 +388,7 @@ class AutoDownloadSectionTest {
         )
             .assertHasClickAction()
             .assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.OnClick))
-            .requestFocus()
+            .assertDownloadsFocusRing()
             .performKeyInput { pressKey(Key.Enter) }
 
         compose.onNodeWithText(text(Res.string.downloads_auto_dialog_title, "Show")).assertIsDisplayed()
@@ -395,11 +398,11 @@ class AutoDownloadSectionTest {
     fun the_rule_dialog_turns_the_rule_off_for_the_profile_it_was_opened_for() {
         controller.rules.value = listOf(rule)
         show()
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).activateWithDownloadsRing()
 
         compose.runOnIdle { shownProfile = otherProfile }
         compose.waitForIdle()
-        compose.onNode(hasText(text(Res.string.downloads_auto_turn_off)) and hasAnyAncestor(isDialog())).performClick()
+        compose.onNode(hasText(text(Res.string.downloads_auto_turn_off)) and hasAnyAncestor(isDialog())).activateWithDownloadsRing()
 
         assertEquals(listOf(profile to rule.key), controller.turnedOff)
         compose.onNodeWithText(text(Res.string.downloads_auto_dialog_title, "Show")).assertDoesNotExist()
@@ -409,9 +412,9 @@ class AutoDownloadSectionTest {
     fun the_rule_dialog_goes_to_the_show_and_closes() {
         controller.rules.value = listOf(rule)
         show()
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).activateWithDownloadsRing()
 
-        compose.onNodeWithText(text(Res.string.downloads_auto_go_to_show)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_go_to_show)).activateWithDownloadsRing()
 
         assertEquals(listOf("tt1"), wentToShow)
         compose.onNodeWithText(text(Res.string.downloads_auto_dialog_title, "Show")).assertDoesNotExist()
@@ -421,7 +424,7 @@ class AutoDownloadSectionTest {
     fun go_to_show_is_not_offered_where_the_screen_cannot_open_a_show() {
         controller.rules.value = listOf(rule)
         show(withGoToShow = false)
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).activateWithDownloadsRing()
 
         compose.onNodeWithText(text(Res.string.downloads_auto_turn_off)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_auto_go_to_show)).assertDoesNotExist()
@@ -431,7 +434,7 @@ class AutoDownloadSectionTest {
     fun the_dialog_closes_when_its_rule_is_gone() {
         controller.rules.value = listOf(rule)
         show()
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).performClick()
+        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).activateWithDownloadsRing()
 
         compose.runOnIdle { controller.rules.value = emptyList() }
         compose.waitForIdle()

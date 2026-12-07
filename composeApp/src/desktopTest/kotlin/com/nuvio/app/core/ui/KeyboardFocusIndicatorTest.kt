@@ -184,7 +184,7 @@ class KeyboardFocusIndicatorTest {
         compose.setContent {
             Canvas(
                 Modifier
-                    .size(120.dp)
+                    .size(137.dp)
                     .testTag("ring"),
             ) {
                 // One draw pass calls the indicator twice with the same geometry, then once
@@ -222,18 +222,40 @@ class PlayerKeyboardFocusTest {
     fun real_keyboard_and_pointer_input_draw_both_bands_only_for_keyboard_focus() {
         if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
         listOf("time-click", "chat-click", "button-click").forEach { assertEquals("PLAIN", facts[it], "$it: $facts") }
-        listOf("time-tab", "play-key", "slider-key").forEach { assertEquals("RING", facts[it], "$it: $facts") }
+        listOf("time-tab", "play-key", "slider-key", "seek-key").forEach { assertEquals("RING", facts[it], "$it: $facts") }
         assertEquals("shown", facts["tooltip-key"], "$facts")
     }
 
     @Test
     fun idle_buttons_and_ranges_release_the_native_hold_and_really_hide() {
         if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
-        listOf("button-hold", "slider-hold").forEach { assertEquals("released", facts[it], "$it: $facts") }
-        listOf("button-idle", "slider-idle").forEach { assertEquals("hidden", facts[it], "$it: $facts") }
-        listOf("button-idle-focus", "slider-idle-focus").forEach { assertEquals("playerRoot", facts[it], "$facts") }
+        listOf("button-hold", "slider-hold", "seek-hold").forEach { assertEquals("released", facts[it], "$it: $facts") }
+        listOf("button-idle", "slider-idle", "seek-idle").forEach { assertEquals("hidden", facts[it], "$it: $facts") }
+        listOf("button-idle-focus", "slider-idle-focus", "seek-idle-focus").forEach { assertEquals("playerRoot", facts[it], "$facts") }
         assertEquals("hidden", facts["chrome-before"], "$facts")
         assertEquals("shown", facts["chrome-after"], "$facts")
+    }
+
+    @Test
+    fun range_arrows_adjust_in_place_and_publish_the_slider_action() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        listOf("slider", "seek").forEach {
+            assertEquals("adjusted-in-place", facts["$it-arrows"], "$facts")
+            assertEquals("4", facts["$it-bridge"], "$facts")
+        }
+        assertEquals("volumeSlider", facts["slider-before-idle-focus"], "$facts")
+        assertEquals("seek", facts["seek-before-idle-focus"], "$facts")
+    }
+
+    @Test
+    fun overlays_confine_forward_and_reverse_tabs_and_restore_the_hud() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        listOf("modal-tab", "info-tab", "error-tab", "lock-tab").forEach {
+            assertEquals("visible", facts[it], "$it: $facts")
+        }
+        listOf("overlay-restored", "lock-restored", "modal-restored", "error-restored").forEach {
+            assertEquals("yes", facts[it], "$it: $facts")
+        }
     }
 
     @Test
@@ -263,6 +285,7 @@ private fun playerFocusFacts(): Map<String, String> {
     val page = File(app, "src/desktopMain/resources/player-ui")
     val source = File(app, "src/desktopTest/native/PlayerKeyboardFocusProbe.mm")
     val directory = Files.createTempDirectory("player-focus-").toFile()
+    try {
     val bundle = File(directory, "FocusCheck.app")
     val contents = File(bundle, "Contents").apply { mkdirs() }
     val binary = File(contents, "MacOS/focus-check").apply { parentFile.mkdirs() }
@@ -303,6 +326,9 @@ private fun playerFocusFacts(): Map<String, String> {
             val parts = line.split('=', limit = 2)
             parts[0] to parts[1]
         }
+    } finally {
+        assertTrue(directory.deleteRecursively() || !directory.exists(), "The focus check left temporary files")
+    }
 }
 
 private fun PixelMap.showsTwoToneFocusRing(): Boolean {

@@ -292,6 +292,31 @@ class DownloadFolderUiTest {
     }
 
     @Test
+    fun all_move_choices_draw_the_shared_focus_ring() {
+        val folders = FakeFolders(twoLocations)
+        showFlow(folders, MoveRequest.ChangeDefault("/Volumes/Archive/Movies"), episodes + movie)
+        waitFor(text(Res.string.download_folder_choice_all))
+        try {
+            listOf(Res.string.download_folder_choice_all, Res.string.download_folder_choice_some,
+                Res.string.download_folder_choice_none).forEach {
+                compose.onNode(hasText(text(it)) and isButton()).assertDownloadsFocusRing()
+            }
+        } finally { ControllerManager.forceDeactivateController() }
+    }
+
+    @Test
+    fun all_destination_choices_draw_the_shared_focus_ring() {
+        val folders = FakeFolders(twoLocations)
+        showFlow(folders, MoveRequest.MoveItems(setOf(episodes[0].id)), episodes)
+        waitFor(text(Res.string.downloads_move_destination_title))
+        try {
+            compose.onNode(hasContentDescription(text(Res.string.downloads_move_destination_option,
+                "Movies", "/Volumes/Archive/Movies"))).assertDownloadsFocusRing()
+            compose.onNodeWithText(text(Res.string.downloads_move_destination_other)).assertDownloadsFocusRing()
+        } finally { ControllerManager.forceDeactivateController() }
+    }
+
+    @Test
     fun leaving_everything_where_it_is_saves_the_folder_and_moves_nothing() {
         val folders = FakeFolders(twoLocations)
         showFlow(folders, MoveRequest.ChangeDefault("/Volumes/Archive/Movies"), episodes + movie)

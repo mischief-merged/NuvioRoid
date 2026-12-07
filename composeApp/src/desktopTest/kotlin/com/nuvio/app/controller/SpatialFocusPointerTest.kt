@@ -14,6 +14,8 @@ import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.PlatformKeyboardNavigationHost
 import java.awt.Canvas
+import java.awt.KeyboardFocusManager
+import java.awt.event.KeyEvent
 import java.awt.Toolkit
 import java.awt.event.MouseEvent
 import org.junit.After
@@ -46,6 +48,7 @@ class SpatialFocusPointerTest {
             assertEquals("pointer-card", ControllerFocusEngine.focusedNodeId.value)
         }
         assertTrue(hasRing())
+        assertCursorHidden(true)
     }
 
     @After fun reset() {
@@ -57,9 +60,10 @@ class SpatialFocusPointerTest {
         Thread.sleep(200)
         compose.runOnIdle { mouse(MouseEvent.MOUSE_MOVED) }
         assertTrue(hasRing())
+        assertCursorHidden(false)
         compose.runOnIdle {
             assertTrue(ControllerManager.isNavigationActive.value, "visible focus lost its active effects and tracking")
-            assertTrue(ControllerManager.dispatchKeyboardSelect(), "visible focus lost Enter")
+            enter()
             assertEquals(1, selected)
         }
     }
@@ -68,11 +72,23 @@ class SpatialFocusPointerTest {
         compose.runOnIdle {
             ControllerManager.notifyNavigationInput()
             mouse(MouseEvent.MOUSE_PRESSED)
-            assertFalse(ControllerManager.dispatchKeyboardSelect(), "a hidden selection still accepted Enter")
+            enter()
             assertFalse(ControllerManager.isNavigationActive.value)
             assertEquals(0, selected)
         }
         assertFalse(hasRing())
+        assertCursorHidden(false)
+    }
+
+    private fun enter() {
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().dispatchEvent(
+            KeyEvent(Canvas(), KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, KeyEvent.VK_ENTER, '\n'),
+        )
+    }
+
+    private fun assertCursorHidden(hidden: Boolean) {
+        compose.waitForIdle()
+        assertEquals(hidden, ControllerManager.isNavigationCursorHidden.value)
     }
 
     private fun mouse(id: Int) {

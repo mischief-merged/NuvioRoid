@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -20,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
@@ -83,7 +85,7 @@ private fun BatchRunCard(
                 }
                 val dismissDescription = stringResource(Res.string.downloads_run_dismiss_description, title)
                 TextButton(
-                    modifier = Modifier.semantics { contentDescription = dismissDescription },
+                    modifier = Modifier.semantics { contentDescription = dismissDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = onDismiss,
                 ) {
                     Text(text = stringResource(Res.string.downloads_run_dismiss), style = MaterialTheme.typography.labelLarge)
@@ -130,7 +132,7 @@ private fun BatchRunProblemRow(
         if (onChooseAnotherSource != null) {
             val chooseDescription = stringResource(Res.string.downloads_choose_another_source_description, name)
             TextButton(
-                modifier = Modifier.semantics { contentDescription = chooseDescription },
+                modifier = Modifier.semantics { contentDescription = chooseDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                 onClick = { onChooseAnotherSource(problem.asSourceRequest(finishedAtEpochMs)) },
             ) {
                 Text(
