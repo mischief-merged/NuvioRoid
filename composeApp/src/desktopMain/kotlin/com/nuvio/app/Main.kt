@@ -219,6 +219,10 @@ fun main(args: Array<String>) {
                 mainWindow?.let { it.isVisible = true; it.toFront(); it.requestFocus() }
             }
         }
+        val notificationShowWindow by rememberUpdatedState(showWindow)
+        LaunchedEffect(isMac) {
+            if (isMac) com.nuvio.app.features.downloads.DesktopDownloadNotifications.run { notificationShowWindow() }
+        }
         val sleepReason = stringResource(Res.string.downloads_sleep_reason)
         val sleepGuard = remember(isMac, sleepReason) {
             if (isMac) runCatching { MacDownloadPowerNative.guard(sleepReason) }
@@ -354,6 +358,7 @@ fun main(args: Array<String>) {
                 // green-button fullscreen toggle), not just our own shortcuts.
                 snapshotFlow { windowState.placement }
                     .collect { placement ->
+                        com.nuvio.app.features.downloads.DownloadNotificationVisibility.windowFullscreen.value = placement == WindowPlacement.Fullscreen
                         if (DesktopHostOs.current != DesktopHostOs.WINDOWS) {
                             DesktopWindowModeStorage.saveWasFullscreen(placement == WindowPlacement.Fullscreen)
                         }

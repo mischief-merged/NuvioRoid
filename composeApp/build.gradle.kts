@@ -672,6 +672,7 @@ val macosPlayerBridgeCommand = if (missingMacosPlayerBridgeInputs.isNotEmpty()) 
           -framework Security \
           -framework MediaPlayer \
           -framework Network \
+          -framework UserNotifications \
           -lswiftCompatibility56 \
           -lswiftCompatibilityConcurrency \
           -lswiftCompatibilityPacks \

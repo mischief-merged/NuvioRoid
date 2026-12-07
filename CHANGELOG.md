@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- A notification when downloads are held and when a season or collection finishes downloading, with a switch in Settings, Media, Downloads (#86) ([#175](https://github.com/mischief-merged/NuvioRoid/pull/175)).
+
 ### Changed
 
 - Player controls no longer redraw with the playhead, and posters and episode cards load at the size they are shown (#124) ([#173](https://github.com/mischief-merged/NuvioRoid/pull/173)).

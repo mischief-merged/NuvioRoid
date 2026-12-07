@@ -30,7 +30,7 @@ class NativeReviewRegressionTest {
                 val runtime = native.resolve("runtime/$arch")
                 val java = Path.of(System.getProperty("java.home"))
                 val output = directory.resolve(source)
-                val frameworks = listOf("Foundation", "Security", "AppKit", "IOKit", "OpenGL", "QuartzCore", "WebKit", "Metal", "MediaPlayer", "Network")
+                val frameworks = listOf("Foundation", "Security", "AppKit", "IOKit", "OpenGL", "QuartzCore", "WebKit", "Metal", "MediaPlayer", "Network", "UserNotifications")
                 run(listOf("xcrun", "clang++", "-std=c++17", "-fobjc-arc", "-Wno-deprecated-declarations", "-I$native", "-I${native.resolve("include")}", "-I${java.resolve("include")}", "-I${java.resolve("include/darwin")}",
                     app.resolve("src/desktopTest/native/$source.mm").toString(), runtime.resolve("libmpv.2.dylib").toString(), "-Wl,-rpath,$runtime") +
                     frameworks.flatMap { listOf("-framework", it) } + listOf("-o", output.toString()))
@@ -39,6 +39,8 @@ class NativeReviewRegressionTest {
             run(listOf(binary.toString()) + args).lineSequence().filter { it.startsWith("controls=") }.forEach(::println)
         }
     }
+    @Test fun `download notifications accept any application bundle identifier and reject unbundled processes`() =
+        probe("DownloadNotificationBundleProbe")
     @Test fun `unconditional trust survives scoped sibling settings`() = probe("TrustSettingsProbe", "siblings")
     @Test fun `CA signing key usage permits an inspection anchor`() = probe("TrustSettingsProbe", "usage")
     @Test fun `SSL server policy permits an inspection anchor`() = probe("TrustSettingsProbe", "ssl-server")

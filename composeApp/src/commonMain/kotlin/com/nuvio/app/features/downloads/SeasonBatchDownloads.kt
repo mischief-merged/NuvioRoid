@@ -47,6 +47,7 @@ import org.jetbrains.compose.resources.getString
  * Plugin scrapers and native server sources are not used for batches yet.
  */
 internal object SeasonBatchDownloads {
+    private val notificationSequence = kotlinx.atomicfu.atomic(0L)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val downloader = SeasonBatchDownloader(
@@ -58,7 +59,9 @@ internal object SeasonBatchDownloads {
         fetchFallbackStreams = ::fetchAddonStreams,
         prepareStream = ::prepareStream,
         enqueue = { request, episode, stream -> enqueueEpisode(request, episode, stream) },
+        onStarted = DownloadNotificationPlatform::batchStarted,
         onFinished = { request, summary ->
+            DownloadNotificationPlatform.batchFinished(request, summary)
             if (request.replacesBadSource) {
                 SourceReplacements.onSearchFinished(request, summary)
             } else if (request.autoDownloadRuleKey == null) {
@@ -94,7 +97,8 @@ internal object SeasonBatchDownloads {
     fun start(request: SeasonBatchRequest): SeasonBatchStart {
         DownloadsRepository.ensureLoaded()
         downloader.adoptRunning(DownloadsRepository.takeDownloadsResumedAtLoad())
-        return downloader.start(request.copy(appProfileId = DownloadsRepository.loadedProfile()))
+        return downloader.start(request.copy(appProfileId = DownloadsRepository.loadedProfile(),
+            notificationRunId = "${DownloadsClock.nowEpochMs()}-${notificationSequence.incrementAndGet()}"))
     }
 
     fun cancel(parentMetaId: String, seasonNumber: Int) = downloader.cancel(parentMetaId, seasonNumber)
