@@ -1,6 +1,8 @@
 package com.nuvio.app.features.updater
 
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
@@ -143,6 +145,31 @@ class UpdaterRunUiTest {
         } finally {
             kotlinx.coroutines.runBlocking { scope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin() }
         }
+    }
+
+    @Test fun `closing cancelled details clears the message while keeping the banner available`() {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+        val controller = AppUpdaterController(scope,
+            preferences = UpdatePreferences(readChannel = { null }, writeChannel = {}, writeIgnoredTag = {}, readAutoDailyCheck = { false }, writeAutoDailyCheck = {}, readLastCheckEpochMs = { null }, writeLastCheckEpochMs = {}, readLastWhatsNewVersion = { "1.1.39.2" }, writeLastWhatsNewVersion = {}, persistDefaults = false),
+            updaterEnabled = true, usesForkFeed = true, localForkVersion = NuvioRoidVersion.parse("1.1.39.2")!!,
+            fetchUpdate = { Result.success(update) }, readIgnoredTag = { null }, readSignatureKind = { null },
+            downloadAsset = { _, _, _ -> kotlinx.coroutines.CompletableDeferred<Unit>().await(); Result.success("/test/update.dmg") },
+            notesArchive = ReleaseNotesArchive(read = { null }, write = {}),
+        )
+        try {
+            controller.checkForUpdates(true, false)
+            controller.downloadUpdate()
+            controller.cancelDownload()
+            compose.setContent { NuvioTheme { AppUpdaterHost(controller, canShowWhatsNew = false) {} } }
+            compose.onNodeWithContentDescription("Update details").performClick()
+            compose.onAllNodesWithContentDescription("Close").onLast().performClick()
+            compose.runOnIdle {
+                kotlin.test.assertFalse(controller.uiState.value.downloadCancelled)
+                kotlin.test.assertTrue(controller.uiState.value.showDialog)
+            }
+            compose.onNodeWithContentDescription("Update details").performClick()
+            compose.onNodeWithText("The update download was cancelled.", substring = true).assertDoesNotExist()
+        } finally { kotlinx.coroutines.runBlocking { scope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin() } }
     }
 
     @Test fun `details say download before an image is staged`() {

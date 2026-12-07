@@ -26,6 +26,26 @@ class UpdaterRunNotesTest {
         }
     }
 
+    @Test fun `ordinary install prose remains part of the changes`() {
+        val items = listOf("Installed updates keep your settings.", "Installer errors are easier to read.", "Install updates whenever you are ready.", "The next fix stays visible.")
+        val parsed = ReleaseNotesParser.parse("## Fixed\n" + items.joinToString("\n"))
+        assertEquals(items, parsed.sections.single().items)
+    }
+
+    @Test fun `bold subheadings cannot expose the body of an omitted markdown section`() {
+        for (label in listOf("First launch", "Fixed")) {
+            val parsed = ReleaseNotesParser.parse("## Install\nManual step.\n**$label**\nManual launch.\n## Fixed\n- Saved data stays safe.")
+            assertEquals(listOf("Saved data stays safe."), parsed.sections.flatMap { it.items }, label)
+        }
+    }
+
+    @Test fun `plain install headings require a section label or a colon`() {
+        for (heading in listOf("Install", "Installation", "Installation notes:", "Installing:")) {
+            val parsed = ReleaseNotesParser.parse("$heading\nManual step.\nFixed:\n- Saved data stays safe.")
+            assertEquals(listOf("Saved data stays safe."), parsed.sections.flatMap { it.items }, heading)
+        }
+    }
+
     @Test fun `banner and details keep link labels without raw link markup`() {
         val notes = "## Fixed\n- Keep streams working ([#168](https://example.test/pull/168)). Read [FORK.md](https://example.test/docs/FORK.md)."
         val parsed = ReleaseNotesParser.parse(notes)

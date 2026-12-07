@@ -181,13 +181,13 @@ fun AppUpdaterHost(
                 } else {
                     controller::downloadUpdate
                 },
-                onDismiss = { showUpdateDetails = false },
+                onDismiss = { showUpdateDetails = false; controller.dismissUpdateDetails() },
                 onCancelDownload = controller::cancelDownload,
             )
         } else {
             LegacyReleaseNotesDialog(
                 update = update,
-                onDismiss = { showUpdateDetails = false },
+                onDismiss = { showUpdateDetails = false; controller.dismissUpdateDetails() },
             )
         }
     }

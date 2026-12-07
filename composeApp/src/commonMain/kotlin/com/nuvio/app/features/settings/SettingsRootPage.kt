@@ -178,7 +178,7 @@ internal fun LazyListScope.settingsRootContent(
 }
 
 @Composable
-private fun SystemUpdatesSection(
+internal fun SystemUpdatesSection(
     isTablet: Boolean,
     onCheckForUpdatesClick: () -> Unit,
     onReleaseNotesClick: () -> Unit,
@@ -216,14 +216,16 @@ private fun SystemUpdatesSection(
         else -> null
     }
 
+    val checkUpdatesTitle = stringResource(Res.string.compose_settings_root_check_updates_title)
     SettingsSection(
         title = stringResource(Res.string.updates_section_title),
         isTablet = isTablet,
     ) {
         SettingsGroup(isTablet = isTablet) {
             SettingsNavigationRow(
-                title = stringResource(Res.string.compose_settings_root_check_updates_title),
+                title = checkUpdatesTitle,
                 description = description,
+                accessibleName = listOfNotNull(checkUpdatesTitle, description, statusText).joinToString(", "),
                 icon = SettingsSearchTarget.CheckForUpdates.icon,
                 isTablet = isTablet,
                 trailingContent = statusText?.let { label ->

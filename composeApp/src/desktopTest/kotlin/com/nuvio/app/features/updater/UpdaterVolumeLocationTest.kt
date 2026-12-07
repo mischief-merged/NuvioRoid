@@ -26,7 +26,7 @@ class UpdaterVolumeLocationTest {
             }
             assertEquals(listOf(app), queried)
             assertTrue(error.message!!.contains("disk image"))
-            assertTrue(error.message!!.contains("Nothing was changed"))
+            assertTrue(error.message!!.contains("The installed app was left unchanged."))
         }
     }
 

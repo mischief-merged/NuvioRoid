@@ -34,7 +34,10 @@ class UpdaterNativeInstallTest {
         bundle(root.resolve("payload/NuvioRoid.app"), "1.1.4001", "new")
         val image = root.resolve("release.dmg")
         command("/usr/bin/hdiutil", "create", "-srcfolder", root.resolve("payload").toString(), "-volname", "UpdateTest", "-format", "UDZO", image.toString())
+        val downloads = DesktopUpdateDownloads(tempRoot = { root.resolve("downloads").createDirectories() })
+        val ownedImage = Path.of(kotlinx.coroutines.runBlocking { downloads.downloadUpdateAsset(image.toString(), "update.dmg") { _, _ -> }.getOrThrow() })
         val stage = root.resolve("temp").createDirectories()
+        var cleanupRan = false
         var mount: Path? = null
         var detachRan = false
         var quitRan = false
@@ -43,12 +46,19 @@ class UpdaterNativeInstallTest {
             attachDmg = { file, directory -> mount = directory; native.attachDmg(file, directory) },
             detachDmg = { directory -> native.detachDmg(directory); detachRan = true },
             moveToTrash = { old -> Files.move(old, root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app")); true },
-            launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = { quitRan = true },
+            launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = {
+                assertTrue(cleanupRan, "Image cleanup must finish before exit is queued")
+                assertFalse(Files.exists(ownedImage))
+                assertFalse(Files.exists(ownedImage.parent))
+                assertTrue(Files.exists(image), "The source image belongs to the person")
+                quitRan = true
+            },
         )
         val result = MacOsUpdateInstaller.installVerifiedArtifact(
-            image, MacOsUpdateInstaller.computeSha256Hex(image), installed,
+            ownedImage, MacOsUpdateInstaller.computeSha256Hex(image), installed,
             appSupportDir = root.resolve("data").createDirectories(), backupRootDir = root.resolve("backups"), tempRoot = stage,
             expectedVersion = NuvioRoidVersion.parse("1.1.40.1"), installedVersion = NuvioRoidVersion.parse("1.1.39.2"), commands = commands,
+            beforeExit = { downloads.deleteDownloadedUpdate(ownedImage.toString()); cleanupRan = true },
         )
         assertTrue(result.isSuccess, result.exceptionOrNull()?.stackTraceToString())
         assertTrue(quitRan)
@@ -198,7 +208,7 @@ class UpdaterNativeInstallTest {
         val output = command("/bin/sh", "-c", script)
         assertEquals("old", app.resolve("Contents/marker").readText(), output)
         assertEquals(listOf("new", "old"), Files.readAllLines(opened))
-        assertTrue(notices.readText().contains("Nothing was changed"))
+        assertTrue(notices.readText().contains("The installed app was left unchanged."))
         assertFalse(Files.exists(root.resolve("escaped")))
     }
 
@@ -244,8 +254,8 @@ class UpdaterNativeInstallTest {
             commands = MacOsRelaunchCommands(open = listOf("/usr/bin/true"), trash = listOf("/bin/sh", capture.toString()) + MacOsUpdateInstaller.defaultTrashCommand, notify = listOf("/usr/bin/true")))
         command("/bin/sh", "-c", script)
         val trashed = Path.of(resultPath.readText().trim())
-        assertEquals(Path.of(System.getProperty("user.home"), ".Trash").toRealPath(), trashed.parent.toRealPath())
         try {
+            assertEquals(Path.of(System.getProperty("user.home"), ".Trash").toRealPath(), trashed.parent.toRealPath())
             assertFalse(trashed.fileName.toString().startsWith("."))
             assertTrue(trashed.fileName.toString().startsWith("NuvioRoid"))
             assertEquals(originalKey, Files.readAttributes(trashed, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
@@ -287,7 +297,7 @@ class UpdaterNativeInstallTest {
             )
             val message = result.exceptionOrNull()!!.message!!
             assertTrue(message.contains("disk image"), message)
-            assertTrue(message.contains("Nothing was changed"), message)
+            assertTrue(message.contains("The installed app was left unchanged."), message)
             assertFalse(payloadOpened)
             assertEquals("old", app.resolve("Contents/Resources/marker").readText())
         } finally { command("/usr/bin/hdiutil", "detach", "-force", mount.toString()) }
@@ -339,10 +349,10 @@ class UpdaterNativeInstallTest {
         val app = bundle(root.resolve("trash-${System.nanoTime()} ' ; $(touch $canary)\n.app"), "1.1.4001", "temporary")
         val output = command(*(MacOsUpdateInstaller.defaultTrashCommand + app.toString()).toTypedArray()).trim()
         val trashed = Path.of(output)
-        val trashRoot = Path.of(System.getProperty("user.home"), ".Trash").toRealPath()
-        assertEquals(trashRoot, trashed.parent.toRealPath(), output)
-        assertEquals(app.fileName, trashed.fileName)
         try {
+            val trashRoot = Path.of(System.getProperty("user.home"), ".Trash").toRealPath()
+            assertEquals(trashRoot, trashed.parent.toRealPath(), output)
+            assertEquals(app.fileName, trashed.fileName)
             assertFalse(Files.exists(app))
             assertEquals("temporary", trashed.resolve("Contents/Resources/marker").readText())
             assertFalse(Files.exists(canary))
@@ -366,6 +376,57 @@ class UpdaterNativeInstallTest {
         val notice = MacOsUpdateInstaller.buildRelaunchScript(app, stage, 2_147_483_647,
             commands = MacOsRelaunchCommands(open = listOf("/usr/bin/false")))
         assertTrue(notice.contains("|| true) & "))
+    }
+
+    @Test fun `helper leaves a replacement stage folder and its contents alone`() {
+        val app = root.resolve("app.app").createDirectories()
+        val stage = root.resolve("stage").createDirectories()
+        Files.createFile(stage.resolve("ready"))
+        val script = MacOsUpdateInstaller.buildRelaunchScript(app, stage, 2_147_483_647,
+            commands = MacOsRelaunchCommands(open = listOf("/usr/bin/true"), notify = listOf("/usr/bin/true")))
+        Files.move(stage, root.resolve("original-stage"))
+        stage.createDirectories().resolve("ready").writeText("replacement")
+        stage.resolve("canary").writeText("keep")
+        command("/bin/sh", "-c", script)
+        assertTrue(Files.exists(stage.resolve("canary")), "A reused path is not this install's stage")
+        assertEquals("keep", stage.resolve("canary").readText())
+    }
+
+    @Test fun `helper removes only its own stage and does not follow content links`() {
+        val app = root.resolve("app.app").createDirectories()
+        val outside = root.resolve("outside").createDirectories()
+        outside.resolve("canary").writeText("keep")
+        val stage = root.resolve("stage").createDirectories()
+        Files.createFile(stage.resolve("ready"))
+        Files.createSymbolicLink(stage.resolve("linked"), outside)
+        val script = MacOsUpdateInstaller.buildRelaunchScript(app, stage, 2_147_483_647,
+            commands = MacOsRelaunchCommands(open = listOf("/usr/bin/true"), notify = listOf("/usr/bin/true")))
+        command("/bin/sh", "-c", script)
+        assertFalse(Files.exists(stage))
+        assertEquals("keep", outside.resolve("canary").readText())
+    }
+
+    @Test fun `missing image refusal ends with the unchanged installed app sentence`() {
+        val result = MacOsUpdateInstaller.installVerifiedArtifact(root.resolve("missing.dmg"), "a".repeat(64),
+            runningAppBundle = root.resolve("apps/NuvioRoid.app"), appSupportDir = root.resolve("data"),
+            backupRootDir = root.resolve("backups"), tempRoot = root.resolve("temp"))
+        assertTrue(result.exceptionOrNull()!!.message!!.endsWith("The installed app was left unchanged."))
+    }
+
+    @Test fun `verification refusals end with the unchanged installed app sentence`() = kotlinx.coroutines.runBlocking {
+        val image = root.resolve("bad.dmg").apply { writeText("bytes") }
+        for ((file, checksum) in listOf(image to null, image to "bad", image to "a".repeat(64), root.resolve("missing.dmg") to "a".repeat(64))) {
+            val error = AppUpdaterPlatform.verifyDownloadedUpdate(file.toString(), checksum).exceptionOrNull()!!
+            assertTrue(error.message!!.endsWith("The installed app was left unchanged."), error.message)
+        }
+    }
+
+    @Test fun `generic install refusal ends with the unchanged installed app sentence`() {
+        val image = root.resolve("bad.dmg").apply { writeText("bytes") }
+        val result = MacOsUpdateInstaller.installVerifiedArtifact(image, "a".repeat(64),
+            runningAppBundle = root.resolve("invalid.app"), appSupportDir = root.resolve("data"),
+            backupRootDir = root.resolve("backups"), tempRoot = root.resolve("temp"))
+        assertTrue(result.exceptionOrNull()!!.message!!.endsWith("The installed app was left unchanged."))
     }
 
     private fun bundle(app: Path, version: String, marker: String): Path {

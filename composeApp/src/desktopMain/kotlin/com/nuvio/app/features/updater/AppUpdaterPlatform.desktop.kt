@@ -190,6 +190,7 @@ actual object AppUpdaterPlatform {
                     stagedArtifact = Path.of(path), expectedSha256 = expectedSha256,
                     expectedVersion = version,
                     installedVersion = NuvioRoidVersion.fromForkIdentity(),
+                    beforeExit = { runCatching { updateDownloads.deleteDownloadedUpdate(path) } },
                     canCommitInstall = {
                         context.ensureActive()
                         ensureCanCommitInstall()
@@ -197,7 +198,6 @@ actual object AppUpdaterPlatform {
                     },
                 )
                 completed = result.isSuccess
-                if (completed) runCatching { updateDownloads.deleteDownloadedUpdate(path) }
                 result
             } catch (error: Throwable) {
                 Result.failure(error)

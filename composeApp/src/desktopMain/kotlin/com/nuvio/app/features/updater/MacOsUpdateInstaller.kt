@@ -320,19 +320,20 @@ internal object MacOsUpdateInstaller {
         installedVersion: NuvioRoidVersion? = null,
         canCommitInstall: () -> InstallBlockReason? = { null },
         commands: MacOsInstallCommands = defaultCommands(),
+        beforeExit: () -> Unit = {},
     ): Result<Unit> {
         if (!installRunning.compareAndSet(false, true)) return Result.failure(IllegalStateException(message(Res.string.updates_install_failed_unchanged)))
-        return try { installArtifact(stagedArtifact, expectedSha256, runningAppBundle, appSupportDir, backupRootDir, tempRoot, currentPid, timestampMs, expectedVersion, installedVersion, canCommitInstall, commands) }
+        return try { installArtifact(stagedArtifact, expectedSha256, runningAppBundle, appSupportDir, backupRootDir, tempRoot, currentPid, timestampMs, expectedVersion, installedVersion, canCommitInstall, commands, beforeExit) }
         finally { installRunning.set(false) }
     }
 
     private fun installArtifact(
         stagedArtifact: Path, expectedSha256: String?, runningAppBundle: Path?, appSupportDir: Path, backupRootDir: Path,
         tempRoot: Path, currentPid: Long, timestampMs: Long, expectedVersion: NuvioRoidVersion?, installedVersion: NuvioRoidVersion?,
-        canCommitInstall: () -> InstallBlockReason?, commands: MacOsInstallCommands,
+        canCommitInstall: () -> InstallBlockReason?, commands: MacOsInstallCommands, beforeExit: () -> Unit,
     ): Result<Unit> = runCatching {
         if (!Files.exists(stagedArtifact, LinkOption.NOFOLLOW_LINKS)) {
-            throw UpdateImageMissingException(message(Res.string.updates_image_missing) + " " + message(Res.string.updates_install_failed_unchanged))
+            throw UpdateImageMissingException(message(Res.string.updates_image_missing))
         }
         val targetApp = runningAppBundle
             ?: error(
@@ -463,6 +464,7 @@ internal object MacOsUpdateInstaller {
                 commands.launchRelaunchHelper(normalizedTarget, stageDir, currentPid).getOrThrow()
                 // The helper will never launch on failure, even if the user quits later.
                 Files.createFile(stageDir.resolve("ready"))
+                beforeExit()
                 commands.scheduleExit()
                 keepStageDirForRelaunchHelper = true
                 // The helper owns this copy until reopening succeeds or it restores the old app.
@@ -839,6 +841,11 @@ internal object MacOsUpdateInstaller {
     ): String {
         val appQuoted = singleQuote(installedApp.toAbsolutePath().normalize().toString())
         val stageQuoted = singleQuote(stageDir.toAbsolutePath().normalize().toString())
+        val stageIdentity = runCatching {
+            require(Files.isDirectory(stageDir, LinkOption.NOFOLLOW_LINKS))
+            val attributes = Files.readAttributes(stageDir, "unix:dev,ino", LinkOption.NOFOLLOW_LINKS)
+            "${attributes["dev"]}:${attributes["ino"]}"
+        }.getOrNull()
         val openPrefix = commandPrefix(commands.open)
         fun notice(textMessage: String): String {
             if (commands.notify != null) return "${commandPrefix(commands.notify)} ${singleQuote(textMessage)} >/dev/null 2>&1 || true; "
@@ -871,7 +878,12 @@ internal object MacOsUpdateInstaller {
                 append(notice(message(Res.string.updates_relaunch_blocked)))
             }
             append("fi; ")
-            append("[ -e $stageQuoted/mount-active ] || rm -rf -- $stageQuoted >/dev/null 2>&1 || true")
+            // A reused path is not this install's stage folder.
+            if (stageIdentity != null) {
+                append("[ -e $stageQuoted/mount-active ] || { [ ! -L $stageQuoted ] && ")
+                append("[ \"${'$'}(/usr/bin/stat -f '%d:%i' $stageQuoted 2>/dev/null)\" = ${singleQuote(stageIdentity)} ] && ")
+                append("rm -rf -- $stageQuoted >/dev/null 2>&1; } || true")
+            } else append("true")
         }
     }
 

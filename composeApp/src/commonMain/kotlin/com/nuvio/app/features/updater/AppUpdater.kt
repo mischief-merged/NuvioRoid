@@ -268,8 +268,10 @@ class AppUpdaterController internal constructor(
             if (!force && usesForkFeed && (!preferences.autoDailyCheckEnabled.value ||
                     !shouldRunDailyCheck(preferences.lastCheckEpochMs.value, nowEpochMs()))) return@launch
             _uiState.update { state ->
-                state.copy(
+                if (state.isBusy) state else state.copy(
                     isChecking = true,
+                    downloadCancelled = false,
+                    downloadGeneration = state.downloadGeneration + 1,
                     errorMessage = null,
                     showInstallPermissionDialog = false,
                     isDebugTest = false,
@@ -416,8 +418,16 @@ class AppUpdaterController internal constructor(
             if (state.isBusy) state else state.copy(
                 showDialog = false,
                 showInstallPermissionDialog = false,
+                downloadCancelled = false,
+                downloadGeneration = state.downloadGeneration + 1,
                 errorMessage = null,
             )
+        }
+    }
+
+    fun dismissUpdateDetails() {
+        _uiState.update { state ->
+            if (state.isBusy) state else state.copy(downloadCancelled = false, downloadGeneration = state.downloadGeneration + 1)
         }
     }
 

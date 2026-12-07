@@ -33,9 +33,10 @@ internal object ReleaseNotesParser {
     private val markdownHeadingPattern = Regex("""^#{1,6}\s+(.+?)\s*#*$""")
     private val boldHeadingPattern = Regex("""^\*\*(.+?)\*\*\s*:?\s*$""")
     private val plainSectionHeadingPattern = Regex(
-        """^(New|What'?s\s+new|Added|Features|Improved|Improvements|Changed|Performance|Fixed|Fixes|Bug\s+fixes|Known\s+issues?|Install[^\n]*)\s*:?\s*$""",
+        """^(New|What'?s\s+new|Added|Features|Improved|Improvements|Changed|Performance|Fixed|Fixes|Bug\s+fixes|Known\s+issues?|Install(?:ation|ing)?(?:\s+[^:\n]*:)?)\s*:?\s*$""",
         RegexOption.IGNORE_CASE,
     )
+    private val installHeadingPattern = Regex("""^Install(?:ation|ing)?\b""", RegexOption.IGNORE_CASE)
     private val bulletPattern = Regex("""^(?:[-*•]|\d+[.)])\s+(.+)$""")
     private val inlineBoldDoubleStarPattern = Regex("""\*\*([^*]+)\*\*""")
     private val inlineBoldUnderscorePattern = Regex("""__([^_]+)__""")
@@ -52,6 +53,7 @@ internal object ReleaseNotesParser {
         var currentKey: Pair<ReleaseNoteSectionKind, String>? = null
         var seenAnySectionOrItem = false
         var omittedHeadingDepth: Int? = null
+        var omittedMarkdownHeading = false
 
         for (rawLine in withoutComments.lineSequence()) {
             val trimmed = rawLine.trim()
@@ -60,11 +62,16 @@ internal object ReleaseNotesParser {
 
             val headingText = extractHeadingText(trimmed)
             if (headingText != null) {
-                val depth = if (trimmed.startsWith('#')) trimmed.takeWhile { it == '#' }.length else 2
+                val isMarkdownHeading = trimmed.startsWith('#')
+                // Only a peer heading can end an omitted markdown section.
+                if (omittedHeadingDepth != null && !isMarkdownHeading &&
+                    (omittedMarkdownHeading || mapSectionKind(headingText) == null)) continue
+                val depth = if (isMarkdownHeading) trimmed.takeWhile { it == '#' }.length else 2
                 if (omittedHeadingDepth?.let { depth > it } == true) continue
                 omittedHeadingDepth = null
-                if (headingText.trim().startsWith("install", ignoreCase = true)) {
+                if (installHeadingPattern.containsMatchIn(headingText.trim())) {
                     omittedHeadingDepth = depth
+                    omittedMarkdownHeading = isMarkdownHeading
                     continue
                 }
                 val mappedKind = mapSectionKind(headingText)

@@ -185,6 +185,69 @@ class UpdaterFollowupStateTest {
         } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
     }
 
+    @Test fun `dismissing a cancelled download clears its message before reopening`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val controller = controller(scope, download = { _, _, _ -> CompletableDeferred<Unit>().await(); Result.success("/test/first.dmg") })
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.downloadUpdate()
+            controller.cancelDownload()
+            assertTrue(controller.uiState.value.downloadCancelled)
+            controller.dismissDialog()
+            assertFalse(controller.uiState.value.downloadCancelled)
+            controller.showBannerIfUpdateAvailable()
+            assertTrue(controller.uiState.value.showDialog)
+            assertFalse(controller.uiState.value.downloadCancelled)
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    @Test fun `starting another check clears a cancelled download message while checking`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var checks = 0
+        val pending = CompletableDeferred<Unit>()
+        try {
+            val controller = controller(scope,
+                fetch = { if (++checks > 1) pending.await(); Result.success(update) },
+                download = { _, _, _ -> CompletableDeferred<Unit>().await(); Result.success("/test/first.dmg") },
+            )
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.downloadUpdate()
+            controller.cancelDownload()
+            assertTrue(controller.uiState.value.downloadCancelled)
+            controller.checkForUpdates(true, false)
+            assertTrue(controller.uiState.value.isChecking)
+            assertFalse(controller.uiState.value.downloadCancelled)
+            pending.complete(Unit)
+            controller.uiState.first { !it.isChecking }
+            assertFalse(controller.uiState.value.downloadCancelled)
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    @Test fun `late cancellation cleanup cannot restore a message after dismissal or a new check`() = runBlocking {
+        for (newCheck in listOf(false, true)) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val cleanup = CompletableDeferred<Unit>()
+            val finished = CompletableDeferred<Unit>()
+            try {
+                val controller = controller(scope, download = { _, _, _ ->
+                    try { CompletableDeferred<Unit>().await(); Result.success("/test/first.dmg") }
+                    finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cleanup.await(); finished.complete(Unit) } }
+                })
+                controller.checkForUpdates(true, false)
+                controller.uiState.first { it.update != null }
+                controller.downloadUpdate()
+                controller.cancelDownload()
+                if (newCheck) controller.checkForUpdates(true, false) else controller.dismissDialog()
+                cleanup.complete(Unit)
+                finished.await()
+                kotlinx.coroutines.yield()
+                assertFalse(controller.uiState.value.downloadCancelled, "newCheck=$newCheck")
+            } finally { cleanup.complete(Unit); scope.coroutineContext[Job]!!.cancelAndJoin() }
+        }
+    }
+
     private fun preferences(singleChannel: Boolean = true) = UpdatePreferences(readChannel = { null }, writeChannel = {}, writeIgnoredTag = {}, readAutoDailyCheck = { true }, writeAutoDailyCheck = {}, readLastCheckEpochMs = { null }, writeLastCheckEpochMs = {}, readLastWhatsNewVersion = { "1.1.39.2" }, writeLastWhatsNewVersion = {}, persistDefaults = false, singleChannel = singleChannel)
 
     private val update = AppUpdate("1.1.40.1", "Update", "Notes", null, "update.dmg", "https://updates.example/update.dmg", 10, "a".repeat(64), "1.1.40.1")

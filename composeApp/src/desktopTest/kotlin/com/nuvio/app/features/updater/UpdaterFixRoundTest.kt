@@ -133,7 +133,7 @@ class UpdaterFixRoundTest {
         assertEquals("old", original!!.resolve("Contents/marker").readText())
         assertEquals("new", installed.resolve("Contents/marker").readText())
         assertTrue(result.exceptionOrNull()!!.message!!.contains(original.toString()))
-        assertFalse(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"))
+        assertFalse(result.exceptionOrNull()!!.message!!.contains("The installed app was left unchanged."))
     }
     @Test fun `failures at exchange move helper and quit always leave the original available`() {
         for (failure in listOf("exchange", "move", "helper", "quit")) {
@@ -178,7 +178,7 @@ class UpdaterFixRoundTest {
         assertEquals(originalKey, Files.readAttributes(installed, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
         assertEquals("old", installed.resolve("Contents/marker").readText())
         assertTrue(result.exceptionOrNull()!!.message!!.contains(installed.toString()), result.exceptionOrNull()!!.message)
-        assertFalse(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"))
+        assertFalse(result.exceptionOrNull()!!.message!!.contains("The installed app was left unchanged."))
     }
 
     @Test fun `all double failure orders keep the original inode or its exact Trash destination`() {
@@ -203,7 +203,7 @@ class UpdaterFixRoundTest {
                 Files.isDirectory(path) && Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey() == originalKey
             }.findFirst().orElseThrow() }
             assertEquals("old", original.resolve("Contents/marker").readText(), failure)
-            assertFalse(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"), failure)
+            assertFalse(result.exceptionOrNull()!!.message!!.contains("The installed app was left unchanged."), failure)
         }
     }
     @Test fun `long internal link chains are bounded`() = links("depth", { app ->
@@ -215,7 +215,7 @@ class UpdaterFixRoundTest {
         val result = install(commands().copy(isWritable = { false }))
         val message = result.exceptionOrNull()!!.message!!
         assertTrue(message.contains("writable Applications folder"), message)
-        assertTrue(message.contains("Nothing was changed"), message)
+        assertTrue(message.contains("The installed app was left unchanged."), message)
     }
     @Test fun `translocated app refusal explains moving the app and leaves it unchanged`() {
         val target = bundle(root.resolve("AppTranslocation/random/NuvioRoid.app"), "1.1.39.2", "old")

@@ -118,7 +118,7 @@ class UpdaterReleaseRegressionTest {
         val result = install(commands().copy(launchRelaunchHelper = { _, _, _ -> Result.failure(java.io.IOException("helper unavailable")) }))
         assertTrue(result.isFailure)
         assertEquals("old", installed.resolve("Contents/marker").readText())
-        assertTrue(result.exceptionOrNull()!!.message!!.contains("Nothing was changed"))
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("The installed app was left unchanged."))
     }
 
     @Test fun `Trash is deferred until relaunch and original remains available`() {
