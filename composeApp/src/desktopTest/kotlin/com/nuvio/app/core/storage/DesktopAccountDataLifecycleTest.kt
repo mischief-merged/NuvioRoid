@@ -118,6 +118,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -134,6 +135,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -238,6 +240,43 @@ class DesktopAccountDataLifecycleTest {
         runCatching { save.cancelAndJoin() }
         swapper.join()
         DesktopStorage.setRootDirForTest(rootDir, cacheDir)
+    }
+
+    /** Fail after the real temporary write without competing for the writer's temporary file. */
+    private fun failWatchProgressWrites() {
+        val watchProgressFile = rootDir.resolve("nuvio_watch_progress.properties")
+        DesktopStorage.beforeStoreReplaceForTest = { file ->
+            if (file == watchProgressFile) {
+                throw IOException("Watch progress write failed")
+            }
+        }
+    }
+
+    @Test
+    fun watch_progress_write_failure_tolerates_an_existing_temporary_file_and_can_be_cleared() {
+        WatchProgressStorage.savePayload(1, "saved")
+        val temporaryFile = rootDir.resolve("nuvio_watch_progress.properties.tmp")
+        Files.writeString(temporaryFile, "unfinished")
+
+        try {
+            failWatchProgressWrites()
+            failWatchProgressWrites()
+            assertFailsWith<IOException> { WatchProgressStorage.savePayload(1, "blocked") }
+            assertTrue(Files.isRegularFile(temporaryFile))
+            DesktopStorage.resetInMemoryStores()
+            assertEquals("saved", WatchProgressStorage.loadPayload(1))
+
+            val otherStore = DesktopStorage.store("write-failure-check")
+            otherStore.putString("value", "unaffected")
+            assertEquals("unaffected", otherStore.getString("value"))
+        } finally {
+            DesktopStorage.beforeStoreReplaceForTest = null
+        }
+
+        WatchProgressStorage.savePayload(1, "retried")
+        DesktopStorage.resetInMemoryStores()
+        assertEquals("retried", WatchProgressStorage.loadPayload(1))
+        assertFalse(temporaryFile.exists())
     }
 
     @Test
@@ -1678,9 +1717,9 @@ class DesktopAccountDataLifecycleTest {
             )
             withTimeout(5_000) { persistStarted.await() }
 
-            // 2. Block disk rename with a directory at .tmp: quit must be blocked with quitError and sequence must NOT advance!
+            // 2. Fail the store replace: quit must be blocked with quitError and sequence must NOT advance!
             WatchProgressRepository.beforePersistWriteForTest = null
-            val blockingTmpDir = rootDir.resolve("nuvio_watch_progress.properties.tmp").also { it.createDirectories() }
+            failWatchProgressWrites()
             assertTrue(AuthRepository.signOut().isSuccess)
             val failedQuit = AuthRepository.startFresh()
             assertTrue(failedQuit.isFailure, "Start fresh quit must fail when watch-progress drain fails")
@@ -1688,8 +1727,8 @@ class DesktopAccountDataLifecycleTest {
             assertNotNull(DesktopAccountDataLifecycle.quitError.value)
             assertFalse(rootDir.resolve(DesktopStorage.TransitionJournalFileName).exists())
 
-            // 3. Move the blocking directory aside and retry Start fresh: both film saves land on disk BEFORE exitApp runs!
-            Files.move(blockingTmpDir, tempBase.resolve("retired-blocking-dir"))
+            // 3. Allow writes and retry Start fresh: both film saves land on disk BEFORE exitApp runs!
+            DesktopStorage.beforeStoreReplaceForTest = null
             val succeededQuit = AuthRepository.startFresh()
             assertTrue(succeededQuit.isSuccess)
             assertEquals(1, exits.get())
@@ -1698,6 +1737,7 @@ class DesktopAccountDataLifecycleTest {
             assertTrue("tt1234567" in payloadAtExit!! && "1800000" in payloadAtExit!!)
             assertTrue("tt1375666" in payloadAtExit!! && "3600000" in payloadAtExit!!)
         } finally {
+            DesktopStorage.beforeStoreReplaceForTest = null
             unregisterPlayerFlush()
         }
     }
@@ -2157,8 +2197,8 @@ class DesktopAccountDataLifecycleTest {
                     syncRemote = false,
                 )
             }
-            val blockingTmpDir = rootDir.resolve("nuvio_watch_progress.properties.tmp").also { it.createDirectories() }
             try {
+                failWatchProgressWrites()
                 ServerConnectionController.connectDiscovered()
                 withTimeout(5_000) { ServerConnectionController.state.first { !it.isSwitching && it.switchFailure != null } }
 
@@ -2169,7 +2209,7 @@ class DesktopAccountDataLifecycleTest {
                 assertNotNull(DesktopAccountDataLifecycle.quitError.value)
 
                 // 3. Once disk write is unblocked, confirming server switch clears session, stages new server, and exits.
-                Files.move(blockingTmpDir, tempBase.resolve("retired-server-switch-tmp"))
+                DesktopStorage.beforeStoreReplaceForTest = null
                 ServerConnectionController.connectDiscovered()
                 withTimeout(5_000) {
                     while (exits.get() == 0) delay(20)
@@ -2177,6 +2217,7 @@ class DesktopAccountDataLifecycleTest {
                 assertNull(harness.sessionManager.loadSession())
                 assertEquals(newBackendUrl, ServerConfigurationStorage.loadCustom()?.backendUrl)
             } finally {
+                DesktopStorage.beforeStoreReplaceForTest = null
                 unregisterFlush()
                 DesktopAccountDataLifecycle.bindWindowRequestQuitHandler(null)
             }
@@ -2554,7 +2595,6 @@ class DesktopAccountDataLifecycleTest {
 
         val fakeBackend = ControllableDownloadsBackend()
         val hold = ConnectionHold()
-        val wpTmpBlocker = rootDir.resolve("nuvio_watch_progress.properties.tmp")
         val previousRuntime = downloadRuntimeLookup
         try {
             // A known running time and an unknown file length is what asks for a frame look.
@@ -2636,7 +2676,7 @@ class DesktopAccountDataLifecycleTest {
                 )
             }
             try {
-                Files.createDirectories(wpTmpBlocker)
+                failWatchProgressWrites()
                 val abortedQuit = async(Dispatchers.Default) {
                     DesktopAccountDataLifecycle.executeConfirmedQuit {
                         exits.incrementAndGet()
@@ -2677,7 +2717,7 @@ class DesktopAccountDataLifecycleTest {
                 )
 
                 // 3. Now verify a confirmed quit that succeeds also waits for a second finishing download and persists its URI before exiting.
-                Files.deleteIfExists(wpTmpBlocker)
+                DesktopStorage.beforeStoreReplaceForTest = null
                 val finishingId2 = enqueueEpisode(3)
                 val finishedUri3 = rootDir.resolve("downloads/ep3.mkv").also {
                     Files.writeString(it, "video-ep3")
@@ -2717,7 +2757,7 @@ class DesktopAccountDataLifecycleTest {
             }
         } finally {
             downloadRuntimeLookup = previousRuntime
-            wpTmpBlocker.also(::deleteTestTree)
+            DesktopStorage.beforeStoreReplaceForTest = null
             DownloadsRepository.clearLocalState()
             DownloadsRepository.backend = realBackend
             DownloadsRepository.connectionHold = realHold
@@ -2794,7 +2834,6 @@ class DesktopAccountDataLifecycleTest {
             initialProgressFraction = null,
         )
         val runtime = PlayerScreenRuntime(args)
-        val wpTmpBlocker = rootDir.resolve("nuvio_watch_progress.properties.tmp")
 
         try {
             runComposeUiTest {
@@ -2831,7 +2870,7 @@ class DesktopAccountDataLifecycleTest {
                 waitForIdle()
 
                 // 1. Aborted quit pauses playback, flushes, fails drain, and unfreezes runtime so later playback updates still work.
-                Files.createDirectories(wpTmpBlocker)
+                failWatchProgressWrites()
                 val aborted = runBlocking {
                     DesktopAccountDataLifecycle.executeConfirmedQuit {
                         showPlayer = false
@@ -2859,7 +2898,7 @@ class DesktopAccountDataLifecycleTest {
                 waitForIdle()
 
                 // 2. Confirmed quit with slow persistence drain: late engine ticks during drain are ignored and onDispose queues NO new save!
-                Files.deleteIfExists(wpTmpBlocker)
+                DesktopStorage.beforeStoreReplaceForTest = null
                 val drainEntered = CompletableDeferred<Unit>()
                 val releaseDrain = CompletableDeferred<Unit>()
                 WatchProgressRepository.beforePersistWriteForTest = {
@@ -2924,7 +2963,7 @@ class DesktopAccountDataLifecycleTest {
             }
         } finally {
             WatchProgressRepository.beforePersistWriteForTest = null
-            wpTmpBlocker.also(::deleteTestTree)
+            DesktopStorage.beforeStoreReplaceForTest = null
         }
     }
 
@@ -3162,7 +3201,6 @@ class DesktopAccountDataLifecycleTest {
 
                 // 1b. Aborted Start fresh (watch-progress drain failure) restores active download and allows immediate retry!
                 WatchProgressRepository.ensureLoaded()
-                val wpBlocker = rootDir.resolve("nuvio_watch_progress.properties.tmp").also { it.createDirectories() }
                 val unregisterRetryFlush = WatchProgressRepository.registerActivePlayerFlushHook {
                     WatchProgressRepository.flushPlaybackProgress(
                         session = WatchProgressPlaybackSession(
@@ -3186,12 +3224,13 @@ class DesktopAccountDataLifecycleTest {
                 val startFreshDeferred = CompletableDeferred<Result<Unit>>()
                 var startFreshThread: Thread? = null
                 try {
+                    failWatchProgressWrites()
                     val abortedDeferred = CompletableDeferred<Result<Unit>>()
                     val abortedThread = Thread {
                         val failed = runBlocking { AuthRepository.startFresh() }
                         abortedDeferred.complete(failed)
                         if (failed.isFailure) {
-                            Files.deleteIfExists(wpBlocker)
+                            DesktopStorage.beforeStoreReplaceForTest = null
                             // Immediate retry on the background thread before waitForIdle() runs!
                             startFreshThread = Thread {
                                 startFreshDeferred.complete(runBlocking { AuthRepository.startFresh() })
@@ -3237,7 +3276,7 @@ class DesktopAccountDataLifecycleTest {
                         "Confirmed Start fresh after dialog + recompositions must write account_transition.json",
                     )
                 } finally {
-                    wpBlocker.also(::deleteTestTree)
+                    DesktopStorage.beforeStoreReplaceForTest = null
                     unregisterRetryFlush()
                 }
             }
@@ -3432,7 +3471,6 @@ class DesktopAccountDataLifecycleTest {
 
         // 3. Watch-progress drain failure during confirmed Start fresh ALSO preserves the saved session and flags!
         WatchProgressRepository.ensureLoaded()
-        val wpTmpBlocker = rootDir.resolve("nuvio_watch_progress.properties.tmp")
         val unregisterFlush = WatchProgressRepository.registerActivePlayerFlushHook {
             WatchProgressRepository.flushPlaybackProgress(
                 session = WatchProgressPlaybackSession(
@@ -3461,7 +3499,7 @@ class DesktopAccountDataLifecycleTest {
                     }
                 }
             }
-            Files.createDirectories(wpTmpBlocker)
+            failWatchProgressWrites()
             val failedDrainFresh = AuthRepository.startFresh()
             assertTrue(failedDrainFresh.isFailure)
             assertEquals(0, exits.get())
@@ -3469,7 +3507,7 @@ class DesktopAccountDataLifecycleTest {
             assertTrue(AuthStorage.loadFlag("had_account_session"))
 
             // 4. Once drain succeeds, confirmed Start fresh clears the saved session and writes account_transition.json!
-            Files.deleteIfExists(wpTmpBlocker)
+            DesktopStorage.beforeStoreReplaceForTest = null
             val completedFresh = AuthRepository.startFresh()
             assertTrue(completedFresh.isSuccess)
             assertEquals(1, exits.get())
@@ -3477,7 +3515,7 @@ class DesktopAccountDataLifecycleTest {
             assertFalse(AuthStorage.loadFlag("had_account_session"))
             assertTrue(rootDir.resolve(DesktopStorage.TransitionJournalFileName).exists())
         } finally {
-            wpTmpBlocker.also(::deleteTestTree)
+            DesktopStorage.beforeStoreReplaceForTest = null
             DesktopAccountDataLifecycle.bindWindowRequestQuitHandler(null)
             unregisterFlush()
         }
@@ -3902,7 +3940,6 @@ class DesktopAccountDataLifecycleTest {
             initialProgressFraction = null,
         )
         val runtime = PlayerScreenRuntime(args)
-        val wpTmpBlocker = rootDir.resolve("nuvio_watch_progress.properties.tmp")
 
         try {
             runComposeUiTest {
@@ -3940,7 +3977,7 @@ class DesktopAccountDataLifecycleTest {
 
                 // Block synchronous WatchProgressStorage.savePayload(2, ...) during flushActivePlayers():
                 // pendingPersists stays empty, yet quit MUST fail, unfreeze runtime, and keep the app open!
-                Files.createDirectories(wpTmpBlocker)
+                failWatchProgressWrites()
                 val failedSyncFlushQuit = runBlocking {
                     DesktopAccountDataLifecycle.executeConfirmedQuit {
                         showPlayer = false
@@ -3973,7 +4010,7 @@ class DesktopAccountDataLifecycleTest {
                 }
                 waitForIdle()
 
-                Files.deleteIfExists(wpTmpBlocker)
+                DesktopStorage.beforeStoreReplaceForTest = null
                 val succeededQuit = runBlocking {
                     DesktopAccountDataLifecycle.executeConfirmedQuit {
                         showPlayer = false
@@ -3990,7 +4027,7 @@ class DesktopAccountDataLifecycleTest {
                 assertTrue("tt6666666" in profile2Raw && "2250000" in profile2Raw)
             }
         } finally {
-            wpTmpBlocker.also(::deleteTestTree)
+            DesktopStorage.beforeStoreReplaceForTest = null
         }
     }
 
