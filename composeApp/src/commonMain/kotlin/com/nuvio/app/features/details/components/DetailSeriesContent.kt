@@ -1,5 +1,7 @@
 package com.nuvio.app.features.details.components
 
+import com.nuvio.app.core.ui.rememberCardImageModel
+
 import com.nuvio.app.core.ui.rememberAnimatedArtworkAnimation
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
@@ -792,6 +794,7 @@ private fun EpisodeHorizontalRow(
         }
     }
 
+    val rowKeys = remember(episodes) { episodeRowKeys(episodes) }
     val offlineIndex = rememberOfflineDownloadIndex()
     LazyRow(
         state = listState,
@@ -807,7 +810,7 @@ private fun EpisodeHorizontalRow(
     ) {
         itemsIndexed(
             items = episodes,
-            key = { index, episode -> "${episode.season}:${episode.episode}:${episode.id}#$index" },
+            key = { index, _ -> rowKeys[index] },
         ) { _, episode ->
             val episodeVideoId = buildPlaybackVideoId(
                 parentMetaId = parentMetaId,
@@ -913,11 +916,13 @@ private fun EpisodeHorizontalCard(
     ) {
         val shouldBlurArtwork = blurUnwatchedEpisodes && !isWatched
         if (imageUrl != null) {
+            val image = rememberCardImageModel(imageUrl)
             AsyncImage(
-                model = imageUrl,
+                model = image.request,
                 contentDescription = video.title,
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(image.modifier)
                     .then(if (shouldBlurArtwork) Modifier.blur(18.dp) else Modifier),
                 contentScale = ContentScale.Crop,
                 desktopAnimation = rememberAnimatedArtworkAnimation(),

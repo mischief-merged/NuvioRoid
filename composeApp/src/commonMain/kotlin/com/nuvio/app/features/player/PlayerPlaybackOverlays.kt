@@ -62,6 +62,7 @@ internal fun BoxScope.PlayerPlaybackOverlays(
     onDismissNextEpisode: () -> Unit,
     errorMessage: String?,
     onDismissError: () -> Unit,
+    timelineSnapshot: (() -> PlayerPlaybackSnapshot)? = null,
 ) {
     AnimatedVisibility(
         visible = playerControlsLocked && lockedOverlayVisible,
@@ -77,6 +78,7 @@ internal fun BoxScope.PlayerPlaybackOverlays(
             useLegacyLayout = useLegacyLayout,
             showRemainingTime = showRemainingTime,
             modifier = Modifier.fillMaxSize(),
+            timelineSnapshot = timelineSnapshot,
         )
     }
 

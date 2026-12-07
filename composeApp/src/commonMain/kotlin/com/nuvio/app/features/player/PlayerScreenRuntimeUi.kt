@@ -190,6 +190,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     dockPartyPanel: Boolean,
 ) {
     val runtime = this
+    val playbackSnapshot = if (isDesktop) playbackChromeSample else this.playbackSnapshot
     BindPlayerSessionBridge()
     val isInPip = rememberIsInPictureInPicture()
     val isMinimized = args.isMinimized
@@ -222,8 +223,8 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                 episodeLabel = episodeLabel,
                 posterUrl = artworkUrl,
                 isPlaying = playbackSnapshot.isPlaying,
-                positionMs = playbackSnapshot.positionMs,
-                durationMs = playbackSnapshot.durationMs,
+                positionMs = runtime.playbackSnapshot.positionMs,
+                durationMs = runtime.playbackSnapshot.durationMs,
             ),
         )
     }
@@ -278,8 +279,16 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             nuvio.composeapp.generated.resources.Res.string.player_torrent_starting_engine,
         )
     }
-    val bufferedAheadMs = (playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs)
-        .coerceAtLeast(0L)
+    val bufferedAheadMs by remember(runtime) {
+        derivedStateOf {
+            if (runtime.activeTorrentInfoHash != null &&
+                (!runtime.initialLoadCompleted || runtime.playbackChromeSnapshot.isLoading)
+            ) {
+                val sample = runtime.playbackSnapshot
+                (sample.bufferedPositionMs - sample.positionMs).coerceAtLeast(0L)
+            } else 0L
+        }
+    }
     val p2pInitialLoadingProgress = when {
         !isP2pPlaybackActive || initialLoadCompleted || p2pStats == null -> null
         else -> p2pInitialLoadingProgress(
@@ -296,7 +305,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     val p2pRebufferMessage = when {
         !showP2pRebufferStats -> null
         else -> {
-            val bufferedSeconds = ((playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs) / 1000L)
+            val bufferedSeconds = (bufferedAheadMs / 1000L)
                 .coerceAtLeast(0L)
             "${bufferedSeconds}s buffered · ${p2pPeerInfo.orEmpty()} · ${p2pDownloadSpeed.orEmpty()}"
         }
@@ -304,7 +313,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     val p2pRebufferProgress = when {
         !showP2pRebufferStats -> null
         else -> {
-            val bufferedSeconds = ((playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs) / 1000f)
+            val bufferedSeconds = (bufferedAheadMs / 1000f)
                 .coerceAtLeast(0f)
             (bufferedSeconds / 10f).coerceIn(0f, 1f)
         }
@@ -941,7 +950,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     panelVisible = showPartyPanel && !isInPip,
                 )
             }
-            RenderPlayerModals(displayedPositionMs = displayedPositionMs)
+            RenderPlayerModals()
         }
     }
 }
@@ -2499,6 +2508,7 @@ private fun BoxScope.RenderPlaybackOverlays(
     folded: Boolean,
 ) {
     runtime.run {
+        val playbackSnapshot = if (isDesktop) playbackChromeSample else this.playbackSnapshot
         PlayerPlaybackOverlays(
             playerControlsLocked = playerControlsLocked,
             useLegacyLayout = isDesktop || playerSettingsUiState.useLegacyPlayerLayout,
@@ -2558,17 +2568,22 @@ private fun BoxScope.RenderPlaybackOverlays(
             },
             errorMessage = errorMessage,
             onDismissError = { requestBack() },
+            timelineSnapshot = if (isDesktop) { { runtime.playbackSnapshot } } else null,
         )
     }
 }
 
 @Composable
-private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
+private fun PlayerScreenRuntime.RenderPlayerModals() {
+    // These time displays own their fast subscription only while they are open.
+    val displayedPositionMs = if (!isDesktop || showChaptersPanel || showSubmitIntroModal) {
+        scrubbingPositionMs ?: playbackSnapshot.positionMs
+    } else 0L
     PlayerChaptersPanel(
         visible = showChaptersPanel && chapters.isNotEmpty(),
         chapters = chapters,
         positionMs = displayedPositionMs,
-        durationMs = playbackSnapshot.durationMs,
+        durationMs = playbackChromeSnapshot.durationMs,
         onChapterSelected = { selectChapter(it) },
         onDismiss = {
             showChaptersPanel = false

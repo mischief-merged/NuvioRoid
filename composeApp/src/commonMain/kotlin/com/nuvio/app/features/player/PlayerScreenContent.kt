@@ -105,18 +105,18 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
     // scope would recompose the whole player subtree four times per second, so the values
     // below are exposed through derived states that only change when the values do.
     val isPlaying by remember(runtime) {
-        derivedStateOf { runtime.playbackSnapshot.isPlaying }
+        derivedStateOf { runtime.playbackChromeSnapshot.isPlaying }
     }
     val videoSize by remember(runtime) {
         derivedStateOf {
-            IntSize(runtime.playbackSnapshot.videoWidth, runtime.playbackSnapshot.videoHeight)
+            IntSize(runtime.playbackChromeSnapshot.videoWidth, runtime.playbackChromeSnapshot.videoHeight)
         }
     }
     val keepScreenAwake by remember(runtime) {
         derivedStateOf {
             runtime.errorMessage == null &&
-                (runtime.playbackSnapshot.isPlaying ||
-                    (runtime.shouldPlay && runtime.playbackSnapshot.isLoading))
+                (runtime.playbackChromeSnapshot.isPlaying ||
+                    (runtime.shouldPlay && runtime.playbackChromeSnapshot.isLoading))
         }
     }
 

@@ -57,10 +57,10 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
         activeController?.let { configureAutoSyncController(it) }
         onDispose { activeController?.setAutoSyncAppliedListener(null) }
     }
-    LaunchedEffect(playerController, playbackSnapshot.isLoading, isLoadingAddonSubtitles, addonSubtitles) {
+    LaunchedEffect(playerController, playbackChromeSnapshot.isLoading, isLoadingAddonSubtitles, addonSubtitles) {
         // Add-ons can finish after Nuvio has completed its first track scan with no subtitle.
         // Retry that automatic pick only for AutoSync, while the user still has no selection.
-        if (playerController !is AutoSyncPlayerController || playbackSnapshot.isLoading) return@LaunchedEffect
+        if (playerController !is AutoSyncPlayerController || playbackChromeSnapshot.isLoading) return@LaunchedEffect
         if (!AutoSyncPreferencesRepository.preferredSubtitleAutoSyncOnStart.value) return@LaunchedEffect
         if (isLoadingAddonSubtitles || addonSubtitles.isEmpty()) return@LaunchedEffect
         if (!preferredSubtitleSelectionApplied || isUserExplicitSubtitleSelection) return@LaunchedEffect

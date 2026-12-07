@@ -36,6 +36,8 @@ import com.nuvio.app.features.player.desktop.desktopFullscreenChanges
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.DesktopAutoSyncMpvPlatform
 import com.nuvio.app.features.autosync.withAutoSyncMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -54,6 +56,13 @@ internal data class DesktopNativePlayerHooks(
     val renderSwingPanel: Boolean = true,
     val attachDelayMs: Long = 16L,
 )
+
+internal suspend fun readDesktopPlayerSnapshot(
+    controller: NativePlayerController,
+    includeVideoSize: Boolean,
+): PlayerPlaybackSnapshot = withContext(Dispatchers.IO) {
+    controller.snapshot(includeVideoSize)
+}
 
 internal const val FULL_PLAYER_SNAPSHOT_POLL_MS = 250L
 internal const val MINI_PLAYER_SNAPSHOT_POLL_MS = 2_000L
@@ -366,13 +375,13 @@ private fun NativePlayerSurface(
     }
 
     val isInMiniPlayer = controlsState.isInMiniPlayer
-    LaunchedEffect(controller, isInMiniPlayer, playWhenReady) {
+    LaunchedEffect(controller, sourceUrl, sourceAvailable, isInMiniPlayer, playWhenReady) {
         val pollIntervalMs = desktopSnapshotPollIntervalMs(isInMiniPlayer)
         val includeVideoSize = !isInMiniPlayer
         while (true) {
             val tickBeforeSnapshot = controller.manualRefreshTick.value
             val snapshot = if (!controller.isReleasing) {
-                controller.snapshot(includeVideoSize = includeVideoSize).also(onSnapshot)
+                readDesktopPlayerSnapshot(controller, includeVideoSize).also(onSnapshot)
             } else {
                 null
             }
