@@ -33,6 +33,41 @@ internal class CaptionReplayOrderingTest(private val name: String, private val o
                 run.active()
                 run.sample(600, serial = 6)
             }
+            "ended bit on own confirming sample" -> {
+                run.position = 600_000
+                run.press()
+                run.sample(590_000, ended = true, playing = false)
+                run.active()
+                assertTrue(run.choice.visible)
+                run.sample(595_000, ended = true)
+                run.active()
+                assertTrue(run.choice.visible)
+                run.sample(600_000, ended = true)
+            }
+            "paused ended confirming sample" -> {
+                run.position = 600_000
+                run.press()
+                run.sample(590_000, ended = true, playing = false)
+                run.active()
+                run.clock += 3_600_000
+                run.sample(590_000, ended = true, playing = false)
+                run.active()
+                assertTrue(run.choice.visible)
+                run.sample(590_000, playing = true)
+                run.clock += 10_000
+                run.sample(600_000, ended = true)
+            }
+            "terminal EOF before restore mark" -> {
+                run.press()
+                run.sample(90_000)
+                run.active()
+                run.sample(95_000, ended = true, cancelled = run.id)
+            }
+            "terminal EOF before landing" -> {
+                run.press()
+                run.requested()
+                run.sample(100_000, 0, ended = true, cancelled = run.id)
+            }
             "stale end sample" -> {
                 run.press()
                 run.sample(600_000, 0, ended = true)
@@ -169,7 +204,7 @@ internal class CaptionReplayOrderingTest(private val name: String, private val o
                     useCustomSubtitles = true, visible = false, delayMs = 420, styleStamp = "serif", preferredApplied = true),
             )
             val orders = listOf("second replay", "manual seek before landing", "manual seek after landing", "earlier fine seek",
-                "stale earlier replay", "stale end sample", "past duration", "last second", "pause", "stale sample after pause", "delayed landing", "visibility before landing", "visibility after landing",
+                "stale earlier replay", "stale end sample", "ended bit on own confirming sample", "paused ended confirming sample", "terminal EOF before restore mark", "terminal EOF before landing", "past duration", "last second", "pause", "stale sample after pause", "delayed landing", "visibility before landing", "visibility after landing",
                 "manual track", "replacement", "close while paused", "stop", "error", "short replay between polls",
                 "preseek forward sample", "empty interval", "rapid presses", "playing time bound before landing",
                 "playing time bound after landing", "speed bound", "fallback fresh sample", "different native seek", "different native seek before landing", "different native seek while ended and paused",

@@ -679,6 +679,33 @@ class CaptionReplayRuntimeTest {
         assertNull(PlayerTrackPreferenceStorage.load(contentId))
     }
 
+    @Test
+    fun anEndedFlagAtTheConfirmedRewindLandingKeepsCaptionsUntilTheRestoreMark() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.playbackSnapshot = runtime.playbackSnapshot.copy(positionMs = 600_000, isEnded = true)
+        runtime.subtitleDelayMs = 250
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        runtime.landedSample(590_000)
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.WindowActive)
+        assertTrue(runtime.subtitlesVisible)
+        assertEquals(listOf(4), controller.subtitleSelections)
+        assertEquals(listOf(true), controller.visibility)
+        runtime.landedSample(599_000)
+        assertTrue(runtime.captionReplay.state is CaptionReplayState.WindowActive)
+        assertTrue(runtime.subtitlesVisible)
+        runtime.landedSample(600_000)
+        assertEquals(CaptionReplayState.Idle, runtime.captionReplay.state)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertEquals(250, runtime.subtitleDelayMs)
+        assertEquals(listOf(4, -1), controller.subtitleSelections)
+        assertEquals(listOf(true, false), controller.visibility)
+        assertNull(PlayerTrackPreferenceStorage.load(contentId))
+        assertTrue(controller.subtitleUrls.isEmpty())
+    }
+
     private fun PlayerScreenRuntime.landedSample(positionMs: Long) {
         val controller = playerController as RecordingController
         val id = controller.replayRequests.lastOrNull() ?: playbackSnapshot.completedReplaySeekId

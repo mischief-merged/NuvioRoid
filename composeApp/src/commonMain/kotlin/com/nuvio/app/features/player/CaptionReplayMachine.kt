@@ -100,7 +100,9 @@ internal class CaptionReplayMachine(private val nowMs: () -> Long = ::playerSamp
             }
             else -> return null
         }
-        return if (snapshot.isEnded || snapshot.positionMs >= mark ||
+        // Terminal outcomes arrive by request identity. A cached ended bit can belong
+        // to the file position before this seek and cannot close a confirmed window.
+        return if (snapshot.positionMs >= mark ||
             (snapshot.durationMs > 0 && snapshot.positionMs >= snapshot.durationMs)) end(restore = true) else null
     }
 

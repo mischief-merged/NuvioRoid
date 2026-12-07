@@ -120,6 +120,50 @@ class CaptionReplayNativeSeekTest {
         assertFalse(controller.snapshot().isPlaying)
     }
 
+    @Test
+    fun replay_from_eof_stays_active_at_the_paused_mini_player_landing_and_ends_at_the_next_eof() = withNativePlayer { controller, handle ->
+        val duration = controller.snapshot().durationMs
+        controller.seekTo((duration - 300).coerceAtLeast(0))
+        controller.play()
+        awaitNative { controller.snapshot().isEnded && !controller.snapshot().isLoading }
+        controller.pause()
+        NativePlayerBridge.setMiniPlayerMode(handle, true)
+        awaitNative { NativePlayerBridge.activeSyncTimerIntervalSecondsForTest(handle) == 0.0 }
+        val owner = CaptionReplayMachine()
+        val saved = CaptionReplayChoice(builtInIndex = 0, visible = false, delayMs = 250, styleStamp = "serif")
+        val restored = java.util.concurrent.atomic.AtomicReference<CaptionReplayChoice?>()
+        val finished = CountDownLatch(1)
+        var id = 0L
+        onWindowThread {
+            owner.request(CaptionReplayWindow(saved, duration, 0, (duration - 1_000).coerceAtLeast(0)),
+                controller.snapshot(), needsAcknowledgement = true)
+            id = requireNotNull(owner.requestId)
+            controller.setControlCallbacks(onAction = { false }, onScrubChange = { false }, onScrubFinished = { false },
+                onEvent = { type, value ->
+                    if (type == "replaySeekCancelled") {
+                        owner.cancelSeek(value.toLong())?.let { restored.set(it); owner.restored(); finished.countDown() }
+                        true
+                    } else false
+                })
+            controller.seekToForCaptionReplay((duration - 1_000).coerceAtLeast(0), id)
+        }
+        awaitNative { controller.snapshot().completedReplaySeekId == id }
+        val landing = controller.snapshot()
+        assertTrue(landing.positionMs < duration)
+        assertFalse(landing.isEnded, "the rewind landing must retire the previous EOF")
+        onWindowThread {
+            assertNull(owner.sample(landing))
+            assertTrue(owner.state is CaptionReplayState.WindowActive)
+        }
+        assertNull(restored.get())
+        assertEquals(0.0, NativePlayerBridge.activeSyncTimerIntervalSecondsForTest(handle))
+        controller.play()
+        assertTrue(finished.await(8, TimeUnit.SECONDS), "a new EOF must end the active replay without a position poll")
+        onWindowThread { assertEquals(CaptionReplayState.Idle, owner.state) }
+        assertEquals(saved, restored.get())
+        assertTrue(controller.snapshot().isEnded)
+    }
+
     private fun onWindowThread(block: () -> Unit) {
         javax.swing.SwingUtilities.invokeAndWait { block() }
     }

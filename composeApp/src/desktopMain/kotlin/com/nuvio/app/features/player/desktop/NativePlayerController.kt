@@ -320,7 +320,7 @@ internal class NativePlayerController(
     @Volatile
     private var startupSelectedOriginalUrl: String? = null
     private fun eventSink(pending: PendingSource, token: Any) = NativePlayerEventSink { type, value ->
-        if (type == "stateSynchronized") {
+        if (type == "stateSynchronized" || type == "playbackSampleChanged") {
             val current = synchronized(lifecycleLock) {
                 !releaseRequested && pendingSource === pending && activeEventToken === token
             }
@@ -1042,7 +1042,7 @@ internal class NativePlayerController(
                     ensureFallbackHideTimer().onControlsHidden()
                 }
             }
-            "stateSynchronized" -> _manualRefreshTick.update { it + 1L }
+            "stateSynchronized", "playbackSampleChanged" -> _manualRefreshTick.update { it + 1L }
             "scrubChange" -> {
                 val handled = onScrubChange(value.toLong())
                 log.d { "scrubChange positionMs=${value.toLong()} handled=$handled handle=$handle" }
@@ -1382,10 +1382,10 @@ internal class NativePlayerController(
             withNativeHandle(current, owner) {
                 if (owner != null && owner.nativeHandle != current) return@withNativeHandle PlayerPlaybackSnapshot()
                 val isLoading = backend.isLoading(current)
-                val isEnded = backend.isEnded(current)
                 refreshVideoSize(current, includeVideoSize)
                 val videoSize = lastKnownVideoSize
                 val sample = backend.positionSample(current)
+                val isEnded = sample.getOrNull(4)?.let { it != 0L } ?: backend.isEnded(current)
                 PlayerPlaybackSnapshot(
                     isLoading = isLoading,
                     isPlaying = !backend.isPaused(current) && !isLoading && !isEnded,
