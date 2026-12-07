@@ -37,6 +37,8 @@ interface PlayerEngineController {
     fun setSubtitleUri(url: String)
     /** Temporary selection must leave the person's pending subtitle load and sync running. */
     fun selectSubtitleTrackForCaptionReplay(index: Int) { selectSubtitleTrack(index) }
+    /** True once the engine has processed the latest temporary or restored selection. */
+    val captionReplaySubtitleSelectionConfirmed: Boolean get() = true
     /** Restores that same choice without treating it as a new manual selection. */
     fun restoreSubtitleUriAfterCaptionReplay(url: String) { setSubtitleUri(url) }
     fun externalSubtitleAttachment(): PlayerSubtitleAttachment? = null

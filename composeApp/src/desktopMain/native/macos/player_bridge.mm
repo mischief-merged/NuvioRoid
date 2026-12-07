@@ -5434,6 +5434,20 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_selectSubtitleTrac
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_confirmSubtitleSelection(
+    JNIEnv * /* env */,
+    jobject /* bridge */,
+    jlong handle,
+    jlong requestId
+) {
+    if (handle == 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
+        [player sendPlayerEvent:@"subtitleSelectionConfirmed" value:(double)requestId];
+    }];
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleUrl(
     JNIEnv *env,
     jobject /* bridge */,

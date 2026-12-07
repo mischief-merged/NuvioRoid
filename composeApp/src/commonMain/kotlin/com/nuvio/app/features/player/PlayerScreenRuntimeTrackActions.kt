@@ -210,11 +210,15 @@ internal fun PlayerScreenRuntime.refreshTracks() {
     if (selectedSub != null && !useCustomSubtitles && !subtitleSelectionOwnedByApp) {
         selectedSubtitleIndex = selectedSub.index
     }
-    if (subtitleSelectionOwnedByApp && !captionReplayHolding && useCustomSubtitles) {
+    if (subtitleSelectionOwnedByApp && !captionReplayHolding && ctrl.captionReplaySubtitleSelectionConfirmed) {
         // A pending add and the replay's deselect can cross on the engine queue. Once the
         // chosen file is published, tell the engine our choice without changing load/sync ownership.
-        val loadedIndex = ctrl.externalSubtitleAttachment()?.loadedTrackIndex ?: -1
-        if (loadedIndex >= 0 && selectedSub?.index != loadedIndex) {
+        val loadedIndex = if (useCustomSubtitles) ctrl.externalSubtitleAttachment()?.loadedTrackIndex ?: -1 else selectedSubtitleIndex
+        val restored = if (useCustomSubtitles) loadedIndex >= 0 && selectedSub?.index == loadedIndex
+            else (selectedSub?.index ?: -1) == selectedSubtitleIndex
+        if (restored) {
+            subtitleSelectionOwnedByApp = false
+        } else if (useCustomSubtitles && loadedIndex >= 0) {
             ctrl.selectSubtitleTrackForCaptionReplay(loadedIndex)
         }
     }

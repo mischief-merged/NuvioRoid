@@ -172,6 +172,7 @@ internal object NativePlayerBridge {
     external fun selectAudioTrack(handle: Long, trackId: Int)
     external fun setAudioLanguages(handle: Long, languages: String)
     external fun selectSubtitleTrack(handle: Long, trackId: Int)
+    external fun confirmSubtitleSelection(handle: Long, requestId: Long)
     external fun addSubtitleUrl(handle: Long, url: String)
     external fun addSubtitleTrack(
         handle: Long,

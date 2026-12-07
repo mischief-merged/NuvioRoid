@@ -309,6 +309,8 @@ internal class NativePlayerController(
     private var onExternalSubtitleLoadFailed: ((String) -> Unit)? = null
     private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val subtitleRequestGeneration = AtomicLong(0L)
+    private val subtitleSelectionRequest = AtomicLong(0L)
+    private val confirmedSubtitleSelection = AtomicLong(0L)
     private val subtitleAppearanceGeneration = AtomicLong(0L)
     @Volatile
     private var activeSubtitleJob: Job? = null
@@ -974,6 +976,13 @@ internal class NativePlayerController(
             return
         }
         when (type) {
+            "subtitleSelectionConfirmed" -> {
+                if (value.toLong() == subtitleSelectionRequest.get()) {
+                    confirmedSubtitleSelection.set(value.toLong())
+                    _manualRefreshTick.update { it + 1L }
+                    onEvent("tracksChanged", 0.0)
+                }
+            }
             "episodeSeason" -> {
                 controlsRequestedSeason = value.toInt()
                 updateControls(controlsState)
@@ -1854,14 +1863,16 @@ internal class NativePlayerController(
 
     override fun selectSubtitleTrack(index: Int) {
         cancelInFlightSubtitleLoad()
-        selectSubtitleTrackForCaptionReplay(index)
+        selectSubtitleTrack(index, confirmSelection = false)
     }
 
-    override fun selectSubtitleTrackForCaptionReplay(index: Int) {
+    override fun selectSubtitleTrackForCaptionReplay(index: Int) = selectSubtitleTrack(index, confirmSelection = true)
+
+    private fun selectSubtitleTrack(index: Int, confirmSelection: Boolean) {
         val current = handle.takeIf { it != 0L } ?: return
         if (index < 0) {
             log.d { "selectSubtitleTrack off handle=$current" }
-            withNativeHandle(current) { subtitleOps.selectSubtitleTrack(current, -1) }
+            withNativeHandle(current) { selectSubtitleTrackAndConfirm(current, -1, confirmSelection) }
             return
         }
         val tracks = decodeTracks { subtitleOps.subtitleTracksJson(it) }
@@ -1870,8 +1881,17 @@ internal class NativePlayerController(
             return
         }
         log.d { "selectSubtitleTrack index=$index trackId=$trackId count=${tracks.size} handle=$current" }
-        withNativeHandle(current) { subtitleOps.selectSubtitleTrack(current, trackId) }
+        withNativeHandle(current) { selectSubtitleTrackAndConfirm(current, trackId, confirmSelection) }
         applyPendingSubtitleSettings(current)
+    }
+
+    override val captionReplaySubtitleSelectionConfirmed: Boolean
+        get() = !backend.confirmsSubtitleSelections || confirmedSubtitleSelection.get() == subtitleSelectionRequest.get()
+
+    private fun selectSubtitleTrackAndConfirm(current: Long, trackId: Int, confirmSelection: Boolean) {
+        val requestId = if (confirmSelection) subtitleSelectionRequest.incrementAndGet() else null
+        subtitleOps.selectSubtitleTrack(current, trackId)
+        if (requestId != null && backend.confirmsSubtitleSelections) backend.confirmSubtitleSelection(current, requestId)
     }
 
     override fun externalSubtitleAttachment(): PlayerSubtitleAttachment? {

@@ -2651,7 +2651,7 @@ private fun BoxScope.RenderPlaybackOverlays(
 }
 
 @Composable
-private fun PlayerScreenRuntime.RenderPlayerModals() {
+internal fun PlayerScreenRuntime.RenderPlayerModals() {
     // These time displays own their fast subscription only while they are open.
     val displayedPositionMs = if (!isDesktop || showChaptersPanel || showSubmitIntroModal) {
         scrubbingPositionMs ?: playbackSnapshot.positionMs
@@ -2707,6 +2707,7 @@ private fun PlayerScreenRuntime.RenderPlayerModals() {
         centerMixLevelDb = centerMixLevelDb,
         onCenterMixLevelChanged = { db -> setCenterMixLevel(db) },
         showSubtitleModal = showSubtitleModal,
+        subtitleSelectionOwnedByApp = subtitleSelectionOwnedByApp && serverSubtitleTracks.isEmpty(),
         subtitleTracks = serverSubtitleTracks.ifEmpty { subtitleTracks },
         selectedSubtitleIndex = if (serverSubtitleTracks.isEmpty()) {
             selectedSubtitleIndex

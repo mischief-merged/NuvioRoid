@@ -218,7 +218,7 @@ internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
     captionReplay.request(plan.window, playbackSnapshot, controller.confirmsCaptionReplaySeeks)
     if (plan.window != null) {
         // The engine publishes selections asynchronously, including after restoration.
-        // Keep the app's choice authoritative until this controller/source is replaced.
+        // Keep the app's choice authoritative until the engine publishes its restore.
         subtitleSelectionOwnedByApp = true
     }
     captionReplay.requestId?.let { id ->
@@ -307,12 +307,14 @@ internal fun PlayerScreenRuntime.captionReplayBeforeSubtitleEvent(type: String) 
     }
 }
 
-/** Late subtitle results end the replay; their engine selection and delay win. */
+/** Late results keep their attachment and delay, while retiring the borrowed track. */
 internal fun PlayerScreenRuntime.endCaptionReplayForSubtitleResult() {
     val saved = captionReplayWindow?.saved ?: return
     endCaptionReplay(restore = false)
+    val controller = playerController
+    controller?.selectSubtitleTrackForCaptionReplay(controller.externalSubtitleAttachment()?.loadedTrackIndex ?: -1)
     subtitlesVisible = saved.visible
-    playerController?.setSubtitleVisible(saved.visible)
+    controller?.setSubtitleVisible(saved.visible)
 }
 
 private fun PlayerScreenRuntime.currentCaptionReplayChoice(): CaptionReplayChoice {

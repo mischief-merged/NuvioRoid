@@ -210,6 +210,8 @@ internal interface NativePlayerBackend {
     fun selectAudioTrack(handle: Long, trackId: Int)
     fun setAudioLanguages(handle: Long, languages: String)
     fun selectSubtitleTrack(handle: Long, trackId: Int)
+    val confirmsSubtitleSelections: Boolean get() = false
+    fun confirmSubtitleSelection(handle: Long, requestId: Long) = Unit
     fun addSubtitleUrl(handle: Long, url: String)
     fun clearExternalSubtitles(handle: Long)
     fun clearExternalSubtitlesAndSelect(handle: Long, trackId: Int)
@@ -463,6 +465,11 @@ internal object RealNativePlayerBackend : NativePlayerBackend {
 
     override fun selectSubtitleTrack(handle: Long, trackId: Int) =
         NativePlayerBridge.selectSubtitleTrack(handle, trackId)
+
+    override val confirmsSubtitleSelections: Boolean get() = DesktopHostOs.current == DesktopHostOs.MACOS
+    override fun confirmSubtitleSelection(handle: Long, requestId: Long) {
+        if (confirmsSubtitleSelections) NativePlayerBridge.confirmSubtitleSelection(handle, requestId)
+    }
 
     override fun addSubtitleUrl(handle: Long, url: String) = NativePlayerBridge.addSubtitleUrl(handle, url)
     override fun clearExternalSubtitles(handle: Long) = NativePlayerBridge.clearExternalSubtitles(handle)

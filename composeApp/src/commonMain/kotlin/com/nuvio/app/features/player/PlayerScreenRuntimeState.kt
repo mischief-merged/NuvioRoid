@@ -497,7 +497,7 @@ internal class PlayerScreenRuntime(
     var subtitleDelayMs by mutableStateOf(0)
     /** Temporary caption replay. Plain fields so arming the window does not redraw the controls. */
     val captionReplay = CaptionReplayMachine()
-    var subtitleSelectionOwnedByApp = false
+    var subtitleSelectionOwnedByApp by mutableStateOf(false)
     var subtitleMenuReadyToken by mutableStateOf(0L)
     var captionReplaySeekTimeoutJob: Job? = null
     val captionReplayWindow: CaptionReplayWindow? get() = captionReplay.window

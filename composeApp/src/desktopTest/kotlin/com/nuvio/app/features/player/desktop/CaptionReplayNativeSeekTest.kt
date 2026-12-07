@@ -1,8 +1,7 @@
 package com.nuvio.app.features.player.desktop
 
 import com.nuvio.app.features.player.*
-import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
-import com.nuvio.app.features.autosync.AutoSyncMpvPlatform
+import com.nuvio.app.features.autosync.*
 import kotlinx.coroutines.*
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -11,6 +10,70 @@ import org.junit.Assume.assumeTrue
 import kotlin.test.*
 
 class CaptionReplayNativeSeekTest {
+    @Test
+    fun withinToleranceRestoresTheRealExternalTrackWithoutATrackRefresh() {
+        val subtitle = Files.createTempFile("caption-sync-restored-", ".srt").toFile()
+        val body = "1\n00:00:00,000 --> 00:00:02,000\nLine\n"
+        subtitle.writeText(body)
+        AutoSyncPreferencesRepository.ensureLoaded()
+        val oldTolerance = AutoSyncPreferencesRepository.syncToleranceMs.value
+        AutoSyncPreferencesRepository.setSyncToleranceMs(100)
+        try {
+            withNativePlayer(resolveSubtitle = { _, _, _ -> subtitle.toURI().toString() }) { base, _ ->
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+                val finishAnalysis = CompletableDeferred<Unit>()
+                val addon = AddonSubtitle("chosen", "https://example.invalid/chosen.srt", "en", "English", "Test")
+                val coordinator = AutoSyncMpvCoordinator(scope, "https://example.invalid/video", emptyMap(), { emptyMap() }, { "en" },
+                    object : AutoSyncMpvPlatform {
+                        override suspend fun writeSubtitleFile(fileName: String, stalePrefix: String, content: String): String? =
+                            error("a result within tolerance must not write a file")
+                        override fun showMessage(text: String) = Unit
+                    }, analyzeTimeline = {
+                        finishAnalysis.await()
+                        AutoSyncResolvedTimeline(addon.url, emptyMap(), body,
+                            AutoSyncTimelineRetimeResult(
+                                cues = listOf(AutoSyncRetimedCue(0, 2000, 0, 2000)), groups = emptyList(),
+                                targetCoverage = 1.0, referenceCoverage = 1.0, skippedTargetCues = 0, skippedReferenceCues = 0,
+                                longestTargetSkipRun = 0, averageGroupCost = 0.0, oneToOneGroups = 1, oneToTwoGroups = 0,
+                                twoToOneGroups = 0, oneToThreeGroups = 0, threeToOneGroups = 0, twoToTwoGroups = 0,
+                                confident = true))
+                    })
+                val controller = coordinator.wrap(base) { _, _ -> error("a result within tolerance must keep its file") }
+                val runtime = captionReplayRuntimeForTest(controller, scope, "")
+                try {
+                    base.seekTo(1_600)
+                    awaitNative { base.snapshot().positionMs >= 1_500 }
+                    onWindowThread {
+                        runtime.addonSubtitles = listOf(addon)
+                        runtime.selectedAddonSubtitleId = addon.selectionKey
+                        runtime.useCustomSubtitles = true
+                        runtime.subtitleDelayMs = 250
+                        runtime.configureAutoSyncController(controller)
+                        controller.setSubtitleUriWithSelectedAutoSync(addon.url)
+                    }
+                    awaitNative { base.getSubtitleTracks().any { it.isSelected && it.isExternal } && controller.captionReplaySubtitleSelectionConfirmed }
+                    onWindowThread {
+                        runtime.playbackSnapshot = base.snapshot()
+                        runtime.subtitleTracks = controller.getSubtitleTracks()
+                        runtime.replayMissedLineWithCaptions()
+                        runtime.seekProgressSyncJob?.cancel()
+                    }
+                    awaitNative { base.getSubtitleTracks().any { it.isSelected && !it.isExternal } }
+                    onWindowThread { finishAnalysis.complete(Unit) }
+                    // No refresh is allowed to repair selection on behalf of the result callback.
+                    awaitNative { base.getSubtitleTracks().any { it.isSelected && it.isExternal } && controller.captionReplaySubtitleSelectionConfirmed }
+                    onWindowThread {
+                        assertFalse(runtime.captionReplayHolding)
+                        assertEquals(0, runtime.subtitleDelayMs)
+                        assertFalse(runtime.subtitlesVisible)
+                        runtime.refreshTracks()
+                        assertFalse(runtime.subtitleSelectionOwnedByApp)
+                    }
+                } finally { runtime.endCaptionReplay(restore = true); coordinator.dispose(); scope.cancel() }
+            }
+        } finally { AutoSyncPreferencesRepository.setSyncToleranceMs(oldTolerance); subtitle.delete() }
+    }
+
     @Test
     fun subtitleChangesSyncControlsOnTheOwnedUiQueue() = withNativePlayer { controller, handle ->
         val before = NativePlayerBridge.controlsSyncQueueCountsForTest(handle)[0]
@@ -50,11 +113,12 @@ class CaptionReplayNativeSeekTest {
                     runtime.refreshTracks()
                     assertEquals(-1, runtime.selectedSubtitleIndex, route)
                 }
-                awaitNative { controller.getSubtitleTracks().none { it.isSelected } }
+                awaitNative { controller.getSubtitleTracks().none { it.isSelected } && controller.captionReplaySubtitleSelectionConfirmed }
                 onWindowThread {
                     runtime.refreshTracks()
                     assertEquals(-1, runtime.selectedSubtitleIndex, route)
                     assertFalse(runtime.subtitlesVisible)
+                    assertFalse(runtime.subtitleSelectionOwnedByApp, "native restoration must release ownership")
                     runtime.showSubtitleModal = false
                     runtime.handlePlayerControlsEvent("toggleSubtitles", 0.0)
                 }

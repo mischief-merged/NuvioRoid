@@ -1166,6 +1166,10 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
 };
 
 const finishSubtitleMenuOpen = () => {
+  if (pendingSubtitleMenuToken !== null && playbackErrorText()) {
+    closePlayerModal(false, false);
+    return;
+  }
   if (pendingSubtitleMenuToken === null ||
       (Number(state.subtitleMenuReadyToken) || 0) <= pendingSubtitleMenuToken) return;
   pendingSubtitleMenuToken = null;
@@ -1174,6 +1178,8 @@ const finishSubtitleMenuOpen = () => {
 
 const openPlayerModal = (modal, subtitleMenuReady = false) => {
   if (modal === "subtitles" && !subtitleMenuReady) {
+    if (pendingSubtitleMenuToken !== null || playbackErrorText()) return;
+    if (activeModal) closePlayerModal(false, false);
     // Wait for the restored app choice before painting any selected language.
     pendingSubtitleMenuToken = Number(state.subtitleMenuReadyToken) || 0;
     send("nativeModalState", 1);
@@ -2835,6 +2841,9 @@ const renderOpeningOverlay = suppress => {
 const renderPlaybackError = () => {
   const messageText = playbackErrorText();
   const showError = Boolean(messageText);
+  if (showError && (activeModal || pendingSubtitleMenuToken !== null)) {
+    closePlayerModal(false, false);
+  }
   const titleText = String(state.playbackErrorTitle || "Playback error").trim();
   const actionText = String(state.playbackErrorActionLabel || "Go back").trim();
 

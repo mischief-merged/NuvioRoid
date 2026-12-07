@@ -161,12 +161,13 @@ internal fun selectedSubtitleLanguageKey(
     subtitleTracks: List<SubtitleTrack>,
     selectedSubtitleIndex: Int,
     selectedAddonSubtitle: AddonSubtitle?,
+    selectionOwnedByApp: Boolean = false,
 ): String {
     selectedAddonSubtitle?.let { return subtitleLanguageKey(it.language) }
     return subtitleTracks
         .firstOrNull { it.index == selectedSubtitleIndex }
         ?.subtitleLanguageKey()
-        ?: subtitleTracks.firstOrNull { it.isSelected }?.subtitleLanguageKey()
+        ?: subtitleTracks.firstOrNull { !selectionOwnedByApp && it.isSelected }?.subtitleLanguageKey()
         ?: SubtitleOffLanguageKey
 }
 
@@ -174,6 +175,7 @@ internal fun selectedSubtitleOptionId(
     subtitleTracks: List<SubtitleTrack>,
     selectedSubtitleIndex: Int,
     selectedAddonSubtitle: AddonSubtitle?,
+    selectionOwnedByApp: Boolean = false,
 ): String? {
     selectedAddonSubtitle?.let { subtitle -> return SubtitleSelectionOption.Addon(subtitle).id }
     return subtitleTracks
@@ -181,7 +183,7 @@ internal fun selectedSubtitleOptionId(
         ?.let { SubtitleSelectionOption.BuiltIn(it) }
         ?.id
         ?: subtitleTracks
-            .firstOrNull { it.isSelected }
+            .firstOrNull { !selectionOwnedByApp && it.isSelected }
             ?.let { SubtitleSelectionOption.BuiltIn(it) }
             ?.id
 }
