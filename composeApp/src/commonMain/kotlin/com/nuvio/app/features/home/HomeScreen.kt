@@ -184,6 +184,7 @@ fun HomeScreen(
     }
     val collections by CollectionRepository.collections.collectAsStateWithLifecycle()
     val continueWatchingPreferences by ContinueWatchingPreferencesRepository.uiState.collectAsStateWithLifecycle()
+    var finishMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
     val watchedUiState by WatchedRepository.uiState.collectAsStateWithLifecycle()
     val fullyWatchedSeriesKeys by WatchedRepository.fullyWatchedSeriesKeys.collectAsStateWithLifecycle()
     val watchProgressUiState by WatchProgressRepository.uiState.collectAsStateWithLifecycle()
@@ -1105,6 +1106,8 @@ fun HomeScreen(
                 isInitialHomeContentLoading -> {
                     homeContinueWatchingSections(
                         preferences = continueWatchingPreferences,
+                        finishMinutes = finishMinutes,
+                        onFinishMinutesSelected = { finishMinutes = it },
                         continueWatchingItems = continueWatchingItems,
                         upcomingItems = upcomingItems,
                         dataSourceKey = effectiveWatchProgressSource,
@@ -1130,6 +1133,8 @@ fun HomeScreen(
                 !hasActiveAddons && !hasServerLibraries && !hasRenderableCollectionRows -> {
                     homeContinueWatchingSections(
                         preferences = continueWatchingPreferences,
+                        finishMinutes = finishMinutes,
+                        onFinishMinutesSelected = { finishMinutes = it },
                         continueWatchingItems = continueWatchingItems,
                         upcomingItems = upcomingItems,
                         dataSourceKey = effectiveWatchProgressSource,
@@ -1287,6 +1292,8 @@ fun HomeScreen(
                 else -> {
                     homeContinueWatchingSections(
                         preferences = continueWatchingPreferences,
+                        finishMinutes = finishMinutes,
+                        onFinishMinutesSelected = { finishMinutes = it },
                         continueWatchingItems = continueWatchingItems,
                         upcomingItems = upcomingItems,
                         dataSourceKey = effectiveWatchProgressSource,
@@ -1351,6 +1358,8 @@ fun HomeScreen(
 
 private fun LazyListScope.homeContinueWatchingSections(
     preferences: ContinueWatchingPreferencesUiState,
+    finishMinutes: Int?,
+    onFinishMinutesSelected: (Int?) -> Unit,
     continueWatchingItems: List<ContinueWatchingItem>,
     upcomingItems: List<ContinueWatchingItem>,
     dataSourceKey: WatchProgressSource,
@@ -1368,6 +1377,8 @@ private fun LazyListScope.homeContinueWatchingSections(
         item(key = HOME_CONTINUE_WATCHING_SECTION_KEY, contentType = "continue_watching") {
             HomeContinueWatchingSection(
                 items = continueWatchingItems,
+                finishMinutes = finishMinutes,
+                onFinishMinutesSelected = onFinishMinutesSelected,
                 dataSourceKey = dataSourceKey,
                 style = preferences.style,
                 useEpisodeThumbnails = preferences.useEpisodeThumbnails,
@@ -1387,12 +1398,15 @@ private fun LazyListScope.homeContinueWatchingSections(
         item(key = HOME_UPCOMING_SECTION_KEY, contentType = "continue_watching") {
             HomeContinueWatchingSection(
                 items = upcomingItems,
+                finishMinutes = finishMinutes,
+                onFinishMinutesSelected = onFinishMinutesSelected,
                 dataSourceKey = dataSourceKey,
                 style = preferences.style,
                 useEpisodeThumbnails = preferences.useEpisodeThumbnails,
                 blurNextUp = preferences.blurNextUp,
                 modifier = Modifier.padding(bottom = 12.dp),
                 title = stringResource(Res.string.upcoming_section_title),
+                showFinishWithin = continueWatchingItems.isEmpty(),
                 sectionPadding = sectionPadding,
                 layout = layout,
                 listState = upcomingListState,
