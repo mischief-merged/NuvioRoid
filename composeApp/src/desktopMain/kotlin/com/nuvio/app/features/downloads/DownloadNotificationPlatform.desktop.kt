@@ -8,6 +8,7 @@ import com.nuvio.app.features.profiles.ProfileRepository
 import java.awt.KeyboardFocusManager
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,10 +52,30 @@ internal sealed interface DownloadNotificationCommand {
     data object Observe : DownloadNotificationCommand
 }
 
+internal class DownloadNotificationCommandQueue {
+    private val active = AtomicReference<Channel<DownloadNotificationCommand>?>(null)
+
+    fun start(): Channel<DownloadNotificationCommand> {
+        val commands = Channel<DownloadNotificationCommand>(Channel.UNLIMITED)
+        check(active.compareAndSet(null, commands)) { "Download notification worker is already running" }
+        return commands
+    }
+
+    fun stop(commands: Channel<DownloadNotificationCommand>) {
+        active.compareAndSet(commands, null)
+        // Cancel also discards queued requests when the window runtime stops.
+        commands.cancel()
+    }
+
+    fun send(command: DownloadNotificationCommand) {
+        active.get()?.trySend(command)
+    }
+}
+
 internal actual object DownloadNotificationPlatform {
-    internal val commands = Channel<DownloadNotificationCommand>(Channel.UNLIMITED)
-    actual fun batchStarted(request: SeasonBatchRequest) { commands.trySend(DownloadNotificationCommand.Started(request)) }
-    actual fun batchFinished(request: SeasonBatchRequest, summary: SeasonBatchSummary) { commands.trySend(DownloadNotificationCommand.Finished(request, summary)) }
+    internal val commandQueue = DownloadNotificationCommandQueue()
+    actual fun batchStarted(request: SeasonBatchRequest) { commandQueue.send(DownloadNotificationCommand.Started(request)) }
+    actual fun batchFinished(request: SeasonBatchRequest, summary: SeasonBatchSummary) { commandQueue.send(DownloadNotificationCommand.Finished(request, summary)) }
 }
 
 internal class DownloadNotificationStore {
@@ -95,6 +116,7 @@ internal object DesktopDownloadNotifications {
                     delivery.expires > System.currentTimeMillis() &&
                     (delivery.notice !is DownloadNotice.Held || delivery.notice.reason in reasons())
             }
+            val commands = DownloadNotificationPlatform.commandQueue.start()
             var installed = false
             try {
                 DownloadNotificationPreferences.load()
@@ -112,12 +134,12 @@ internal object DesktopDownloadNotifications {
                 }.getOrDefault(false)
                 if (!installed) DownloadNotificationPreferences.authorization.value = 3
                 // Progress bytes do not change policy or cause storage writes.
-                launch { DownloadsRepository.uiState.map { it.withoutProgress() }.distinctUntilChanged().collect { DownloadNotificationPlatform.commands.send(DownloadNotificationCommand.Observe) } }
-                launch { LimitedConnections.hold.state.collect { DownloadNotificationPlatform.commands.send(DownloadNotificationCommand.Observe) } }
-                launch { DownloadFolders.controller.state.collect { DownloadNotificationPlatform.commands.send(DownloadNotificationCommand.Observe) } }
-                launch { SeasonBatchDownloads.titlesInFlight.collect { DownloadNotificationPlatform.commands.send(DownloadNotificationCommand.Observe) } }
-                launch { SourceReplacements.progress.collect { DownloadNotificationPlatform.commands.send(DownloadNotificationCommand.Observe) } }
-                launch { ProfileRepository.state.collect { DownloadNotificationPlatform.commands.send(DownloadNotificationCommand.Observe) } }
+                launch { DownloadsRepository.uiState.map { it.withoutProgress() }.distinctUntilChanged().collect { commands.send(DownloadNotificationCommand.Observe) } }
+                launch { LimitedConnections.hold.state.collect { commands.send(DownloadNotificationCommand.Observe) } }
+                launch { DownloadFolders.controller.state.collect { commands.send(DownloadNotificationCommand.Observe) } }
+                launch { SeasonBatchDownloads.titlesInFlight.collect { commands.send(DownloadNotificationCommand.Observe) } }
+                launch { SourceReplacements.progress.collect { commands.send(DownloadNotificationCommand.Observe) } }
+                launch { ProfileRepository.state.collect { commands.send(DownloadNotificationCommand.Observe) } }
                 launch {
                     while (true) {
                         if (installed) {
@@ -127,7 +149,7 @@ internal object DesktopDownloadNotifications {
                         delay(5_000)
                     }
                 }
-                for (command in DownloadNotificationPlatform.commands) {
+                for (command in commands) {
                     try {
                         val profile = when (command) {
                             is DownloadNotificationCommand.Started -> command.request.appProfileId
@@ -185,6 +207,7 @@ internal object DesktopDownloadNotifications {
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { DownloadNotificationPreferences.authorization.value = 3 }
             finally {
+                DownloadNotificationPlatform.commandQueue.stop(commands)
                 pending.clear()
                 if (installed) MacDownloadNotifications.uninstall()
             }

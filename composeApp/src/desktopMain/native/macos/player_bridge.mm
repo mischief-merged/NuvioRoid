@@ -6026,9 +6026,9 @@ static bool callDownloadNotificationListener(NSString *identifier) {
 @end
 static DownloadNotificationDelegate *downloadNotificationDelegate = nil;
 
-static bool hasDownloadNotificationBundle() {
-    return [[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.nuvio.media.desktop"] &&
-        [[[NSBundle mainBundle] bundlePath] hasSuffix:@".app"];
+static bool hasDownloadNotificationBundle(NSBundle *bundle = [NSBundle mainBundle]) {
+    return [bundle bundleIdentifier].length > 0 &&
+        [[bundle bundlePath] hasSuffix:@".app"];
 }
 
 static void refreshDownloadNotificationAuthorization() {

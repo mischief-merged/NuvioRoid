@@ -39,6 +39,8 @@ class NativeReviewRegressionTest {
             run(listOf(binary.toString()) + args).lineSequence().filter { it.startsWith("controls=") }.forEach(::println)
         }
     }
+    @Test fun `download notifications accept any application bundle identifier and reject unbundled processes`() =
+        probe("DownloadNotificationBundleProbe")
     @Test fun `unconditional trust survives scoped sibling settings`() = probe("TrustSettingsProbe", "siblings")
     @Test fun `CA signing key usage permits an inspection anchor`() = probe("TrustSettingsProbe", "usage")
     @Test fun `SSL server policy permits an inspection anchor`() = probe("TrustSettingsProbe", "ssl-server")

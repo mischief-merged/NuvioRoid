@@ -4,11 +4,22 @@ import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.NativePlayerBridge
 import java.nio.file.Files
+import kotlinx.coroutines.test.runTest
+import nuvio.composeapp.generated.resources.*
+import org.jetbrains.compose.resources.getString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
 class DownloadNotificationBridgeTest {
+    @Test fun wordingMatchesTheDownloadsSettings() = runTest {
+        assertEquals("Show a notification when downloads are held or a season finishes.",
+            getString(Res.string.download_notification_description))
+        assertEquals("Downloads are held" to
+            "Downloads are paused on a hotspot. They will continue on a regular connection.",
+            downloadNotificationText(DownloadNotice.Held(DownloadHoldReason.Hotspot)))
+    }
+
     @Test fun unbundledNativeBridgeDoesNotAskOrPost() {
         if (DesktopHostOs.current != DesktopHostOs.MACOS) return
         NativePlayerBridge.ensureLoaded()

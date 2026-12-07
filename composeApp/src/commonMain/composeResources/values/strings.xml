@@ -3708,11 +3708,11 @@
         <item quantity="other">skipped %1$d days ago</item>
     </plurals>
     <string name="download_notification_setting">Download notifications</string>
-    <string name="download_notification_description">Let me know when downloads are held or a season finishes.</string>
+    <string name="download_notification_description">Show a notification when downloads are held or a season finishes.</string>
     <string name="download_notification_permission_blocked">Notifications are blocked in macOS. You can allow them in System Settings.</string>
     <string name="download_notification_unavailable">Notifications need the installed app.</string>
     <string name="download_notification_held">Downloads are held</string>
-    <string name="download_notification_hotspot">Downloads are paused on a hotspot. They will continue on an unrestricted connection.</string>
+    <string name="download_notification_hotspot">Downloads are paused on a hotspot. They will continue on a regular connection.</string>
     <string name="download_notification_low_data">Downloads are paused for Low Data Mode.</string>
     <string name="download_notification_slow">Automatic downloads are waiting for a faster connection.</string>
     <string name="download_notification_blocked_network">This network is blocking downloads. Check whether you need to sign in to the network.</string>
