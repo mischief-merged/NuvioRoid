@@ -280,11 +280,9 @@ class CaptionReplayLogicTest {
         assertEquals(CaptionReplayTick.Restore, past.tick)
         assertNull(past.window)
 
-        val atTheLead = advanceCaptionReplay(window, window.seekTargetMs + CaptionReplaySeekLeadMs)
-        assertEquals(CaptionReplayTick.Restore, atTheLead.tick)
-        val beyondTheLead = advanceCaptionReplay(window, window.seekTargetMs + CaptionReplaySeekLeadMs + 1)
-        assertEquals(CaptionReplayTick.Keep, beyondTheLead.tick)
-        assertFalse(requireNotNull(beyondTheLead.window).caughtUpArmed)
+        val farPast = advanceCaptionReplay(window, 20_000)
+        assertEquals(CaptionReplayTick.Restore, farPast.tick)
+        assertNull(farPast.window)
     }
 
     @Test

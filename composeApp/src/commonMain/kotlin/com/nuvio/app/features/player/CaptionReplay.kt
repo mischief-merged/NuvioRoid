@@ -15,9 +15,6 @@ internal const val ShortRewindMs = 10_000L
  */
 internal const val CaptionReplaySampleGapMs = 1_000L
 
-/** How far the sample after a seek may sit ahead of the landing. */
-internal const val CaptionReplaySeekLeadMs = 4_000L
-
 internal data class CaptionReplayChoice(
     val builtInIndex: Int = -1,
     val addonKey: String? = null,
@@ -158,11 +155,11 @@ internal fun advanceCaptionReplay(
             return CaptionReplayAdvance(window.copy(caughtUpArmed = true), CaptionReplayTick.Keep)
         }
         // A rewind shorter than one poll can finish before any sample lands inside it.
-        // A longer rewind still waits, so a sample taken before the seek lands does not end it.
+        // Any later sample is farther on, so it restores too. A longer rewind still waits,
+        // and a sample taken before that seek lands does not end it.
         val span = window.restoreAtPositionMs - window.seekTargetMs
         val finishedBetweenSamples = span in 1L..CaptionReplaySampleGapMs &&
-            positionMs > window.restoreAtPositionMs &&
-            positionMs - window.seekTargetMs <= CaptionReplaySeekLeadMs
+            positionMs > window.restoreAtPositionMs
         return if (finishedBetweenSamples) {
             CaptionReplayAdvance(window = null, tick = CaptionReplayTick.Restore)
         } else {
