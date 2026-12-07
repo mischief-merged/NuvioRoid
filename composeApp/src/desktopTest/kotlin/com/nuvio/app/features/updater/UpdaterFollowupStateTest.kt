@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -245,6 +247,57 @@ class UpdaterFollowupStateTest {
                 kotlinx.coroutines.yield()
                 assertFalse(controller.uiState.value.downloadCancelled, "newCheck=$newCheck")
             } finally { cleanup.complete(Unit); scope.coroutineContext[Job]!!.cancelAndJoin() }
+        }
+    }
+
+    @Test fun `dismiss or check between publication and completion cannot discard a verified image`() = runBlocking {
+        for (action in listOf("banner", "details", "check")) {
+            val root = java.nio.file.Files.createTempDirectory("update-publication-test-")
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val downloadedJob = CompletableDeferred<Job>()
+            val interleaved = CompletableDeferred<Unit>()
+            val downloads = DesktopUpdateDownloads({ root.resolve("downloads").also { java.nio.file.Files.createDirectories(it) } })
+            val source = root.resolve("source.dmg")
+            java.nio.file.Files.writeString(source, "verified bytes")
+            val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                val controller = controller(scope,
+                    download = { _, _, progress -> downloads.downloadUpdateAsset(source.toString(), "update.dmg", progress) },
+                    verify = { path, _ ->
+                        downloadedJob.complete(kotlinx.coroutines.currentCoroutineContext()[Job]!!)
+                        val verified = MacOsUpdateInstaller.verifyFileSha256(java.nio.file.Path.of(path), MacOsUpdateInstaller.computeSha256Hex(source))
+                        check(verified is Sha256VerificationResult.Verified)
+                        Result.success(Unit)
+                    },
+                    discard = downloads::deleteDownloadedUpdate,
+                )
+                controller.checkForUpdates(true, false)
+                withTimeout(5000) { controller.uiState.first { it.update != null && !it.isChecking } }
+                val observer = launch(Dispatchers.Unconfined) {
+                    controller.uiState.collect { state ->
+                        if (state.downloadedUpdatePath != null && !interleaved.isCompleted) {
+                            executor.submit {
+                                when (action) {
+                                    "banner" -> controller.dismissDialog()
+                                    "details" -> controller.dismissUpdateDetails()
+                                    else -> controller.checkForUpdates(true, false)
+                                }
+                            }.get(5, TimeUnit.SECONDS)
+                            interleaved.complete(Unit)
+                        }
+                    }
+                }
+                controller.downloadUpdate()
+                withTimeout(5000) { interleaved.await(); downloadedJob.await().join() }
+                val path = java.nio.file.Path.of(controller.uiState.value.downloadedUpdatePath!!)
+                assertTrue(java.nio.file.Files.exists(path), action)
+                assertTrue(MacOsUpdateInstaller.verifyFileSha256(path, MacOsUpdateInstaller.computeSha256Hex(source)) is Sha256VerificationResult.Verified, action)
+                observer.cancelAndJoin()
+            } finally {
+                executor.shutdownNow()
+                scope.coroutineContext[Job]!!.cancelAndJoin()
+                MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(root)
+            }
         }
     }
 

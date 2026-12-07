@@ -493,9 +493,11 @@ class AppUpdaterController internal constructor(
         updateCheckJob?.cancel()
         val previousDownload = downloadJob
         previousDownload?.cancel()
-        fun updateDownload(change: (AppUpdaterUiState) -> AppUpdaterUiState) {
-            _uiState.update { state ->
-                if (state.downloadGeneration == generation && state.updateChannel == channel) change(state) else state
+        fun updateDownload(change: (AppUpdaterUiState) -> AppUpdaterUiState): Boolean {
+            while (true) {
+                val state = _uiState.value
+                if (state.downloadGeneration != generation || state.updateChannel != channel) return false
+                if (_uiState.compareAndSet(state, change(state))) return true
             }
         }
         downloadJob = scope.launch {
@@ -567,7 +569,7 @@ class AppUpdaterController internal constructor(
                     }
                 }
 
-                updateDownload { state ->
+                retained = updateDownload { state ->
                     state.copy(
                         isDownloading = false,
                         isVerifying = false,
@@ -577,7 +579,6 @@ class AppUpdaterController internal constructor(
                         errorMessage = null,
                     )
                 }
-                retained = _uiState.value.let { it.downloadGeneration == generation && it.downloadedUpdatePath == downloadedPath }
                 if (!usesForkFeed) installDownloadedUpdate()
             } finally {
                 if (!retained) result.getOrNull()?.let { discardDownloadedUpdate(it) }

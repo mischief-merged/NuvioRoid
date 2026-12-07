@@ -44,7 +44,7 @@ internal data class MacOsInstallCommands(
     val clearQuarantine: (appPath: Path) -> Result<Unit>,
     val moveToTrash: (target: Path) -> Boolean,
     val launchRelaunchHelper: (installedApp: Path, stageDir: Path, currentPid: Long) -> Result<Unit>,
-    val scheduleExit: () -> Unit,
+    val scheduleExit: (beforeExit: () -> Unit) -> Unit,
     val swapApps: (Path, Path) -> Unit = MacOsUpdateInstaller::exchangeApps,
     val inspectSignature: (Path) -> Result<BundleSignature> = MacOsUpdateInstaller::inspectCodeSignature,
     val moveApp: (Path, Path) -> Unit = { source, target -> Files.move(source, target, StandardCopyOption.ATOMIC_MOVE); Unit },
@@ -464,8 +464,7 @@ internal object MacOsUpdateInstaller {
                 commands.launchRelaunchHelper(normalizedTarget, stageDir, currentPid).getOrThrow()
                 // The helper will never launch on failure, even if the user quits later.
                 Files.createFile(stageDir.resolve("ready"))
-                beforeExit()
-                commands.scheduleExit()
+                commands.scheduleExit(beforeExit)
                 keepStageDirForRelaunchHelper = true
                 // The helper owns this copy until reopening succeeds or it restores the old app.
                 backupParentInApps = null
@@ -962,10 +961,11 @@ internal object MacOsUpdateInstaller {
                 Unit
             }
         },
-        scheduleExit = {
+        scheduleExit = { beforeExit ->
             UpdateInstallReservation.allowExit()
             runBlocking {
                 com.nuvio.app.core.storage.DesktopAccountDataLifecycle.executeConfirmedQuit {
+                    beforeExit()
                     javax.swing.SwingUtilities.invokeLater {
                         com.nuvio.app.performDesktopQuit(exitApplication = { exitProcess(0) })
                     }

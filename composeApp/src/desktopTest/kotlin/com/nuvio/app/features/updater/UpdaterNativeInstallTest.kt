@@ -46,7 +46,10 @@ class UpdaterNativeInstallTest {
             attachDmg = { file, directory -> mount = directory; native.attachDmg(file, directory) },
             detachDmg = { directory -> native.detachDmg(directory); detachRan = true },
             moveToTrash = { old -> Files.move(old, root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app")); true },
-            launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = {
+            launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = { onConfirmedExit ->
+                assertFalse(cleanupRan, "The image stays until quit is confirmed")
+                assertTrue(Files.exists(ownedImage))
+                onConfirmedExit()
                 assertTrue(cleanupRan, "Image cleanup must finish before exit is queued")
                 assertFalse(Files.exists(ownedImage))
                 assertFalse(Files.exists(ownedImage.parent))
@@ -68,6 +71,89 @@ class UpdaterNativeInstallTest {
         assertFalse(Files.exists(root.resolve("trash")))
         val recovery = Files.walk(stage).use { files -> files.filter { it.fileName.toString() == "recovery-location" }.findFirst().orElseThrow() }
         assertEquals("old", Path.of(Files.readString(recovery)).resolve("Contents/Resources/marker").readText())
+    }
+
+    @Test fun `failed quit retains the verified image and a second install can restart`() = kotlinx.coroutines.runBlocking {
+        val installed = bundle(root.resolve("apps/NuvioRoid.app"), "1.1.3902", "old")
+        bundle(root.resolve("payload/NuvioRoid.app"), "1.1.4001", "new")
+        val image = root.resolve("release.dmg")
+        command("/usr/bin/hdiutil", "create", "-srcfolder", root.resolve("payload").toString(), "-volname", "UpdateTest", "-format", "UDZO", image.toString())
+        val downloads = DesktopUpdateDownloads(tempRoot = { root.resolve("downloads").createDirectories() })
+        val ownedImage = Path.of(downloads.downloadUpdateAsset(image.toString(), "update.dmg") { _, _ -> }.getOrThrow())
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+        var rejectQuit = true
+        var attempts = 0
+        val native = MacOsUpdateInstaller.defaultCommands()
+        val commands = native.copy(
+            moveToTrash = { old -> Files.move(old, root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app")); true },
+            launchRelaunchHelper = { _, _, _ -> Result.success(Unit) },
+            scheduleExit = { onConfirmedExit ->
+                assertTrue(Files.exists(ownedImage), "The image stays while quit can still fail")
+                if (rejectQuit) error("quit blocked")
+                onConfirmedExit()
+                assertFalse(Files.exists(ownedImage), "Cleanup finishes before exit is queued")
+            },
+        )
+        val checksum = MacOsUpdateInstaller.computeSha256Hex(image)
+        val prefs = UpdatePreferences(readChannel = { null }, writeChannel = {}, writeIgnoredTag = {}, readAutoDailyCheck = { false }, writeAutoDailyCheck = {}, readLastCheckEpochMs = { null }, writeLastCheckEpochMs = {}, readLastWhatsNewVersion = { "1.1.39.2" }, writeLastWhatsNewVersion = {}, persistDefaults = false, singleChannel = true)
+        val update = AppUpdate("1.1.40.1", "Update", "Notes", null, "update.dmg", image.toString(), Files.size(image), checksum, "1.1.40.1")
+        val controller = AppUpdaterController(scope, preferences = prefs,
+            fetchUpdate = { Result.success(update) }, downloadAsset = { _, _, _ -> Result.success(ownedImage.toString()) },
+            verifyAsset = { path, hash -> check(MacOsUpdateInstaller.verifyFileSha256(Path.of(path), hash) is Sha256VerificationResult.Verified); Result.success(Unit) },
+            installAsset = { path, hash, _, _ ->
+                attempts++
+                MacOsUpdateInstaller.installVerifiedArtifact(Path.of(path), hash, installed,
+                    appSupportDir = root.resolve("data").createDirectories(), backupRootDir = root.resolve("backups"), tempRoot = root.resolve("temp").createDirectories(),
+                    expectedVersion = NuvioRoidVersion.parse("1.1.40.1"), installedVersion = NuvioRoidVersion.parse("1.1.39.2"), commands = commands,
+                    beforeExit = { downloads.deleteDownloadedUpdate(path) })
+            }, discardAsset = downloads::deleteDownloadedUpdate, installGate = InstallGate({ false }, { false }), readIgnoredTag = { null },
+            updaterEnabled = true, usesForkFeed = true, localForkVersion = NuvioRoidVersion.parse("1.1.39.2")!!,
+            notesArchive = ReleaseNotesArchive(read = { null }, write = {}), readSignatureKind = { null })
+        try {
+            controller.checkForUpdates(true, false)
+            controller.downloadUpdate()
+            controller.installDownloadedUpdate()
+            assertFalse(controller.uiState.value.isInstalling)
+            assertTrue(controller.uiState.value.errorMessage != null)
+            assertEquals("old", installed.resolve("Contents/Resources/marker").readText())
+            assertEquals(ownedImage.toString(), controller.uiState.value.downloadedUpdatePath)
+            assertTrue(Files.exists(ownedImage), "A blocked quit must keep the verified image for retry")
+            assertTrue(MacOsUpdateInstaller.verifyFileSha256(ownedImage, checksum) is Sha256VerificationResult.Verified)
+            rejectQuit = false
+            controller.installDownloadedUpdate()
+            assertEquals(2, attempts)
+            assertEquals("new", installed.resolve("Contents/Resources/marker").readText())
+            assertFalse(Files.exists(ownedImage))
+            assertFalse(Files.exists(ownedImage.parent))
+            assertTrue(Files.exists(image))
+        } finally { scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel() }
+    }
+
+    @Test fun `Trash fixture cleanup refuses empty outside missing and linked parents`() {
+        val trash = root.resolve("test-trash").createDirectories().toRealPath()
+        val outside = root.resolve("outside").createDirectories()
+        val link = root.resolve("linked-outside")
+        Files.createSymbolicLink(link, outside)
+        for (path in listOf(Path.of(""), root, outside.resolve("item"), link.resolve("item"), root.resolve("missing/item"))) {
+            val deleted = mutableListOf<Path>()
+            cleanTrashedFixture(path, trash) { deleted.add(it) }
+            assertTrue(deleted.isEmpty(), path.toString())
+        }
+        val item = trash.resolve("fixture.app").createDirectories()
+        cleanTrashedFixture(item, trash)
+        assertFalse(Files.exists(item))
+    }
+
+    private fun cleanTrashedFixture(
+        trashed: Path,
+        trashRoot: Path = Path.of(System.getProperty("user.home"), ".Trash").toRealPath(),
+        remove: (Path) -> Unit = MacOsUpdateInstaller::deletePathWithoutFollowingSymlinks,
+    ) {
+        if (trashed.toString().isNotEmpty() &&
+            runCatching { trashed.parent?.toRealPath() == trashRoot }.getOrDefault(false)
+        ) {
+            remove(trashed)
+        }
     }
 
     @Test fun `real signature checks distinguish unsigned ad hoc and a broken seal`() {
@@ -263,7 +349,7 @@ class UpdaterNativeInstallTest {
             assertEquals("new", app.resolve("Contents/Resources/marker").readText())
             assertFalse(Files.exists(original.parent))
             assertFalse(Files.exists(stage))
-        } finally { MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(trashed) }
+        } finally { cleanTrashedFixture(trashed) }
     }
 
     @Test fun `helper Trash failure preserves the original app and its visible name`() {
@@ -358,7 +444,7 @@ class UpdaterNativeInstallTest {
             assertFalse(Files.exists(canary))
         } finally {
             // Remove this uniquely named fixture only, at the exact path returned by the system.
-            MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(trashed)
+            cleanTrashedFixture(trashed)
         }
         assertFalse(Files.exists(trashed))
     }
