@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import kotlinx.coroutines.cancelAndJoin
 import com.nuvio.app.core.ui.NuvioTheme
 import org.junit.Rule
 import kotlin.test.Test
@@ -52,7 +53,9 @@ class UpdaterRunUiTest {
             AppUpdaterUiState(isUpdateAvailable = true, errorMessage = "Try again"),
         )) {
             compose.runOnIdle { state.value = next }
-            val names = mutableListOf("Update details", "Close")
+            val names = mutableListOf("Update details")
+            if (!next.isBusy) names += "Close"
+            else compose.onNodeWithContentDescription("Close").assertDoesNotExist()
             if (next.isDownloading || next.isVerifying) names += "Cancel download"
             if (!next.isDownloading && !next.isVerifying && !next.isInstalling) names += if (next.downloadedUpdatePath == null) "Download update" else "Restart to update"
             for (name in names) compose.onNodeWithContentDescription(name).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
@@ -102,6 +105,43 @@ class UpdaterRunUiTest {
         compose.setContent { NuvioTheme { WhatsNewSheet("1.1.40.1", emptyList(), {}) } }
         for (name in listOf("Close", "Got it")) {
             compose.onNodeWithContentDescription(name).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        }
+    }
+
+    @Test fun `closing a busy details sheet keeps cancellation and the ready banner reachable`() {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+        val downloaded = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val verified = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val controller = AppUpdaterController(scope,
+            preferences = UpdatePreferences(readChannel = { null }, writeChannel = {}, writeIgnoredTag = {}, readAutoDailyCheck = { false }, writeAutoDailyCheck = {}, readLastCheckEpochMs = { null }, writeLastCheckEpochMs = {}, readLastWhatsNewVersion = { "1.1.39.2" }, writeLastWhatsNewVersion = {}, persistDefaults = false),
+            updaterEnabled = true, usesForkFeed = true, localForkVersion = NuvioRoidVersion.parse("1.1.39.2")!!,
+            fetchUpdate = { Result.success(update) }, readIgnoredTag = { null },
+            downloadAsset = { _, _, _ -> downloaded.await(); Result.success("/test/update.dmg") },
+            verifyAsset = { _, _ -> verified.await(); Result.success(Unit) },
+            discardAsset = {}, readSignatureKind = { null },
+            notesArchive = ReleaseNotesArchive(read = { null }, write = {}),
+        )
+        try {
+            controller.checkForUpdates(true, false)
+            controller.downloadUpdate()
+            compose.setContent { NuvioTheme { AppUpdaterHost(controller, canShowWhatsNew = false) {} } }
+            compose.onNodeWithContentDescription("Cancel download").assertExists()
+            compose.onNodeWithContentDescription("Close").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Update details").performClick()
+            compose.onNodeWithContentDescription("Close").performClick()
+            compose.onNodeWithContentDescription("Cancel download").assertExists()
+            compose.runOnIdle { downloaded.complete(Unit) }
+            compose.onNodeWithContentDescription("Close").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Cancel download").assertExists()
+            compose.runOnIdle { verified.complete(Unit) }
+            compose.onNodeWithContentDescription("Restart to update").assertExists()
+            compose.onNodeWithContentDescription("Close").performClick()
+            compose.mainClock.advanceTimeBy(400)
+            compose.onNodeWithContentDescription("Restart to update").assertDoesNotExist()
+            compose.runOnIdle { controller.showBannerIfUpdateAvailable() }
+            compose.onNodeWithContentDescription("Restart to update").assertExists()
+        } finally {
+            kotlinx.coroutines.runBlocking { scope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin() }
         }
     }
 

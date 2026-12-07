@@ -37,7 +37,6 @@ import com.nuvio.app.core.ui.SurfaceEdge
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_close
-import nuvio.composeapp.generated.resources.cd_selected
 import org.jetbrains.compose.resources.stringResource
 
 internal data class TrackingPickerOption<T>(
@@ -232,7 +231,7 @@ private fun <T> TrackingPickerContent(
 }
 
 @Composable
-private fun <T> TrackingPickerOptionRow(
+internal fun <T> TrackingPickerOptionRow(
     option: TrackingPickerOption<T>,
     selected: Boolean,
     isTablet: Boolean,
@@ -247,12 +246,13 @@ private fun <T> TrackingPickerOptionRow(
         title = option.title,
         description = description,
         enabled = option.enabled,
+        selected = selected,
         isTablet = isTablet,
         trailingContent = {
             if (selected) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
-                    contentDescription = stringResource(Res.string.cd_selected),
+                    contentDescription = null,
                     tint = tokens.colors.accent,
                     modifier = Modifier.size(24.dp),
                 )

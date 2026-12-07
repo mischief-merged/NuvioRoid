@@ -230,7 +230,7 @@ internal fun AppUpdateBanner(
     })
     val tokens = MaterialTheme.nuvio
     val usesForkFeed = AppUpdaterPlatform.usesForkUpdateFeed
-    val busy = state.isDownloading || state.isVerifying || state.isInstalling
+    val busy = state.isBusy
     val targetProgress = when {
         state.isDownloading -> state.downloadProgress ?: 0f
         state.isVerifying || state.isInstalling -> 1f
@@ -402,15 +402,17 @@ internal fun AppUpdateBanner(
                 }
             }
 
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(40.dp).updateActionName(dismissLabel),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
+            if (!busy) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp).updateActionName(dismissLabel),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
     }
@@ -430,7 +432,7 @@ internal fun UpdateDetailsSheet(
     val cancelLabel = stringResource(Res.string.updates_action_cancel_download)
     val channelLabel = formatFeedChannelLabel(state.feedInfo)
     val sizeLabel = update.assetSizeBytes?.let(::formatFileSize)
-    val busy = state.isDownloading || state.isVerifying || state.isInstalling
+    val busy = state.isBusy
     val entries = state.pendingUpdateNotes.ifEmpty {
         val version = NuvioRoidVersion.parse(update.versionDisplay, explicitBuild = update.buildNumber)
             ?: NuvioRoidVersion.parse(update.tag)

@@ -128,6 +128,63 @@ class UpdaterFollowupStateTest {
         } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
     }
 
+    @Test fun `download banner cannot be dismissed while work continues`() = assertBusyDismissal("download")
+
+    @Test fun `verification banner cannot be dismissed while work continues`() = assertBusyDismissal("verification")
+
+    @Test fun `install banner cannot be dismissed while work continues`() = assertBusyDismissal("install")
+
+    private fun assertBusyDismissal(phase: String): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val pending = CompletableDeferred<Unit>()
+        try {
+            val controller = controller(scope,
+                download = { _, _, _ -> if (phase == "download") pending.await(); Result.success("/test/first.dmg") },
+                verify = { _, _ -> if (phase == "verification") pending.await(); Result.success(Unit) },
+                install = { _, _, _, _ -> pending.await(); Result.success(Unit) },
+            )
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.downloadUpdate()
+            if (phase == "install") {
+                controller.uiState.first { it.downloadedUpdatePath != null }
+                controller.installDownloadedUpdate()
+            }
+            assertTrue(controller.uiState.value.let { it.isDownloading || it.isVerifying || it.isInstalling })
+            controller.dismissDialog()
+            assertTrue(controller.uiState.value.showDialog, phase)
+            assertTrue(controller.uiState.value.let { it.isDownloading || it.isVerifying || it.isInstalling })
+            pending.complete(Unit)
+            if (phase != "install") {
+                controller.uiState.first { it.downloadedUpdatePath != null }
+                assertTrue(controller.uiState.value.showDialog)
+                controller.dismissDialog()
+                assertFalse(controller.uiState.value.showDialog)
+            }
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    @Test fun `requested download restores a banner dismissed before work starts`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val pending = CompletableDeferred<Unit>()
+        try {
+            val controller = controller(scope, download = { _, _, _ -> pending.await(); Result.success("/test/first.dmg") })
+            controller.checkForUpdates(true, false)
+            controller.uiState.first { it.update != null }
+            controller.dismissDialog()
+            assertFalse(controller.uiState.value.showDialog)
+            controller.downloadUpdate()
+            assertTrue(controller.uiState.value.isDownloading)
+            assertTrue(controller.uiState.value.showDialog)
+            pending.complete(Unit)
+            controller.uiState.first { it.downloadedUpdatePath != null }
+            controller.dismissDialog()
+            assertFalse(controller.uiState.value.showDialog)
+            controller.installDownloadedUpdate()
+            assertTrue(controller.uiState.value.showDialog)
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
     private fun preferences(singleChannel: Boolean = true) = UpdatePreferences(readChannel = { null }, writeChannel = {}, writeIgnoredTag = {}, readAutoDailyCheck = { true }, writeAutoDailyCheck = {}, readLastCheckEpochMs = { null }, writeLastCheckEpochMs = {}, readLastWhatsNewVersion = { "1.1.39.2" }, writeLastWhatsNewVersion = {}, persistDefaults = false, singleChannel = singleChannel)
 
     private val update = AppUpdate("1.1.40.1", "Update", "Notes", null, "update.dmg", "https://updates.example/update.dmg", 10, "a".repeat(64), "1.1.40.1")

@@ -322,7 +322,7 @@ class UpdaterFixRoundTest {
                 assertEquals(downloaded.toString(), controller.uiState.value.downloadedUpdatePath)
                 downloads.deleteDownloadedUpdate(downloaded.toString())
             } else {
-                withTimeout(5000) { while (Files.exists(downloaded)) kotlinx.coroutines.delay(10) }
+                withTimeout(5000) { while (Files.exists(downloaded.parent)) kotlinx.coroutines.delay(10) }
                 assertFalse(Files.exists(downloaded))
                 assertFalse(Files.exists(downloaded.parent))
             }

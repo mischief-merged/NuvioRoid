@@ -67,7 +67,9 @@ internal data class AppUpdaterUiState(
     val showWhatsNew: Boolean = false,
     val runningSignatureKind: String? = null,
     val whatsNewEntries: List<ReleaseNoteEntry> = emptyList(),
-)
+) {
+    val isBusy: Boolean get() = isDownloading || isVerifying || isInstalling
+}
 
 internal val LocalAppUpdaterController = staticCompositionLocalOf<AppUpdaterController?> { null }
 
@@ -411,7 +413,7 @@ class AppUpdaterController internal constructor(
 
     fun dismissDialog() {
         _uiState.update { state ->
-            state.copy(
+            if (state.isBusy) state else state.copy(
                 showDialog = false,
                 showInstallPermissionDialog = false,
                 errorMessage = null,
@@ -470,7 +472,7 @@ class AppUpdaterController internal constructor(
             val available = state.update ?: return
             if (state.isDebugTest) { runDebugDownloadTest(); return }
             if (state.downloadedUpdatePath != null) { installDownloadedUpdate(); return }
-            if (_uiState.compareAndSet(state, state.copy(isChecking = false, isDownloading = true, downloadCancelled = false, downloadGeneration = state.downloadGeneration + 1,
+            if (_uiState.compareAndSet(state, state.copy(isChecking = false, isDownloading = true, showDialog = true, downloadCancelled = false, downloadGeneration = state.downloadGeneration + 1,
                     isVerifying = false, deferredInstallReason = null, downloadProgress = 0f, errorMessage = null))) {
                 update = available
                 channel = state.updateChannel
@@ -561,6 +563,7 @@ class AppUpdaterController internal constructor(
                         isVerifying = false,
                         downloadProgress = 1f,
                         downloadedUpdatePath = downloadedPath,
+                        showDialog = true,
                         errorMessage = null,
                     )
                 }
@@ -603,7 +606,7 @@ class AppUpdaterController internal constructor(
         while (true) {
             val state = _uiState.value
             if (state.downloadedUpdatePath == null || state.isInstalling || state.isVerifying || state.isDownloading) return
-            if (_uiState.compareAndSet(state, state.copy(isChecking = false, isInstalling = true))) {
+            if (_uiState.compareAndSet(state, state.copy(isChecking = false, isInstalling = true, showDialog = true))) {
                 reserved = state
                 break
             }

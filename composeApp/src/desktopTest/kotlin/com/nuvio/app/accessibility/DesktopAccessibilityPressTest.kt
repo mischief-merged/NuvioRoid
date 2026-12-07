@@ -40,6 +40,8 @@ import com.nuvio.app.features.player.MiniPlayerPlaybackState
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfilePickerBody
 import com.nuvio.app.features.settings.SettingsNavigationRow
+import com.nuvio.app.features.settings.TrackingPickerOption
+import com.nuvio.app.features.settings.TrackingPickerOptionRow
 import com.nuvio.app.features.streams.StreamBadgePlacement
 import com.nuvio.app.features.streams.StreamCard
 import com.nuvio.app.features.streams.StreamItem
@@ -47,6 +49,8 @@ import java.awt.Canvas
 import javax.accessibility.Accessible
 import javax.accessibility.AccessibleAction
 import javax.accessibility.AccessibleContext
+import javax.accessibility.AccessibleRole
+import javax.accessibility.AccessibleState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -241,6 +245,76 @@ class DesktopAccessibilityPressTest {
             assertTrue(control.doAccessibleAction(0))
             assertEquals(2, opened)
         }
+    }
+
+    @Test
+    fun settingsNameIncludesTheSummaryBeforeCheckingAndEveryLaterStatus() {
+        val status = mutableStateOf<String?>(null)
+        var opened = 0
+        show {
+            SettingsNavigationRow(
+                title = "Check for updates",
+                description = "Version 1.1.39.2 (build 3902)\nPublic feed\nLast checked: Never",
+                isTablet = true,
+                trailingContent = status.value?.let { label -> { Text(label) } },
+                onClick = { opened++ },
+            )
+        }
+        for (label in listOf(null, "Checking for updates", "Up to date", "Update available: 1.1.40.1")) {
+            compose.runOnIdle { status.value = label }
+            compose.runOnIdle {
+                val control = context("Check for updates")
+                val name = control.accessibleName.orEmpty()
+                for (part in listOfNotNull("Check for updates", "1.1.39.2", "3902", "Public feed", "Last checked: Never", label)) {
+                    assertTrue(name.contains(part), "$part missing from $name")
+                }
+                assertEquals(AccessibleRole.PUSH_BUTTON, control.accessibleRole)
+                assertTrue((control as AccessibleAction).doAccessibleAction(0))
+            }
+        }
+        assertEquals(4, opened)
+    }
+
+    @Test
+    fun disabledSettingsRowsStillExposeTheirDescriptionAndTrailingText() {
+        show {
+            SettingsNavigationRow(
+                title = "Playback", description = "Choose how video plays", enabled = false, isTablet = true,
+                trailingContent = { Text("Current engine") }, onClick = {},
+            )
+        }
+        compose.runOnIdle {
+            val control = context("Playback")
+            val name = control.accessibleName.orEmpty()
+            assertTrue(name.contains("Choose how video plays"), name)
+            assertTrue(name.contains("Current engine"), name)
+            assertEquals(AccessibleRole.PUSH_BUTTON, control.accessibleRole)
+            assertFalse((control as AccessibleAction).doAccessibleAction(0))
+        }
+    }
+
+    @Test
+    fun selectedSettingsOptionsKeepTheirNameAndExposeSelectionAsState() {
+        val selected = mutableStateOf(true)
+        var opened = 0
+        show {
+            TrackingPickerOptionRow(
+                option = TrackingPickerOption("current", "Preferred engine", "Use the current playback engine"),
+                selected = selected.value, isTablet = true, onClick = { opened++ },
+            )
+        }
+        for (value in listOf(true, false)) {
+            compose.runOnIdle { selected.value = value }
+            compose.runOnIdle {
+                val control = context("Preferred engine")
+                val name = control.accessibleName.orEmpty()
+                assertTrue(name.contains("Use the current playback engine"), name)
+                assertEquals(value, control.accessibleStateSet.contains(AccessibleState.SELECTED))
+                assertEquals(AccessibleRole.PUSH_BUTTON, control.accessibleRole)
+                assertTrue((control as AccessibleAction).doAccessibleAction(0))
+            }
+        }
+        assertEquals(2, opened)
     }
 
     @Test

@@ -352,7 +352,7 @@ class NuvioRoidSafeInstallAndGateTest {
         compose.onAllNodesWithText("Version ${AppUpdaterPlatform.currentVersionName} (build ${AppUpdaterPlatform.currentBuildNumber})", substring = true)[0].assertIsDisplayed()
         compose.onNodeWithText("Public (GitHub Releases)", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Last checked:", substring = true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("Check for updates")
+        compose.onNodeWithText("Check for updates")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
             .assertIsDisplayed().performClick()
         assertTrue(checkClicked)
