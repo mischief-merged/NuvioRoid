@@ -430,6 +430,85 @@ class CaptionReplayRuntimeTest {
         assertFalse(runtime.subtitlesVisible)
     }
 
+    @Test
+    fun aShortOpeningRestoresWhenTheNextSampleIsAlreadyPastTheMark() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.playbackSnapshot = runtime.playbackSnapshot.copy(positionMs = 100)
+
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+
+        val window = requireNotNull(runtime.captionReplayWindow)
+        assertEquals(100, window.restoreAtPositionMs)
+        assertEquals(0, window.seekTargetMs)
+        assertTrue(runtime.subtitlesVisible)
+
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100))
+        assertNotNull(runtime.captionReplayWindow)
+
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 250))
+        assertNull(runtime.captionReplayWindow)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(listOf(true, false), controller.visibility)
+        assertNull(PlayerTrackPreferenceStorage.load(contentId))
+    }
+
+    @Test
+    fun aForwardSampleBeforeALongRewindLandsDoesNotRestore() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_200))
+
+        assertTrue(runtime.subtitlesVisible)
+        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertFalse(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+    }
+
+    @Test
+    fun aStaleShowDuringTheWindowHidesAndStaysHidden() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        assertTrue(runtime.subtitlesVisible)
+
+        assertTrue(runtime.handlePlayerControlsEvent("subtitleVisibility", 1.0))
+
+        assertNull(runtime.captionReplayWindow)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(true, false), controller.visibility)
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertNull(runtime.captionReplayWindow)
+        assertNull(PlayerTrackPreferenceStorage.load(contentId))
+    }
+
+    @Test
+    fun aHideAfterTheWindowEndsStaysHidden() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        assertNull(runtime.captionReplayWindow)
+        assertFalse(runtime.subtitlesVisible)
+
+        assertTrue(runtime.handlePlayerControlsEvent("subtitleVisibility", 0.0))
+
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertNull(runtime.captionReplayWindow)
+    }
+
     private fun recordingController(
         tracks: List<SubtitleTrack> = listOf(
             SubtitleTrack(index = 0, id = "0", label = "Spanish", language = "es"),

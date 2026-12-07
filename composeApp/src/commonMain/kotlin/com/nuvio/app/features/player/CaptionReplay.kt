@@ -9,6 +9,15 @@ import kotlin.math.max
 /** How far a missed line is rewound. The player already seeks in 10 second steps. */
 internal const val ShortRewindMs = 10_000L
 
+/**
+ * One full-player poll at the fastest playback speed. A shorter rewind can pass its
+ * mark before the next position sample.
+ */
+internal const val CaptionReplaySampleGapMs = 1_000L
+
+/** How far the sample after a seek may sit ahead of the landing. */
+internal const val CaptionReplaySeekLeadMs = 4_000L
+
 internal data class CaptionReplayChoice(
     val builtInIndex: Int = -1,
     val addonKey: String? = null,
@@ -34,6 +43,7 @@ internal data class CaptionReplayWindow(
     val saved: CaptionReplayChoice,
     val restoreAtPositionMs: Long,
     val temporaryTrackIndex: Int,
+    val seekTargetMs: Long = 0,
     val caughtUpArmed: Boolean = false,
 )
 
@@ -76,12 +86,14 @@ internal fun planCaptionReplay(
     skipMs: Long = ShortRewindMs,
 ): CaptionReplayPlan {
     val offset = -skipMs
+    val landingMs = (positionMs + offset).coerceAtLeast(0L)
     if (active != null) {
         return CaptionReplayPlan(
             step = CaptionReplayStep.ShowCaptions,
             seekOffsetMs = offset,
             window = active.copy(
                 restoreAtPositionMs = max(active.restoreAtPositionMs, positionMs),
+                seekTargetMs = landingMs,
                 caughtUpArmed = false,
             ),
             applyTrackIndex = null,
@@ -111,7 +123,7 @@ internal fun planCaptionReplay(
         )
     }
     // Already at the start: the rewind cannot move, so there is no stretch to caption.
-    if ((positionMs + offset).coerceAtLeast(0L) >= positionMs) {
+    if (landingMs >= positionMs) {
         return CaptionReplayPlan(
             step = CaptionReplayStep.Rewind,
             seekOffsetMs = offset,
@@ -128,6 +140,7 @@ internal fun planCaptionReplay(
             saved = choice,
             restoreAtPositionMs = positionMs,
             temporaryTrackIndex = trackIndex,
+            seekTargetMs = landingMs,
         ),
         applyTrackIndex = trackIndex,
         savesPreference = false,
@@ -140,11 +153,18 @@ internal fun advanceCaptionReplay(
     positionMs: Long,
 ): CaptionReplayAdvance {
     if (!window.caughtUpArmed) {
-        // Any position strictly behind the press means the rewind landed. A later or equal
-        // snapshot has not landed yet, so playback moving forward does not end the window.
-        val landed = positionMs < window.restoreAtPositionMs
-        return if (landed) {
-            CaptionReplayAdvance(window.copy(caughtUpArmed = true), CaptionReplayTick.Keep)
+        // A position strictly behind the press means the rewind landed.
+        if (positionMs < window.restoreAtPositionMs) {
+            return CaptionReplayAdvance(window.copy(caughtUpArmed = true), CaptionReplayTick.Keep)
+        }
+        // A rewind shorter than one poll can finish before any sample lands inside it.
+        // A longer rewind still waits, so a sample taken before the seek lands does not end it.
+        val span = window.restoreAtPositionMs - window.seekTargetMs
+        val finishedBetweenSamples = span in 1L..CaptionReplaySampleGapMs &&
+            positionMs > window.restoreAtPositionMs &&
+            positionMs - window.seekTargetMs <= CaptionReplaySeekLeadMs
+        return if (finishedBetweenSamples) {
+            CaptionReplayAdvance(window = null, tick = CaptionReplayTick.Restore)
         } else {
             CaptionReplayAdvance(window, CaptionReplayTick.Keep)
         }
@@ -198,6 +218,21 @@ internal fun captionReplayLanguageTargets(
     target != SubtitleLanguageOption.NONE &&
         target != SubtitleLanguageOption.FORCED &&
         target != SubtitleLanguageOption.DEVICE
+}
+
+/**
+ * While a replay is showing, a request that repeats the current visibility is the page's
+ * stale flag. That key toggles the player. Any other request is applied as sent, including
+ * a matching value once the replay has already ended.
+ */
+internal fun nextSubtitleVisibility(
+    requestedVisible: Boolean,
+    currentVisible: Boolean,
+    replayActive: Boolean,
+): Boolean = if (replayActive && requestedVisible == currentVisible) {
+    !currentVisible
+} else {
+    requestedVisible
 }
 
 /** Captions follow a seek only when that seek is allowed to move the playhead. */

@@ -1385,6 +1385,17 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
     if (type.shouldLogPlayerControlsEvent()) {
         playerControlsLog.d { "event type=$type value=$value ${playerControlLogContext()}" }
     }
+    // Resolve visibility before the replay hook clears the window. The page can still be
+    // describing the visibility it last rendered.
+    val visibilityOverride = if (type == "subtitleVisibility") {
+        nextSubtitleVisibility(
+            requestedVisible = value != 0.0,
+            currentVisible = subtitlesVisible,
+            replayActive = captionReplayWindow != null,
+        )
+    } else {
+        null
+    }
     captionReplayBeforeSubtitleEvent(type)
     when (type) {
         "tracksChanged" -> refreshTracks()
@@ -1586,8 +1597,9 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
             attachSelectedAddonSubtitleWithAutoSync(addon.url)
         }
         "subtitleVisibility" -> {
-            subtitlesVisible = value != 0.0
-            playerController?.setSubtitleVisible(subtitlesVisible)
+            val visible = visibilityOverride ?: (value != 0.0)
+            subtitlesVisible = visible
+            playerController?.setSubtitleVisible(visible)
         }
         "subtitleDelayDelta" -> setSubtitleDelay((subtitleDelayMs + value.toInt()).coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS))
         "subtitleDelayReset" -> setSubtitleDelay(0)
