@@ -207,7 +207,8 @@ button:disabled {
   pointer-events: none;
 }
 
-.player.chrome-hidden:has(button:focus-visible, .scrub:focus-visible, .volume-slider:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible) :is(.top-gradient, .bottom-gradient, .metadata, .header-actions, .center-controls, .progress) {
+.player.chrome-hidden:has(button:focus-visible, .scrub:focus-visible, .volume-slider:focus-visible) :is(.top-gradient, .bottom-gradient, .metadata, .header-actions, .center-controls, .progress),
+.player.chrome-hidden.keyboard-focus:has(input:focus-visible, select:focus-visible, textarea:focus-visible) :is(.top-gradient, .bottom-gradient, .metadata, .header-actions, .center-controls, .progress) {
   opacity: 1;
   pointer-events: auto;
 }
@@ -3278,9 +3279,9 @@ button.panel-button:focus-visible,
 button.track-row:focus-visible,
 button:focus-visible,
 .scrub:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
+.player.keyboard-focus input:focus-visible,
+.player.keyboard-focus select:focus-visible,
+.player.keyboard-focus textarea:focus-visible {
   outline: 2px solid #f4f7fb;
   outline-offset: 2px;
   box-shadow: 0 0 0 2px #0b0c10;

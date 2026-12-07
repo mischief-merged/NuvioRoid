@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.PlatformModalBackHandler
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
@@ -406,6 +408,7 @@ internal fun WatchedCleanupDialog(
             TextButton(
                 enabled = activeSelected.isNotEmpty(),
                 onClick = { onConfirm(activeSelected) },
+                modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
             ) {
                 Text(
                     stringResource(
@@ -415,7 +418,10 @@ internal fun WatchedCleanupDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
+            ) {
                 Text(stringResource(Res.string.action_cancel))
             }
         },

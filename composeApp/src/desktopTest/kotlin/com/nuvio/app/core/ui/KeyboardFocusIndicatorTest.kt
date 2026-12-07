@@ -1,14 +1,20 @@
 package com.nuvio.app.core.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -20,11 +26,16 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.features.details.components.DetailActionButtons
+import com.nuvio.app.features.details.components.DetailSecondaryAction
 import com.nuvio.app.features.settings.SettingsNavigationRow
 import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Rule
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -142,6 +153,63 @@ class KeyboardFocusIndicatorTest {
         assertTrue(edgeOf("row").showsTwoToneFocusRing(), "settings row")
     }
 
+    @Test
+    fun the_stream_instead_button_draws_the_ring_when_the_keyboard_focuses_it() {
+        compose.setContent {
+            NuvioTheme {
+                DetailActionButtons(
+                    modifier = Modifier.width(480.dp),
+                    streamInsteadAction = DetailSecondaryAction(
+                        label = "Stream instead",
+                        icon = Icons.Filled.PlayArrow,
+                    ),
+                )
+            }
+        }
+        ControllerManager.notifyNavigationInput()
+        compose.onNodeWithText("Stream instead").requestFocus()
+        compose.waitForIdle()
+        val pixels = compose.onNodeWithText("Stream instead").captureToImage().toPixelMap()
+        assertTrue(pixels.showsTwoToneFocusRing(), "stream instead")
+    }
+
+    @Test
+    fun a_stable_ring_is_not_rebuilt_when_the_same_target_draws_again() {
+        val shape = RoundedCornerShape(12.dp)
+        var roundedOnce = 0
+        var roundedTwice = 0
+        var rectOnce = 0
+        var rectTwice = 0
+        var wider = 0
+        compose.setContent {
+            Canvas(
+                Modifier
+                    .size(120.dp)
+                    .testTag("ring"),
+            ) {
+                // One draw pass calls the indicator twice with the same geometry, then once
+                // with a different band. A second screenshot does not draw again.
+                keyboardFocusRingBuilds = 0
+                drawKeyboardFocusIndicator(shape, 3.dp)
+                roundedOnce = keyboardFocusRingBuilds
+                drawKeyboardFocusIndicator(RoundedCornerShape(12.dp), 3.dp)
+                roundedTwice = keyboardFocusRingBuilds
+                drawKeyboardFocusIndicator(RectangleShape, 3.dp)
+                rectOnce = keyboardFocusRingBuilds
+                drawKeyboardFocusIndicator(RectangleShape, 3.dp)
+                rectTwice = keyboardFocusRingBuilds
+                drawKeyboardFocusIndicator(RectangleShape, 5.dp)
+                wider = keyboardFocusRingBuilds
+            }
+        }
+        compose.onNodeWithTag("ring").captureToImage()
+        assertTrue(roundedOnce > 0, "the ring was not drawn")
+        assertEquals(roundedOnce, roundedTwice, "the same rounded ring was rebuilt")
+        assertTrue(rectOnce > roundedTwice, "the rectangle ring was not drawn")
+        assertEquals(rectOnce, rectTwice, "the same rectangle ring was rebuilt")
+        assertTrue(wider > rectTwice, "a wider band must build a new ring")
+    }
+
     private fun edgeOf(tag: String): PixelMap =
         compose.onNodeWithTag(tag).captureToImage().toPixelMap()
 }
@@ -175,6 +243,53 @@ class PlayerKeyboardFocusTest {
         assertTrue(script.contains("focusVisible: true"))
         assertTrue(script.contains("revealChromeForKeyboardFocus"))
     }
+
+    @Test
+    fun a_click_on_the_time_field_or_party_chat_does_not_leave_the_ring() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        val facts = playerFocusFacts()
+        assertEquals("PLAIN", facts["time-click"], "segment time field")
+        assertEquals("PLAIN", facts["chat-click"], "party chat")
+        assertEquals("PLAIN", facts["button-click"], "mouse click")
+        assertEquals("RING", facts["time-tab"], "keyboard")
+        assertEquals("RING", facts["play-key"], "play")
+        assertEquals("hidden", facts["chrome-before"])
+        assertEquals("shown", facts["chrome-after"], "hidden chrome")
+    }
+}
+
+private fun playerFocusFacts(): Map<String, String> {
+    val here = File("").absoluteFile
+    val app = if (File(here, "src/desktopMain/native/macos").isDirectory) here else File(here, "composeApp")
+    val page = File(app, "src/desktopMain/resources/player-ui")
+    val source = File(app, "src/desktopTest/native/PlayerKeyboardFocusProbe.mm")
+    val binary = Files.createTempFile("player-focus-", "").toFile()
+    binary.deleteOnExit()
+    val compile = ProcessBuilder(
+        listOf(
+            "xcrun", "clang++", "-std=c++17", "-fobjc-arc", "-Wno-deprecated-declarations",
+            source.absolutePath,
+            "-framework", "Cocoa",
+            "-framework", "WebKit",
+            "-o", binary.absolutePath,
+        ),
+    ).redirectErrorStream(true).start()
+    val compileLog = compile.inputStream.bufferedReader().readText()
+    assertTrue(compile.waitFor(60, TimeUnit.SECONDS), compileLog)
+    assertEquals(0, compile.exitValue(), compileLog)
+    val run = ProcessBuilder(listOf(binary.absolutePath, page.absolutePath))
+        .redirectErrorStream(true)
+        .start()
+    val output = run.inputStream.bufferedReader().readText()
+    assertTrue(run.waitFor(60, TimeUnit.SECONDS), output)
+    assertEquals(0, run.exitValue(), output)
+    return output.lineSequence()
+        .map { it.trim() }
+        .filter { it.contains('=') }
+        .associate { line ->
+            val parts = line.split('=', limit = 2)
+            parts[0] to parts[1]
+        }
 }
 
 private fun PixelMap.showsTwoToneFocusRing(): Boolean {

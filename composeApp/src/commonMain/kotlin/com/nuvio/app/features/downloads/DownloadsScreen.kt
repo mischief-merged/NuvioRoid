@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -747,15 +748,23 @@ internal fun DownloadsScreenContent(
             title = { Text(stringResource(Res.string.downloads_locate_confirm_title)) },
             text = { Text(stringResource(Res.string.downloads_locate_confirm_body, item.nameForLabels(), path)) },
             confirmButton = {
-                TextButton(onClick = {
-                    locatePick = null
-                    locateScope.launch {
-                        val ok = withContext(Dispatchers.Default) { folders.adoptFile(item, path) }
-                        NuvioToastController.show(if (ok) adopted else refused)
-                    }
-                }) { Text(stringResource(Res.string.downloads_locate_confirm)) }
+                TextButton(
+                    onClick = {
+                        locatePick = null
+                        locateScope.launch {
+                            val ok = withContext(Dispatchers.Default) { folders.adoptFile(item, path) }
+                            NuvioToastController.show(if (ok) adopted else refused)
+                        }
+                    },
+                    modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
+                ) { Text(stringResource(Res.string.downloads_locate_confirm)) }
             },
-            dismissButton = { TextButton(onClick = { locatePick = null }) { Text(stringResource(Res.string.action_cancel)) } },
+            dismissButton = {
+                TextButton(
+                    onClick = { locatePick = null },
+                    modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
+                ) { Text(stringResource(Res.string.action_cancel)) }
+            },
         )
     }
     chooseLocationFor?.let { waiting ->

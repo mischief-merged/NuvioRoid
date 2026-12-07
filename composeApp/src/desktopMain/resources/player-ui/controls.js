@@ -3517,6 +3517,9 @@ const clearPressedButton = () => {
 };
 
 document.addEventListener("pointerdown", event => {
+  // A click focuses text fields with :focus-visible. Clear keyboard modality first,
+  // including the extra mouse buttons, so the ring cannot survive a dropped pointerup.
+  root.classList.remove("keyboard-focus");
   if (event.button === 3) {
     showCommandToast("seekBack");
     send("seekBack", 0);
@@ -4723,6 +4726,11 @@ document.addEventListener("keyup", event => {
 const isSkipPromptShown = () =>
   Boolean(skipPrompt && skipPrompt.classList.contains("visible")) ||
   Boolean(state.skipPromptVisible && !state.skipPromptDismissed && !skipPromptAutoHidden);
+
+// Capture runs before any key handler returns early, so Tab arms the ring before focus moves.
+document.addEventListener("keydown", () => {
+  root.classList.add("keyboard-focus");
+}, true);
 
 document.addEventListener("keydown", event => {
   if (state.isInMiniPlayer) return;
