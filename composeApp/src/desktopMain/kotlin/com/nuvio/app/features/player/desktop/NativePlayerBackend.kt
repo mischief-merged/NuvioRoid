@@ -179,6 +179,8 @@ internal interface NativePlayerBackend {
     fun setResizeMode(handle: Long, mode: Int)
     fun durationMs(handle: Long): Long
     fun positionMs(handle: Long): Long
+    /** Position and the seek serial that was current for that read. Default serial 0 means the backend has no seek cache. */
+    fun positionSample(handle: Long): LongArray = longArrayOf(positionMs(handle), 0L)
     fun bufferedPositionMs(handle: Long): Long
     fun isLoading(handle: Long): Boolean
     fun isEnded(handle: Long): Boolean
@@ -419,6 +421,7 @@ internal object RealNativePlayerBackend : NativePlayerBackend {
     override fun setResizeMode(handle: Long, mode: Int) = NativePlayerBridge.setResizeMode(handle, mode)
     override fun durationMs(handle: Long): Long = NativePlayerBridge.durationMs(handle)
     override fun positionMs(handle: Long): Long = NativePlayerBridge.positionMs(handle)
+    override fun positionSample(handle: Long): LongArray = NativePlayerBridge.positionSample(handle)
     override fun bufferedPositionMs(handle: Long): Long = NativePlayerBridge.bufferedPositionMs(handle)
     override fun isLoading(handle: Long): Boolean = NativePlayerBridge.isLoading(handle)
     override fun isEnded(handle: Long): Boolean = NativePlayerBridge.isEnded(handle)

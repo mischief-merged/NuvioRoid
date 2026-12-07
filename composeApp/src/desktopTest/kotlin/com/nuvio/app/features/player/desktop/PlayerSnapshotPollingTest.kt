@@ -14,9 +14,9 @@ class PlayerSnapshotPollingTest {
     fun native_snapshot_reads_run_off_the_window_thread() = runBlocking {
         var readOnWindow = false
         val backend = object : NativePlayerBackend by NoOpNativePlayerBackend {
-            override fun positionMs(handle: Long): Long {
+            override fun positionSample(handle: Long): LongArray {
                 readOnWindow = SwingUtilities.isEventDispatchThread()
-                return 250L
+                return longArrayOf(250L, 0L)
             }
         }
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
@@ -37,10 +37,10 @@ class PlayerSnapshotPollingTest {
         val finish = CountDownLatch(1)
         val disposed = CountDownLatch(1)
         val backend = object : NativePlayerBackend by NoOpNativePlayerBackend {
-            override fun positionMs(handle: Long): Long {
+            override fun positionSample(handle: Long): LongArray {
                 entered.countDown()
                 finish.await(5, TimeUnit.SECONDS)
-                return 250L
+                return longArrayOf(250L, 0L)
             }
         }
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,

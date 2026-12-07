@@ -4997,26 +4997,7 @@ document.addEventListener("keydown", event => {
   }
   if (event.code === "KeyV") {
     event.preventDefault();
-    const isOff = !normalizeTracks(state.subtitleTracks).some(t => t.selected);
-    if (subtitlesHidden && !isOff) {
-      showHiddenSubtitles();
-    } else if (isOff) {
-      if (window.lastActiveSubtitle) {
-        if (window.lastActiveSubtitle.kind === "builtIn") send("selectBuiltInSubtitleTrack", window.lastActiveSubtitle.index);
-        else send("selectAddonSubtitle", window.lastActiveSubtitle.index);
-      } else {
-        const options = subtitleSelectionOptions();
-        if (options.length > 0) {
-          if (options[0].kind === "builtIn") send("selectBuiltInSubtitleTrack", options[0].index);
-          else send("selectAddonSubtitle", options[0].index);
-        } else if (state.subtitleTracks && state.subtitleTracks.length > 0) {
-          send("selectBuiltInSubtitleTrack", state.subtitleTracks[0].index);
-        }
-      }
-    } else {
-      subtitlesHidden = true;
-      send("subtitleVisibility", 0);
-    }
+    send("toggleSubtitles", 0);
     return;
   }
   if (event.code === "KeyG") {

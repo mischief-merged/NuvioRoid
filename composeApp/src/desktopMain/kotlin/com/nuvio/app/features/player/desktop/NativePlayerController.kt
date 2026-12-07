@@ -1384,16 +1384,18 @@ internal class NativePlayerController(
                 val isEnded = backend.isEnded(current)
                 refreshVideoSize(current, includeVideoSize)
                 val videoSize = lastKnownVideoSize
+                val sample = backend.positionSample(current)
                 PlayerPlaybackSnapshot(
                     isLoading = isLoading,
                     isPlaying = !backend.isPaused(current) && !isLoading && !isEnded,
                     isEnded = isEnded,
                     durationMs = backend.durationMs(current),
-                    positionMs = backend.positionMs(current),
+                    positionMs = sample.getOrElse(0) { 0L },
                     bufferedPositionMs = backend.bufferedPositionMs(current),
                     playbackSpeed = backend.speed(current),
                     videoWidth = videoSize.width,
                     videoHeight = videoSize.height,
+                    seekSerial = sample.getOrElse(1) { 0L },
                 )
             }
         }.getOrNull() ?: PlayerPlaybackSnapshot(isLoading = true)

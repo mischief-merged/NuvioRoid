@@ -55,10 +55,10 @@ class CaptionReplayRuntimeTest {
         assertEquals(4, runtime.selectedSubtitleIndex)
         assertNotNull(runtime.captionReplayWindow)
 
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
+        runtime.landedSample(90_000)
         assertTrue(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
 
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        runtime.landedSample(100_000)
         assertNull(runtime.captionReplayWindow)
         assertEquals(-1, runtime.selectedSubtitleIndex)
         assertFalse(runtime.subtitlesVisible)
@@ -89,8 +89,8 @@ class CaptionReplayRuntimeTest {
         assertEquals(0, requireNotNull(runtime.captionReplayWindow).saved.builtInIndex)
         assertFalse(runtime.captionReplayWindow!!.saved.visible)
 
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        runtime.landedSample(90_000)
+        runtime.landedSample(100_000)
         assertNull(runtime.captionReplayWindow)
         assertEquals(0, runtime.selectedSubtitleIndex)
         assertFalse(runtime.subtitlesVisible)
@@ -152,7 +152,7 @@ class CaptionReplayRuntimeTest {
 
         runtime.replayMissedLineWithCaptions()
         runtime.seekProgressSyncJob?.cancel()
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
+        runtime.landedSample(90_000)
         runtime.replayMissedLineWithCaptions()
         runtime.seekProgressSyncJob?.cancel()
 
@@ -164,8 +164,8 @@ class CaptionReplayRuntimeTest {
         assertFalse(window.caughtUpArmed)
         assertEquals(4, runtime.selectedSubtitleIndex)
 
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        runtime.landedSample(90_000)
+        runtime.landedSample(100_000)
         assertNull(runtime.captionReplayWindow)
         assertEquals(-1, runtime.selectedSubtitleIndex)
         assertFalse(runtime.subtitlesVisible)
@@ -318,8 +318,8 @@ class CaptionReplayRuntimeTest {
         assertEquals(addon.selectionKey, saved.addonKey)
         assertFalse(saved.visible)
 
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        runtime.landedSample(90_000)
+        runtime.landedSample(100_000)
 
         assertNull(runtime.captionReplayWindow)
         assertTrue(runtime.useCustomSubtitles)
@@ -361,8 +361,8 @@ class CaptionReplayRuntimeTest {
 
         runtime.replayMissedLineWithCaptions()
         runtime.seekProgressSyncJob?.cancel()
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        runtime.landedSample(90_000)
+        runtime.landedSample(100_000)
 
         assertEquals(listOf(0, 7), controller.subtitleSelections)
         assertTrue(controller.externalClears.isEmpty())
@@ -448,6 +448,10 @@ class CaptionReplayRuntimeTest {
         assertNotNull(runtime.captionReplayWindow)
 
         runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 250))
+        assertNotNull(runtime.captionReplayWindow)
+        assertTrue(runtime.subtitlesVisible)
+
+        runtime.landedSample(250)
         assertNull(runtime.captionReplayWindow)
         assertEquals(-1, runtime.selectedSubtitleIndex)
         assertFalse(runtime.subtitlesVisible)
@@ -467,6 +471,11 @@ class CaptionReplayRuntimeTest {
         assertTrue(runtime.subtitlesVisible)
         assertEquals(4, runtime.selectedSubtitleIndex)
         assertFalse(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+
+        runtime.landedSample(100_200)
+        assertFalse(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+        runtime.landedSample(90_000)
+        assertTrue(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
     }
 
     @Test
@@ -497,8 +506,8 @@ class CaptionReplayRuntimeTest {
         val runtime = runtime(controller)
         runtime.replayMissedLineWithCaptions()
         runtime.seekProgressSyncJob?.cancel()
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
-        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        runtime.landedSample(90_000)
+        runtime.landedSample(100_000)
         assertNull(runtime.captionReplayWindow)
         assertFalse(runtime.subtitlesVisible)
 
@@ -507,6 +516,79 @@ class CaptionReplayRuntimeTest {
         assertFalse(runtime.subtitlesVisible)
         assertEquals(-1, runtime.selectedSubtitleIndex)
         assertNull(runtime.captionReplayWindow)
+    }
+
+    @Test
+    fun aSampleAheadOfAShortPressDoesNotRestoreUntilTheSeekLands() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.playbackSnapshot = runtime.playbackSnapshot.copy(positionMs = 600)
+
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        assertTrue(runtime.subtitlesVisible)
+
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 700))
+        assertNotNull(runtime.captionReplayWindow)
+        assertTrue(runtime.subtitlesVisible)
+        assertEquals(4, runtime.selectedSubtitleIndex)
+
+        runtime.landedSample(0)
+        assertTrue(requireNotNull(runtime.captionReplayWindow).caughtUpArmed)
+        assertTrue(runtime.subtitlesVisible)
+
+        runtime.landedSample(600)
+        assertNull(runtime.captionReplayWindow)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertNull(PlayerTrackPreferenceStorage.load(contentId))
+        assertTrue(controller.subtitleUrls.isEmpty())
+    }
+
+    @Test
+    fun aToggleDuringReplayFromOffHidesWithoutSavingTheTrack() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        assertTrue(runtime.subtitlesVisible)
+        assertEquals(-1, requireNotNull(runtime.captionReplayWindow).saved.builtInIndex)
+
+        assertTrue(runtime.handlePlayerControlsEvent("toggleSubtitles", 0.0))
+
+        assertNull(runtime.captionReplayWindow)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(4), controller.subtitleSelections)
+        assertEquals(listOf(true, false), controller.visibility)
+        runtime.landedSample(90_000)
+        runtime.landedSample(100_000)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertNull(PlayerTrackPreferenceStorage.load(contentId))
+        assertTrue(controller.subtitleUrls.isEmpty())
+    }
+
+    @Test
+    fun aToggleWhileOffSelectsATrackAndSavesIt() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+
+        assertTrue(runtime.handlePlayerControlsEvent("toggleSubtitles", 0.0))
+
+        assertEquals(4, runtime.selectedSubtitleIndex)
+        assertTrue(runtime.subtitlesVisible)
+        assertEquals(listOf(4), controller.subtitleSelections)
+        val stored = PlayerTrackPreferenceStorage.load(contentId)
+        assertEquals(PersistedSubtitleSelectionType.INTERNAL, stored?.subtitleType)
+        assertEquals("en", stored?.subtitleLanguage)
+        assertNull(runtime.captionReplayWindow)
+    }
+
+    private fun PlayerScreenRuntime.landedSample(positionMs: Long) {
+        val baseline = captionReplayWindow?.seekSerialAtPress ?: playbackSnapshot.seekSerial
+        val serial = maxOf(playbackSnapshot.seekSerial, baseline + 1)
+        updatePlaybackSnapshot(playbackSnapshot.copy(positionMs = positionMs, seekSerial = serial))
     }
 
     private fun recordingController(

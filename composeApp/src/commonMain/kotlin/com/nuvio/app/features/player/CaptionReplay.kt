@@ -41,6 +41,8 @@ internal data class CaptionReplayWindow(
     val restoreAtPositionMs: Long,
     val temporaryTrackIndex: Int,
     val seekTargetMs: Long = 0,
+    /** The position cache's seek serial when this press was issued. A later sample has landed only after it increases. */
+    val seekSerialAtPress: Long = 0,
     val caughtUpArmed: Boolean = false,
 )
 
@@ -148,15 +150,21 @@ internal fun planCaptionReplay(
 internal fun advanceCaptionReplay(
     window: CaptionReplayWindow,
     positionMs: Long,
+    seekSerial: Long = window.seekSerialAtPress,
 ): CaptionReplayAdvance {
+    // A snapshot read before the seek writes the cache can already be ahead of the press.
+    // That sample is not catch-up. Wait until the cache serial moves.
+    if (seekSerial <= window.seekSerialAtPress) {
+        return CaptionReplayAdvance(window, CaptionReplayTick.Keep)
+    }
     if (!window.caughtUpArmed) {
-        // A position strictly behind the press means the rewind landed.
+        // A position strictly behind the press means the rewind landed inside the stretch.
         if (positionMs < window.restoreAtPositionMs) {
             return CaptionReplayAdvance(window.copy(caughtUpArmed = true), CaptionReplayTick.Keep)
         }
         // A rewind shorter than one poll can finish before any sample lands inside it.
-        // Any later sample is farther on, so it restores too. A longer rewind still waits,
-        // and a sample taken before that seek lands does not end it.
+        // Once the seek is in the cache, a sample already past the press restores.
+        // A longer rewind still waits for a sample behind the press.
         val span = window.restoreAtPositionMs - window.seekTargetMs
         val finishedBetweenSamples = span in 1L..CaptionReplaySampleGapMs &&
             positionMs > window.restoreAtPositionMs
@@ -217,6 +225,27 @@ internal fun captionReplayLanguageTargets(
         target != SubtitleLanguageOption.DEVICE
 }
 
+internal enum class SubtitleToggle {
+    Hide,
+    Show,
+    SelectTrack,
+}
+
+/**
+ * V toggles what the player is showing. A replay that has already turned captions on
+ * hides, including when the page still believes no track is selected. Selecting a track
+ * is only for a player that is fully off.
+ */
+internal fun nextSubtitleToggle(
+    replayActive: Boolean,
+    visible: Boolean,
+    trackSelected: Boolean,
+): SubtitleToggle = when {
+    replayActive || (visible && trackSelected) -> SubtitleToggle.Hide
+    trackSelected -> SubtitleToggle.Show
+    else -> SubtitleToggle.SelectTrack
+}
+
 /**
  * While a replay is showing, a request that repeats the current visibility is the page's
  * stale flag. That key toggles the player. Any other request is applied as sent, including
@@ -265,7 +294,7 @@ internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
     if (trackIndex != null) {
         applyTemporaryCaptionTrack(trackIndex)
     }
-    captionReplayWindow = plan.window
+    captionReplayWindow = plan.window?.copy(seekSerialAtPress = playbackSnapshot.seekSerial)
     captionReplayHolding = plan.window != null
     if (plan.announceNoCaptions) {
         showCaptionReplayNotice(captionReplayNoCaptionsText)
@@ -297,7 +326,7 @@ internal fun PlayerScreenRuntime.noteUserSeekEndsCaptionReplay() {
 
 internal fun PlayerScreenRuntime.advanceCaptionReplayFromPosition(positionMs: Long) {
     val window = captionReplayWindow ?: return
-    val advance = advanceCaptionReplay(window, positionMs)
+    val advance = advanceCaptionReplay(window, positionMs, playbackSnapshot.seekSerial)
     captionReplayWindow = advance.window
     if (advance.tick == CaptionReplayTick.Restore) {
         captionReplayHolding = true

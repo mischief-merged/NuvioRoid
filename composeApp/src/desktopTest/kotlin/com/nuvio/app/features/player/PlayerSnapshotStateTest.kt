@@ -27,6 +27,13 @@ class PlayerSnapshotStateTest {
             assertEquals(chrome, state.chrome)
             assertEquals(250L, state.snapshot.positionMs)
             assertEquals(5_000L, state.snapshot.bufferedPositionMs)
+            state.snapshot = state.snapshot.copy(seekSerial = 3L)
+            Snapshot.sendApplyNotifications()
+            assertEquals(2, timelineChanges)
+            assertEquals(0, chromeChanges)
+            assertEquals(0, chromeSampleChanges)
+            assertEquals(0L, state.chrome.seekSerial)
+            assertEquals(3L, state.snapshot.seekSerial)
         } finally {
             observer.stop()
             observer.clear()

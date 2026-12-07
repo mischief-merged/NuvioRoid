@@ -211,6 +211,7 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (void)setResizeMode:(int)mode;
 - (long long)durationMs;
 - (long long)positionMs;
+- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial;
 - (long long)bufferedPositionMs;
 - (BOOL)isLoading;
 - (BOOL)isEnded;
@@ -1356,6 +1357,7 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     std::mutex _cachedPositionLock;
     double _cachedPositionStamp;
     uint64_t _cachedPositionGeneration;
+    uint64_t _cachedSeekSerial;
     std::atomic<double> _cachedCacheAheadSeconds;
     std::atomic<double> _cachedSpeed;
     std::atomic_bool _cachedPaused;
@@ -2695,7 +2697,7 @@ static char kPlayerUiQueueKey;
     std::string seconds = std::to_string(targetSeconds);
     const char *command[] = {"seek", seconds.c_str(), "absolute+exact", NULL};
     mpv_command_async(_mpv, 0, command);
-    [self storeCachedPosition:targetSeconds at:CACurrentMediaTime()];
+    [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime()];
     _nowPlayingMetadataDirty = YES;
     [self updateNowPlayingWithTitle:@""
                            duration:_cachedDurationSeconds.load()
@@ -2716,7 +2718,7 @@ static char kPlayerUiQueueKey;
     std::string seconds = std::to_string((double)offsetMs / 1000.0);
     const char *command[] = {"seek", seconds.c_str(), "relative+exact", NULL};
     mpv_command_async(_mpv, 0, command);
-    [self storeCachedPosition:targetSeconds at:CACurrentMediaTime()];
+    [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime()];
     _nowPlayingMetadataDirty = YES;
     [self updateNowPlayingWithTitle:@""
                            duration:duration
@@ -3025,7 +3027,35 @@ static constexpr uint64_t kObserveAoUserdata = 2;
 }
 
 - (long long)positionMs {
-    return (long long)llround(fmax([self estimatedPositionSeconds], 0.0) * 1000.0);
+    return [self positionMsForSeekSerial:NULL];
+}
+
+- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial {
+    double position = 0.0;
+    double stamp = 0.0;
+    uint64_t serial = 0;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        position = _cachedPositionSeconds.load();
+        stamp = _cachedPositionStamp;
+        serial = _cachedSeekSerial;
+    }
+    if (!_cachedPaused.load() && !_cachedLoading.load() && !_cachedEnded.load()) {
+        double maxLead = fmax(_activeSyncTimerInterval.load() * 1.25, 1.0);
+        position += fmin(fmax(CACurrentMediaTime() - stamp, 0.0), maxLead) * _cachedSpeed.load();
+    }
+    double duration = _cachedDurationSeconds.load();
+    if (duration > 0.0) position = fmin(position, duration);
+    if (seekSerial != NULL) *seekSerial = serial;
+    return (long long)llround(fmax(position, 0.0) * 1000.0);
+}
+
+- (void)storeCachedSeekTarget:(double)seconds at:(double)stamp {
+    std::lock_guard<std::mutex> guard(_cachedPositionLock);
+    _cachedPositionSeconds.store(std::isfinite(seconds) ? fmax(seconds, 0.0) : 0.0);
+    _cachedPositionStamp = stamp;
+    _cachedPositionGeneration += 1;
+    _cachedSeekSerial += 1;
 }
 
 - (void)storeCachedPosition:(double)seconds at:(double)stamp {
@@ -4831,6 +4861,23 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionMs(
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player positionMs];
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionSample(
+    JNIEnv *env,
+    jobject /* bridge */,
+    jlong handle
+) {
+    if (handle == 0 || env == nullptr) return nullptr;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    uint64_t serial = 0;
+    jlong position = [player positionMsForSeekSerial:&serial];
+    jlongArray array = env->NewLongArray(2);
+    if (array == nullptr) return nullptr;
+    jlong values[2] = { position, (jlong)serial };
+    env->SetLongArrayRegion(array, 0, 2, values);
+    return array;
 }
 
 extern "C" JNIEXPORT jlong JNICALL

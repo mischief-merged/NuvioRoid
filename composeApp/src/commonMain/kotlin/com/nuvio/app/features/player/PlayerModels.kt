@@ -308,6 +308,8 @@ data class PlayerPlaybackSnapshot(
     val playbackSpeed: Float = 1f,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    /** Bumps when a seek writes the cached playhead. A sample from before that write stays at the old value. */
+    val seekSerial: Long = 0,
 )
 
 data class PlayerNowPlayingInfo(

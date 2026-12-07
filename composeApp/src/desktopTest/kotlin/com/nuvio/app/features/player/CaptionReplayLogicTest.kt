@@ -4,6 +4,7 @@ import com.nuvio.app.features.party.OwnSeek
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -49,15 +50,15 @@ class CaptionReplayLogicTest {
         assertFalse(plan.savesPreference)
         assertFalse(window.caughtUpArmed)
 
-        val stillThere = advanceCaptionReplay(window, 100_000)
+        val stillThere = landed(window, 100_000)
         assertEquals(CaptionReplayTick.Keep, stillThere.tick)
         assertFalse(requireNotNull(stillThere.window).caughtUpArmed)
 
-        val armed = advanceCaptionReplay(requireNotNull(stillThere.window), 90_000)
+        val armed = landed(stillThere.window, 90_000)
         assertEquals(CaptionReplayTick.Keep, armed.tick)
         assertTrue(requireNotNull(armed.window).caughtUpArmed)
 
-        val restored = advanceCaptionReplay(requireNotNull(armed.window), 100_000)
+        val restored = landed(armed.window, 100_000)
         assertEquals(CaptionReplayTick.Restore, restored.tick)
         assertNull(restored.window)
         val end = endCaptionReplayWindow(armed.window, restore = true)
@@ -200,10 +201,13 @@ class CaptionReplayLogicTest {
             preferredTargets = listOf("en"),
             active = null,
         )
-        val armed = advanceCaptionReplay(requireNotNull(plan.window), 0)
+        val beforeTheSeek = advanceCaptionReplay(requireNotNull(plan.window), 250)
+        assertEquals(CaptionReplayTick.Keep, beforeTheSeek.tick)
+        assertFalse(requireNotNull(beforeTheSeek.window).caughtUpArmed)
+        val armed = landed(plan.window, 0)
         assertEquals(CaptionReplayTick.Keep, armed.tick)
         assertTrue(requireNotNull(armed.window).caughtUpArmed)
-        val restored = advanceCaptionReplay(armed.window, 200)
+        val restored = landed(armed.window, 200)
         assertEquals(CaptionReplayTick.Restore, restored.tick)
         assertNull(restored.window)
     }
@@ -253,10 +257,13 @@ class CaptionReplayLogicTest {
         val samePlace = advanceCaptionReplay(window, 200)
         assertEquals(CaptionReplayTick.Keep, samePlace.tick)
         assertFalse(requireNotNull(samePlace.window).caughtUpArmed)
-        val armed = advanceCaptionReplay(window, 40)
+        val landedSamePlace = landed(window, 200)
+        assertEquals(CaptionReplayTick.Keep, landedSamePlace.tick)
+        assertFalse(requireNotNull(landedSamePlace.window).caughtUpArmed)
+        val armed = landed(window, 40)
         assertEquals(CaptionReplayTick.Keep, armed.tick)
         assertTrue(requireNotNull(armed.window).caughtUpArmed)
-        val restored = advanceCaptionReplay(armed.window, 200)
+        val restored = landed(armed.window, 200)
         assertEquals(CaptionReplayTick.Restore, restored.tick)
         assertNull(restored.window)
     }
@@ -276,13 +283,40 @@ class CaptionReplayLogicTest {
         val samePlace = advanceCaptionReplay(window, 100)
         assertEquals(CaptionReplayTick.Keep, samePlace.tick)
         assertFalse(requireNotNull(samePlace.window).caughtUpArmed)
-        val past = advanceCaptionReplay(window, 250)
+        val beforeTheSeek = advanceCaptionReplay(window, 250)
+        assertEquals(CaptionReplayTick.Keep, beforeTheSeek.tick)
+        assertNotNull(beforeTheSeek.window)
+        val past = landed(window, 250)
         assertEquals(CaptionReplayTick.Restore, past.tick)
         assertNull(past.window)
 
-        val farPast = advanceCaptionReplay(window, 20_000)
+        val farBeforeTheSeek = advanceCaptionReplay(window, 20_000)
+        assertEquals(CaptionReplayTick.Keep, farBeforeTheSeek.tick)
+        val farPast = landed(window, 20_000)
         assertEquals(CaptionReplayTick.Restore, farPast.tick)
         assertNull(farPast.window)
+    }
+
+    @Test
+    fun aSampleAheadOfThePressWaitsUntilTheSeekLands() {
+        val window = requireNotNull(
+            planCaptionReplay(
+                positionMs = 600,
+                choice = off,
+                tracks = listOf(english),
+                preferredTargets = listOf("en"),
+                active = null,
+            ).window,
+        )
+        val early = advanceCaptionReplay(window, 700)
+        assertEquals(CaptionReplayTick.Keep, early.tick)
+        assertFalse(requireNotNull(early.window).caughtUpArmed)
+        val atTheLanding = landed(window, 0)
+        assertEquals(CaptionReplayTick.Keep, atTheLanding.tick)
+        assertTrue(requireNotNull(atTheLanding.window).caughtUpArmed)
+        val restored = landed(atTheLanding.window, 600)
+        assertEquals(CaptionReplayTick.Restore, restored.tick)
+        assertNull(restored.window)
     }
 
     @Test
@@ -299,6 +333,10 @@ class CaptionReplayLogicTest {
         val ahead = advanceCaptionReplay(window, 100_200)
         assertEquals(CaptionReplayTick.Keep, ahead.tick)
         assertFalse(requireNotNull(ahead.window).caughtUpArmed)
+        val landedAhead = landed(window, 100_200)
+        assertEquals(CaptionReplayTick.Keep, landedAhead.tick)
+        assertFalse(requireNotNull(landedAhead.window).caughtUpArmed)
+        assertTrue(requireNotNull(landed(window, 90_000).window).caughtUpArmed)
     }
 
     @Test
@@ -314,6 +352,10 @@ class CaptionReplayLogicTest {
         )
         assertEquals(
             CaptionReplayTick.Restore,
+            landed(justInside, CaptionReplaySampleGapMs + 250).tick,
+        )
+        assertEquals(
+            CaptionReplayTick.Keep,
             advanceCaptionReplay(justInside, CaptionReplaySampleGapMs + 250).tick,
         )
 
@@ -326,10 +368,10 @@ class CaptionReplayLogicTest {
                 active = null,
             ).window,
         )
-        val ahead = advanceCaptionReplay(justOutside, CaptionReplaySampleGapMs + 1 + 250)
+        val ahead = landed(justOutside, CaptionReplaySampleGapMs + 1 + 250)
         assertEquals(CaptionReplayTick.Keep, ahead.tick)
         assertFalse(requireNotNull(ahead.window).caughtUpArmed)
-        assertTrue(requireNotNull(advanceCaptionReplay(justOutside, 0).window).caughtUpArmed)
+        assertTrue(requireNotNull(landed(justOutside, 0).window).caughtUpArmed)
     }
 
     @Test
@@ -343,6 +385,16 @@ class CaptionReplayLogicTest {
     }
 
     @Test
+    fun aReplayToggleHidesEvenWhenThePageStillThinksCaptionsAreOff() {
+        assertEquals(SubtitleToggle.Hide, nextSubtitleToggle(replayActive = true, visible = true, trackSelected = true))
+        assertEquals(SubtitleToggle.Hide, nextSubtitleToggle(replayActive = true, visible = true, trackSelected = false))
+        assertEquals(SubtitleToggle.Hide, nextSubtitleToggle(replayActive = false, visible = true, trackSelected = true))
+        assertEquals(SubtitleToggle.Show, nextSubtitleToggle(replayActive = false, visible = false, trackSelected = true))
+        assertEquals(SubtitleToggle.SelectTrack, nextSubtitleToggle(replayActive = false, visible = false, trackSelected = false))
+        assertEquals(SubtitleToggle.SelectTrack, nextSubtitleToggle(replayActive = false, visible = true, trackSelected = false))
+    }
+
+    @Test
     fun everyPlanRefusesToSaveTheTemporaryChoice() {
         val plans = listOf(
             planCaptionReplay(100_000, off, listOf(english), listOf("en"), null),
@@ -350,5 +402,10 @@ class CaptionReplayLogicTest {
             planCaptionReplay(100_000, off, emptyList(), listOf("en"), null),
         )
         assertTrue(plans.all { !it.savesPreference })
+    }
+
+    private fun landed(window: CaptionReplayWindow?, positionMs: Long): CaptionReplayAdvance {
+        val current = requireNotNull(window)
+        return advanceCaptionReplay(current, positionMs, seekSerial = current.seekSerialAtPress + 1)
     }
 }

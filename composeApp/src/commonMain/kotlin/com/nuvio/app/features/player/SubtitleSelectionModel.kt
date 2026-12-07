@@ -98,6 +98,31 @@ internal fun buildSubtitleLanguageItems(
         sortedEntries.map { SubtitleLanguageItem(it.key, it.value) }
 }
 
+/**
+ * The first subtitle V would turn on when nothing is selected. Language order matches the
+ * controls list, and a track that the list filtered out still falls back to the first embedded track.
+ */
+internal fun firstSubtitleToggleSelection(
+    tracks: List<SubtitleTrack>,
+    addons: List<AddonSubtitle>,
+    preferredLanguage: String,
+    secondaryPreferredLanguage: String?,
+    showOnlyPreferredLanguages: Boolean,
+): SubtitleSelectionOption? {
+    val languages = buildSubtitleLanguageItems(
+        subtitleTracks = tracks,
+        addonSubtitles = addons,
+        preferredLanguage = preferredLanguage,
+        secondaryPreferredLanguage = secondaryPreferredLanguage,
+        showOnlyPreferredLanguages = showOnlyPreferredLanguages,
+        selectedLanguageKey = SubtitleOffLanguageKey,
+    )
+    languages.firstNotNullOfOrNull { language ->
+        buildSubtitleSelectionOptions(language.key, tracks, addons).firstOrNull()
+    }?.let { return it }
+    return tracks.firstOrNull()?.let(SubtitleSelectionOption::BuiltIn)
+}
+
 internal fun buildSubtitleSelectionOptions(
     languageKey: String,
     subtitleTracks: List<SubtitleTrack>,

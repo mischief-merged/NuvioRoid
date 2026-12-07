@@ -152,6 +152,7 @@ internal object NativePlayerBridge {
     external fun setResizeMode(handle: Long, mode: Int)
     external fun durationMs(handle: Long): Long
     external fun positionMs(handle: Long): Long
+    external fun positionSample(handle: Long): LongArray
     external fun bufferedPositionMs(handle: Long): Long
     external fun isLoading(handle: Long): Boolean
     external fun isEnded(handle: Long): Boolean

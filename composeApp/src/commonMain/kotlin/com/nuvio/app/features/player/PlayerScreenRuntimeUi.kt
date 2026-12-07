@@ -1381,6 +1381,80 @@ private fun PlayerScreenRuntime.seekAfterDeclinedDownload(offsetMs: Long) {
     }
 }
 
+private fun PlayerScreenRuntime.selectBuiltInSubtitleFromControls(index: Int) {
+    val wasCustom = useCustomSubtitles
+    playerControlsLog.d {
+        "selectBuiltInSubtitleTrack index=$index wasCustom=$wasCustom tracks=${subtitleTracks.size} ${playerControlLogContext()}"
+    }
+    isUserExplicitSubtitleSelection = true
+    preferredSubtitleSelectionApplied = true
+    selectedSubtitleIndex = index
+    selectedAddonSubtitleId = null
+    useCustomSubtitles = false
+    subtitlesVisible = index >= 0
+    playerController?.setSubtitleVisible(subtitlesVisible)
+    persistInternalSubtitlePreference(subtitleTracks.firstOrNull { it.index == index })
+    if (wasCustom) {
+        playerController?.clearExternalSubtitleAndSelect(index)
+    } else {
+        playerController?.selectSubtitleTrack(index)
+    }
+}
+
+private fun PlayerScreenRuntime.selectAddonSubtitleFromControls(index: Int) {
+    val addon = visibleAddonSubtitles.getOrNull(index) ?: return
+    playerControlsLog.d {
+        "selectAddonSubtitle index=$index addonId=${addon.id} language=${addon.language} ${playerControlLogContext()}"
+    }
+    isUserExplicitSubtitleSelection = true
+    selectedAddonSubtitleId = addon.selectionKey
+    selectedSubtitleIndex = -1
+    useCustomSubtitles = true
+    preferredSubtitleSelectionApplied = true
+    subtitlesVisible = true
+    playerController?.setSubtitleVisible(true)
+    persistAddonSubtitlePreference(addon)
+    attachSelectedAddonSubtitleWithAutoSync(addon.url)
+}
+
+private fun PlayerScreenRuntime.applyRuntimeSubtitleToggle() {
+    val trackSelected = selectedSubtitleIndex >= 0 || !selectedAddonSubtitleId.isNullOrBlank()
+    when (
+        nextSubtitleToggle(
+            replayActive = captionReplayWindow != null,
+            visible = subtitlesVisible,
+            trackSelected = trackSelected,
+        )
+    ) {
+        SubtitleToggle.Hide -> {
+            if (captionReplayWindow != null) endCaptionReplay(restore = false)
+            subtitlesVisible = false
+            playerController?.setSubtitleVisible(false)
+        }
+        SubtitleToggle.Show -> {
+            if (captionReplayWindow != null) endCaptionReplay(restore = false)
+            subtitlesVisible = true
+            playerController?.setSubtitleVisible(true)
+        }
+        SubtitleToggle.SelectTrack -> {
+            when (
+                val option = firstSubtitleToggleSelection(
+                    tracks = subtitleTracks,
+                    addons = visibleAddonSubtitles,
+                    preferredLanguage = playerSettingsUiState.preferredSubtitleLanguage,
+                    secondaryPreferredLanguage = playerSettingsUiState.secondaryPreferredSubtitleLanguage,
+                    showOnlyPreferredLanguages = subtitleStyle.showOnlyPreferredLanguages,
+                )
+            ) {
+                is SubtitleSelectionOption.BuiltIn -> selectBuiltInSubtitleFromControls(option.track.index)
+                is SubtitleSelectionOption.Addon ->
+                    selectAddonSubtitleFromControls(visibleAddonSubtitles.indexOf(option.subtitle))
+                null -> Unit
+            }
+        }
+    }
+}
+
 internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: Double): Boolean {
     if (type.shouldLogPlayerControlsEvent()) {
         playerControlsLog.d { "event type=$type value=$value ${playerControlLogContext()}" }
@@ -1545,26 +1619,8 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
                 else -> SubtitleTab.BuiltIn
             }
         }
-        "selectBuiltInSubtitleTrack" -> {
-            val index = value.toInt()
-            val wasCustom = useCustomSubtitles
-            playerControlsLog.d {
-                "selectBuiltInSubtitleTrack index=$index wasCustom=$wasCustom tracks=${subtitleTracks.size} ${playerControlLogContext()}"
-            }
-            isUserExplicitSubtitleSelection = true
-            preferredSubtitleSelectionApplied = true
-            selectedSubtitleIndex = index
-            selectedAddonSubtitleId = null
-            useCustomSubtitles = false
-            subtitlesVisible = index >= 0
-            playerController?.setSubtitleVisible(subtitlesVisible)
-            persistInternalSubtitlePreference(subtitleTracks.firstOrNull { it.index == index })
-            if (wasCustom) {
-                playerController?.clearExternalSubtitleAndSelect(index)
-            } else {
-                playerController?.selectSubtitleTrack(index)
-            }
-        }
+        "selectBuiltInSubtitleTrack" -> selectBuiltInSubtitleFromControls(value.toInt())
+        "toggleSubtitles" -> applyRuntimeSubtitleToggle()
         "selectAudioTrack" -> {
             // The controls webview sends the track id (trackIdValue); map it back
             // to the logical index that selectAudioTrack() expects (falling back to
@@ -1581,21 +1637,7 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
             playerController?.selectAudioTrack(index)
         }
         "fetchAddonSubtitles" -> fetchAddonSubtitlesForActiveItem()
-        "selectAddonSubtitle" -> {
-            val addon = visibleAddonSubtitles.getOrNull(value.toInt()) ?: return true
-            playerControlsLog.d {
-                "selectAddonSubtitle index=${value.toInt()} addonId=${addon.id} language=${addon.language} ${playerControlLogContext()}"
-            }
-            isUserExplicitSubtitleSelection = true
-            selectedAddonSubtitleId = addon.selectionKey
-            selectedSubtitleIndex = -1
-            useCustomSubtitles = true
-            preferredSubtitleSelectionApplied = true
-            subtitlesVisible = true
-            playerController?.setSubtitleVisible(true)
-            persistAddonSubtitlePreference(addon)
-            attachSelectedAddonSubtitleWithAutoSync(addon.url)
-        }
+        "selectAddonSubtitle" -> selectAddonSubtitleFromControls(value.toInt())
         "subtitleVisibility" -> {
             val visible = visibilityOverride ?: (value != 0.0)
             subtitlesVisible = visible
