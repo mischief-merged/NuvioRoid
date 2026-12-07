@@ -117,6 +117,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.requestFocus
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.controller.KeyboardFocus
+import com.nuvio.app.navigation.assertSharedRing
 
 /** The Downloads screen, driven by the real repository over an in-memory store. No network, no real folder, no real Trash. */
 @OptIn(ExperimentalTestApi::class)
@@ -310,6 +315,34 @@ class DownloadsScreenTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun failed_actions_and_header_actions_draw_the_shared_ring() {
+        show(stored("bad", "Failed", season = null, episode = null))
+        ControllerManager.notifyNavigationInput()
+        listOf(Res.string.downloads_retry_all_failed, Res.string.downloads_clear_failed).forEach { resource ->
+            val target = compose.onNodeWithText(text(resource)).performScrollTo()
+            target.requestFocus()
+            target.assertSharedRing()
+        }
+        val travel = compose.onNodeWithText(text(Res.string.travel_mode_off)).performScrollTo()
+        travel.requestFocus()
+        travel.assertSharedRing()
+        KeyboardFocus.disarm()
+    }
+
+    @Test
+    fun episode_links_draw_the_shared_ring() {
+        episodeLinks = recordingLinks()
+        show(stored("a", "Downloading", extra = ""","downloadedBytes":10,"totalBytes":100""", updatedAt = 1))
+        ControllerManager.notifyNavigationInput()
+        listOf(Res.string.nav_episode_details, Res.string.nav_go_to_season).forEach { resource ->
+            val target = compose.onNodeWithText(text(resource)).performScrollTo()
+            target.requestFocus()
+            target.assertSharedRing()
+        }
+        KeyboardFocus.disarm()
     }
 
     @Test

@@ -62,6 +62,10 @@ import nuvio.composeapp.generated.resources.compose_nav_settings
 import nuvio.composeapp.generated.resources.sidebar_library
 import nuvio.composeapp.generated.resources.sidebar_search
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.People
+import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
+import nuvio.composeapp.generated.resources.navigation_profiles
 @Composable
 internal fun MainTabsDestination(
     selectedTab: AppScreenTab,
@@ -78,6 +82,8 @@ internal fun MainTabsDestination(
     actions: (isTabletLayout: Boolean) -> AppTabActions,
     onBack: () -> Unit,
     onTabSelected: (AppScreenTab) -> Unit,
+    onDownloadsClick: () -> Unit = {},
+    onProfilesClick: () -> Unit = {},
     onProfileSelected: (NuvioProfile) -> Unit,
     onAddProfileRequested: () -> Unit,
 ) {
@@ -177,7 +183,20 @@ internal fun MainTabsDestination(
                     )
                 },
             ),
-        )
+        ) + if (isDesktop) listOf(
+            FloatingNavigationItem(
+                selected = false,
+                onClick = onDownloadsClick,
+                icon = Icons.Filled.Download,
+                label = stringResource(Res.string.compose_settings_root_downloads_title),
+            ),
+            FloatingNavigationItem(
+                selected = false,
+                onClick = onProfilesClick,
+                icon = Icons.Filled.People,
+                label = stringResource(Res.string.navigation_profiles),
+            ),
+        ) else emptyList()
 
         Scaffold(
             modifier = Modifier
@@ -259,6 +278,7 @@ internal fun MainTabsDestination(
                     DesktopHoverSidebar(
                         selectedTab = selectedTab,
                         onTabSelected = onTabSelected,
+                        onDownloadsClick = onDownloadsClick,
                         onProfileSelected = onProfileSelected,
                         onAddProfileRequested = onAddProfileRequested,
                         sidebarExpanded = isSidebarExpanded,

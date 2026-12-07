@@ -22,6 +22,8 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.details_show_less
 import nuvio.composeapp.generated.resources.details_show_more
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.ui.graphics.RectangleShape
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 @Composable
 internal fun ExpandableDescription(
@@ -38,6 +40,7 @@ internal fun ExpandableDescription(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize()
+            .nuvioFocusBorder(RectangleShape)
             .clickable(enabled = canExpand) { expanded = !expanded },
     ) {
         Text(

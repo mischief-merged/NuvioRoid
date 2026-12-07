@@ -36,6 +36,7 @@ import com.nuvio.app.features.tracking.LibraryListPrivacy
 import com.nuvio.app.features.tracking.TrackingListManagementCapabilities
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 @Composable
 internal fun LibraryListEditor(
@@ -61,7 +62,7 @@ internal fun LibraryListEditor(
             label = { Text(stringResource(Res.string.library_list_name)) },
             singleLine = true,
             enabled = !state.isPending,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().nuvioFocusBorder(tokens.shapes.compactCard),
             shape = tokens.shapes.compactCard,
             colors = inputColors,
             keyboardOptions = KeyboardOptions(imeAction = if (capabilities.supportsDescription) ImeAction.Next else ImeAction.Done),
@@ -73,7 +74,7 @@ internal fun LibraryListEditor(
                 onValueChange = onDescriptionChange,
                 label = { Text(stringResource(Res.string.library_list_description)) },
                 enabled = !state.isPending,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().nuvioFocusBorder(tokens.shapes.compactCard),
                 shape = tokens.shapes.compactCard,
                 colors = inputColors,
                 minLines = 2,

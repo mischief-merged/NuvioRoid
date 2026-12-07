@@ -110,6 +110,7 @@ import nuvio.composeapp.generated.resources.compose_search_placeholder
 import nuvio.composeapp.generated.resources.compose_search_recent_searches
 import nuvio.composeapp.generated.resources.compose_search_remove_recent_search
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 fun SearchScreen(
@@ -350,7 +351,7 @@ fun SearchScreen(
                                 {
                                     IconButton(
                                         onClick = { query = "" },
-                                        modifier = Modifier.nuvioFocusBorder(CircleShape),
+                                        modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.compose_search_clear)),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
@@ -628,7 +629,7 @@ internal fun SearchRecentRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onRemovePress, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+        IconButton(onClick = onRemovePress, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.compose_search_remove_recent_search))) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(Res.string.compose_search_remove_recent_search),

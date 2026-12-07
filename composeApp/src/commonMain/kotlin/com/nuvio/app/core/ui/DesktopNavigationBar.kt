@@ -48,7 +48,7 @@ internal fun DesktopNavigationBar(
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isHomeSelected = items.first().selected
-    val isSettingsSelected = items.last().selected
+    val isSettingsSelected = items.getOrNull(3)?.selected == true
     val scrollOffset = scrollState?.totalScrollOffset ?: 0f
     val isScrolledAwayFromTop = scrollOffset > if (isSettingsSelected) 70f else 35f
     val isFrosted = isHovered || profileSwitcherOpen ||
@@ -97,6 +97,8 @@ internal fun DesktopNavigationBar(
                     1 -> "search"
                     2 -> "library"
                     3 -> "settings"
+                    4 -> "downloads"
+                    5 -> "profiles"
                     else -> "item_$index"
                 }
             },

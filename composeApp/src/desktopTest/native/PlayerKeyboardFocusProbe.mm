@@ -179,6 +179,11 @@ int main(int argc, char **argv) {
         }
         if (!clickElement(window, view, @"partyChatInput")) return 7;
         report(@"chat-click", text(eval(view, @"(function(){const node=document.getElementById('partyChatInput'); if(document.activeElement!==node) return 'MISSED'; return window.__nuvioRing(node);})()")));
+        eval(view, @"document.getElementById('partyCloseButton')?.click(); document.getElementById('backButton').blur(); window.playerControls({controlsVisible:true,isPlaying:false,title:'Probe'}); true");
+        pump(0.3);
+        report(@"tooltip-hover", text(eval(view, @"(function(){document.getElementById('backButton').dispatchEvent(new MouseEvent('pointerover',{bubbles:true})); const tip=document.querySelector('[role=tooltip]'); return tip && !tip.hidden && getComputedStyle(tip).display!=='none' && tip.getBoundingClientRect().width>0 && tip.textContent===document.getElementById('backButton').getAttribute('aria-label') ? 'shown':'missing';})()")));
+        eval(view, @"document.getElementById('backButton').dispatchEvent(new MouseEvent('pointerout',{bubbles:true})); document.getElementById('backButton').focus({preventScroll:true,focusVisible:true}); true");
+        report(@"tooltip-key", text(eval(view, @"(function(){const tip=document.querySelector('[role=tooltip]'); return tip && !tip.hidden && getComputedStyle(tip).display!=='none' && tip.getBoundingClientRect().width>0 && tip.textContent===document.getElementById('backButton').getAttribute('aria-label') ? 'shown':'missing';})()")));
         return 0;
     }
 }

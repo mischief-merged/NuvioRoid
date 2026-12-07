@@ -665,7 +665,7 @@ private fun DebridTemplateDialog(
             onValueChange = { draft = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 140.dp, max = 280.dp),
+                .heightIn(min = 140.dp, max = 280.dp).nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
             minLines = 5,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
@@ -1109,7 +1109,7 @@ private fun DebridTextListDialog(
             onValueChange = { value = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 120.dp),
+                .heightIn(min = 120.dp).nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
             minLines = 4,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
@@ -1636,7 +1636,7 @@ private fun DebridApiKeyDialog(
                 draft = it
                 validationMessage = null
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
             singleLine = true,
             placeholder = { Text(placeholder) },
             colors = OutlinedTextFieldDefaults.colors(

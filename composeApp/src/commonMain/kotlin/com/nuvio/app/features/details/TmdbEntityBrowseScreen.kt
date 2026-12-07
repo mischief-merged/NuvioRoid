@@ -71,6 +71,7 @@ import com.nuvio.app.features.tmdb.TmdbMetadataService
 import com.nuvio.app.core.poster.withCustomPosterUrls
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.navigation.LocalUseNativeNavigation
+import com.nuvio.app.core.ui.nuvioTooltip
 
 private sealed interface EntityBrowseUiState {
     data object Loading : EntityBrowseUiState
@@ -170,7 +171,7 @@ fun TmdbEntityBrowseScreen(
                     modifier = Modifier
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(start = 4.dp, top = 4.dp)
-                        .align(Alignment.TopStart),
+                        .align(Alignment.TopStart).nuvioTooltip(stringResource(Res.string.action_back)),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,

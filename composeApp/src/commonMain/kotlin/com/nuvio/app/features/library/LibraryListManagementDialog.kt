@@ -43,6 +43,7 @@ import com.nuvio.app.features.tracking.TrackingListManagementCapabilities
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +84,7 @@ fun LibraryListManagementDialog(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (state.key != null) {
-                    IconButton(onClick = back, enabled = !state.isPending, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                    IconButton(onClick = back, enabled = !state.isPending, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.action_back))) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(Res.string.action_back))
                     }
                 }
@@ -97,7 +98,7 @@ fun LibraryListManagementDialog(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
-                IconButton(onClick = dismiss, enabled = !state.isPending, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                IconButton(onClick = dismiss, enabled = !state.isPending, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.action_close))) {
                     Icon(Icons.Rounded.Close, stringResource(Res.string.action_close), tint = tokens.colors.textMuted)
                 }
             }

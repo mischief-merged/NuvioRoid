@@ -55,6 +55,7 @@ import nuvio.composeapp.generated.resources.media_movie
 import nuvio.composeapp.generated.resources.media_series
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 internal fun ActiveDownloadRow(
@@ -234,7 +235,7 @@ private fun TransferButton(
     onClick: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
-    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.action_retry))) {
         if (item.status == DownloadStatus.Failed) {
             Icon(
                 imageVector = Icons.Rounded.Refresh,
@@ -300,7 +301,7 @@ private fun TransferButton(
 
 @Composable
 private fun MoreActionsButton(onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.details_actions_menu_label))) {
         Icon(
             imageVector = Icons.Rounded.MoreVert,
             contentDescription = stringResource(Res.string.details_actions_menu_label),

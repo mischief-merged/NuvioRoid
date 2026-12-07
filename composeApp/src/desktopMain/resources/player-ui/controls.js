@@ -502,7 +502,13 @@ const setTextContent = (element, text) => {
 
 const setAttr = (element, name, value) => {
   const text = String(value);
-  if (element.getAttribute(name) !== text) element.setAttribute(name, text);
+  if (element.getAttribute(name) !== text) {
+    element.setAttribute(name, text);
+    if (name === "aria-label" && (element.getAttribute("aria-describedby") || "").split(/\s+/).includes("playerIconTooltip")) {
+      const tooltip = document.getElementById("playerIconTooltip");
+      if (tooltip) tooltip.textContent = text;
+    }
+  }
 };
 
 const syncPipLockLabels = () => {
@@ -5195,3 +5201,67 @@ setProgress(0, 0, 0);
 focusShortcutRoot();
 render();
 send("controlsReady", 0);
+
+// Use the existing accessible labels for icon buttons in both pointer and keyboard navigation.
+const iconTooltip = document.createElement("div");
+iconTooltip.id = "playerIconTooltip";
+iconTooltip.className = "player-icon-tooltip";
+iconTooltip.setAttribute("role", "tooltip");
+iconTooltip.hidden = true;
+document.body.appendChild(iconTooltip);
+let iconTooltipOwner = null;
+let hoveredTooltipButton = null;
+let focusedTooltipButton = null;
+const dismissIconTooltip = () => {
+  if (iconTooltipOwner) {
+    const descriptions = (iconTooltipOwner.getAttribute("aria-describedby") || "").split(/\s+/)
+      .filter(id => id && id !== iconTooltip.id);
+    if (descriptions.length) iconTooltipOwner.setAttribute("aria-describedby", descriptions.join(" "));
+    else iconTooltipOwner.removeAttribute("aria-describedby");
+  }
+  iconTooltipOwner = null;
+  iconTooltip.hidden = true;
+};
+const hideIconTooltip = () => {
+  hoveredTooltipButton = null;
+  focusedTooltipButton = null;
+  dismissIconTooltip();
+};
+const iconButtonForTooltip = target => {
+  const button = target instanceof Element ? target.closest("button[aria-label]") : null;
+  return button && !button.disabled && !button.hidden && !button.textContent.trim() &&
+    button.getAttribute("aria-label")?.trim() && button.getClientRects().length ? button : null;
+};
+const updateIconTooltip = () => {
+  const button = iconButtonForTooltip(hoveredTooltipButton) || iconButtonForTooltip(focusedTooltipButton);
+  dismissIconTooltip();
+  if (!button) return;
+  iconTooltipOwner = button;
+  iconTooltip.textContent = button.getAttribute("aria-label");
+  iconTooltip.hidden = false;
+  const bounds = button.getBoundingClientRect();
+  const width = iconTooltip.offsetWidth;
+  const height = iconTooltip.offsetHeight;
+  iconTooltip.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, bounds.x + (bounds.width - width) / 2))}px`;
+  iconTooltip.style.top = `${bounds.bottom + height + 12 < innerHeight ? bounds.bottom + 8 : Math.max(8, bounds.top - height - 8)}px`;
+  const descriptions = button.getAttribute("aria-describedby") || "";
+  button.setAttribute("aria-describedby", `${descriptions} ${iconTooltip.id}`.trim());
+};
+document.addEventListener("pointerover", event => {
+  hoveredTooltipButton = iconButtonForTooltip(event.target);
+  updateIconTooltip();
+});
+document.addEventListener("pointerout", event => {
+  if (!hoveredTooltipButton?.contains(event.relatedTarget)) hoveredTooltipButton = null;
+  updateIconTooltip();
+});
+document.addEventListener("focusin", event => {
+  focusedTooltipButton = event.target.matches(":focus-visible") ? iconButtonForTooltip(event.target) : null;
+  updateIconTooltip();
+});
+document.addEventListener("focusout", () => {
+  focusedTooltipButton = null;
+  updateIconTooltip();
+});
+window.addEventListener("resize", hideIconTooltip);
+document.addEventListener("scroll", hideIconTooltip, true);

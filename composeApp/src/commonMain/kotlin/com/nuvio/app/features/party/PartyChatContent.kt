@@ -97,6 +97,7 @@ import nuvio.composeapp.generated.resources.party_chat_send
 import nuvio.composeapp.generated.resources.party_tab_chat
 import nuvio.composeapp.generated.resources.party_tab_party
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 internal data class PartyChatRow(
     val message: PartyChatMessage,
@@ -379,7 +380,7 @@ private fun Composer() {
                     PartyChat.draft.value = text
                 }
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).nuvioFocusBorder(RoundedCornerShape(12.dp)),
             textStyle = MaterialTheme.typography.bodyMedium.copy(
                 color = tokens.colors.textPrimary,
                 textDirection = TextDirection.Content,

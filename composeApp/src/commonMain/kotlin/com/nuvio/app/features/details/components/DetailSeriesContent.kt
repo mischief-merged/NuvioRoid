@@ -113,6 +113,7 @@ import org.jetbrains.compose.resources.stringResource
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 import com.nuvio.app.core.i18n.localizedEpisodeTitle
+import com.nuvio.app.core.ui.keyboardSecondaryAction
 
 private val log = Logger.withTag("SeriesContent")
 
@@ -573,6 +574,7 @@ private fun SeasonTextChipScrollRow(
                         },
                     )
                     .nuvioFocusBorder(chipShape)
+                    .keyboardSecondaryAction(onSecondaryClick)
                     .combinedClickable(
                         onClick = { onSelect(season) },
                         onLongClick = onSecondaryClick,
@@ -1362,6 +1364,7 @@ private fun EpisodeListCard(
             .episodeFocusMarker(focus, cardShape)
             .nuvioFocusBorder(cardShape)
             .then(if (thumbnailPlay != null) Modifier.semantics { role = Role.Button } else Modifier)
+            .keyboardSecondaryAction(onLongPress)
             .combinedClickable(
                 enabled = onClick != null || onLongPress != null,
                 onClick = { onClick?.invoke() },

@@ -52,6 +52,8 @@ import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.core.ui.visualNavIndex
 import org.jetbrains.compose.resources.painterResource
 import kotlin.math.abs
+import com.nuvio.app.controller.isControllerNodeFocused
+import com.nuvio.app.core.ui.nuvioTooltip
 
 private val JellyTabFocusShape = RoundedCornerShape(50)
 
@@ -117,6 +119,7 @@ internal fun JellyTabTargets(
             }
             Box(
                 modifier = Modifier.weight(1f).fillMaxHeight()
+                    .nuvioTooltip(item.label, focusIdForIndex?.let { isControllerNodeFocused(it(index)) } == true)
                     .nuvioFocusBorder(JellyTabFocusShape)
                     // The top bar is driven by the spatial engine; keep it out of Compose's focus
                     // search so Down from a content list cannot land on a nav pill.

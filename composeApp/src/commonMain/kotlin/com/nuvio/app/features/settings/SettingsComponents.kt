@@ -71,6 +71,7 @@ import nuvio.composeapp.generated.resources.settings_homescreen_reorder
 import nuvio.composeapp.generated.resources.settings_homescreen_visible
 import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.ReorderableCollectionItemScope
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 private fun SettingsCard(
@@ -528,6 +529,7 @@ internal fun HomescreenCatalogRow(
                 )
                 if (item.isPinnedToTop) {
                     IconButton(
+                        modifier = Modifier.nuvioTooltip(stringResource(Res.string.settings_homescreen_pinned)),
                         onClick = onPinnedDragAttempt,
                     ) {
                         Icon(
@@ -547,7 +549,7 @@ internal fun HomescreenCatalogRow(
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
                             )
-                        },
+                        }.nuvioTooltip(stringResource(Res.string.settings_homescreen_reorder)),
                         onClick = {},
                     ) {
                         Icon(
@@ -567,7 +569,7 @@ internal fun HomescreenCatalogRow(
                 OutlinedTextField(
                     value = item.customTitle,
                     onValueChange = onTitleChange,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
                     singleLine = true,
                     label = { Text(stringResource(Res.string.settings_homescreen_display_name)) },
                     placeholder = { Text(item.defaultTitle) },

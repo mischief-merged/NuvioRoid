@@ -327,6 +327,10 @@ fun main(args: Array<String>) {
             MacosAppMenuBar(
                 onCloseRequest = requestClose,
                 onMinimizeRequest = { windowState.isMinimized = true },
+                onZoomRequest = {
+                    window.extendedState = com.nuvio.app.features.player.desktop.toggledZoomExtendedState(window.extendedState)
+                },
+                fullscreen = windowState.placement == WindowPlacement.Fullscreen,
             )
             SideEffect {
                 mainWindow = window

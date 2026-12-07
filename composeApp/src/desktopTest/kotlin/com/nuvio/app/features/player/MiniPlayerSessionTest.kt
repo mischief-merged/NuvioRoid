@@ -12,6 +12,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -25,12 +26,12 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToNode
@@ -40,6 +41,11 @@ import androidx.navigation3.runtime.NavKey
 import com.nuvio.app.MainAppContent
 import com.nuvio.app.PlayerSessionHost
 import com.nuvio.app.core.i18n.localizedPlayLabel
+import com.nuvio.app.core.ui.DesktopMenuActions
+import com.nuvio.app.core.ui.DesktopMenuCommand
+import com.nuvio.app.features.settings.DesktopNavigationLayout
+import com.nuvio.app.features.settings.ThemeSettingsRepository
+import nuvio.composeapp.generated.resources.navigation_profiles
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
@@ -1186,6 +1192,8 @@ class MiniPlayerSessionTest {
     fun main_app_content_end_to_end_play_minimize_browse_library_season_download_reopen_and_profile_switch() {
         PlayerSettingsRepository.ensureLoaded()
         val previousSettings = PlayerSettingsRepository.uiState.value
+        ThemeSettingsRepository.ensureLoaded()
+        val previousNavigationLayout = ThemeSettingsRepository.desktopNavigationLayout.value
         val activeProfileId = ProfileRepository.activeProfileId
         val previousSeasonDefaults = SeasonDownloadDefaultsStorage.loadPayload(activeProfileId).orEmpty()
 
@@ -1335,13 +1343,15 @@ class MiniPlayerSessionTest {
                         LocalDesktopNativePlayerHooks provides hooks,
                         LocalSeasonDownloadStarter provides seasonDownloader::start,
                     ) {
-                        MainAppContent(
-                            initialRoute = TabsRoute,
-                            ownsAppRuntime = false,
-                            showLaunchOverlay = false,
-                            sessionController = sessionController,
-                            onSwitchProfile = { switchProfileCount.incrementAndGet() },
-                        )
+                        Box(Modifier.fillMaxSize().testTag("main_app_surface")) {
+                            MainAppContent(
+                                initialRoute = TabsRoute,
+                                ownsAppRuntime = false,
+                                showLaunchOverlay = false,
+                                sessionController = sessionController,
+                                onSwitchProfile = { switchProfileCount.incrementAndGet() },
+                            )
+                        }
                     }
                 }
             }
@@ -1353,14 +1363,14 @@ class MiniPlayerSessionTest {
                 } catch (error: Throwable) {
                     throw AssertionError(
                         "$step timed out; meta=${MetaDetailsRepository.uiState.value.meta?.id}; tree=\n" +
-                            compose.onRoot().printToString(),
+                            compose.onNodeWithTag("main_app_surface").printToString(),
                         error,
                     )
                 }
             }
 
             fun leaveSidebarHover() {
-                compose.onRoot().performMouseInput { moveTo(Offset(600f, 100f)) }
+                compose.onNodeWithTag("main_app_surface").performMouseInput { moveTo(Offset(600f, 100f)) }
                 compose.waitForIdle()
             }
 
@@ -1444,7 +1454,7 @@ class MiniPlayerSessionTest {
                 compose.onAllNodesWithText("Browsed Show").fetchSemanticsNodes().isNotEmpty()
             }
 
-            compose.onNodeWithContentDescription(text(Res.string.compose_settings_root_downloads_title)).performClick()
+            compose.onAllNodesWithContentDescription(text(Res.string.compose_settings_root_downloads_title)).onFirst().performClick()
             compose.waitForIdle()
             compose.onNodeWithContentDescription(text(Res.string.action_back)).performClick()
             compose.waitForIdle()
@@ -1487,7 +1497,18 @@ class MiniPlayerSessionTest {
             assertEquals(0, backend.activeHandleCount)
             assertEquals(1, switchProfileCount.get())
             assertFalse(ActivePlayerSessionRegistry.isActive.value)
+
+            // The separate top-bar entry and the menu use the same existing profile-picker hook.
+            ThemeSettingsRepository.setDesktopNavigationLayout(DesktopNavigationLayout.TopBar)
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription(text(Res.string.navigation_profiles)).performClick()
+            waitForStep("direct-profile-picker") { switchProfileCount.get() == 2 }
+            compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Profiles) }
+            waitForStep("menu-profile-picker") { switchProfileCount.get() == 3 }
+            assertEquals(1, backend.createCount)
+            assertEquals(1, backend.disposeCount)
         } finally {
+            ThemeSettingsRepository.setDesktopNavigationLayout(previousNavigationLayout)
             PlayerSettingsRepository.setExternalPlayerEnabled(previousSettings.externalPlayerEnabled)
             PlayerSettingsRepository.setStreamReuseLastLinkEnabled(previousSettings.streamReuseLastLinkEnabled)
             PlayerSettingsRepository.setStreamAutoPlayMode(previousSettings.streamAutoPlayMode)

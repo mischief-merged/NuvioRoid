@@ -66,6 +66,7 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 internal val TripFillHourPresets = listOf(4, 8, 12)
 internal const val TripFillMinHours = 1
@@ -1141,7 +1142,7 @@ private fun TripDownloadingRow(
                 color = tokens.colors.textSecondary,
             )
         }
-        IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+        IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
             Icon(imageVector = Icons.Rounded.Pause, contentDescription = pauseDescription)
         }
     }
@@ -1180,12 +1181,12 @@ private fun TripPausedRow(
         }
         if (item.pausedByConnection) {
             val pauseDescription = stringResource(Res.string.downloads_pause_description, name)
-            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
                 Icon(imageVector = Icons.Rounded.Pause, contentDescription = pauseDescription)
             }
         } else {
             val resumeDescription = stringResource(Res.string.downloads_resume_description, name)
-            IconButton(onClick = onResume, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+            IconButton(onClick = onResume, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(resumeDescription)) {
                 Icon(imageVector = Icons.Rounded.PlayArrow, contentDescription = resumeDescription)
             }
         }

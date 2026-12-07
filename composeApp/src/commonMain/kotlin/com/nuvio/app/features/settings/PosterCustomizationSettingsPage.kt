@@ -145,6 +145,8 @@ import nuvio.composeapp.generated.resources.settings_custom_poster_screen_librar
 import nuvio.composeapp.generated.resources.settings_custom_poster_screen_search
 import nuvio.composeapp.generated.resources.settings_custom_poster_screen_details
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 internal fun LazyListScope.posterCustomizationSettingsContent(
     isTablet: Boolean,
@@ -214,7 +216,7 @@ internal fun LazyListScope.posterCustomizationSettingsContent(
                     OutlinedTextField(
                         value = editingPattern,
                         onValueChange = { editingPattern = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
                         placeholder = {
                             Text(
                                 text = stringResource(Res.string.settings_custom_poster_placeholder),

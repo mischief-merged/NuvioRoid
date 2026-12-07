@@ -205,7 +205,7 @@ fun NuvioScreenHeader(
                 horizontalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
             ) {
                 if (onBack != null) {
-                    IconButton(onClick = onBack) {
+                    IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.action_back)), onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(Res.string.action_back),
@@ -296,7 +296,7 @@ fun NuvioIconActionButton(
             .background(
                 color = tokens.colors.background.copy(alpha = 0.001f),
                 shape = tokens.shapes.avatar,
-            ),
+            ).nuvioTooltip(contentDescription),
         onClick = onClick,
     ) {
         Icon(
@@ -328,6 +328,7 @@ fun NuvioBackButton(
             .clip(shape)
             .background(effectiveContainerColor)
             .nuvioFocusBorder(shape)
+            .nuvioTooltip(contentDescription)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
