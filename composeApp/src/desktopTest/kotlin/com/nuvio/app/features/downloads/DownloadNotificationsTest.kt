@@ -178,7 +178,28 @@ class DownloadNotificationsTest {
         val old = item(DownloadStatus.Failed)
         val replacement = old.copy(id = "replacement", status = DownloadStatus.Completed, localFileUri = "file:///video.mp4")
         assertTrue(downloadHoldReasons(listOf(old, replacement), ConnectionHoldState(), DownloadFolderState()).isEmpty())
-        val badVideo = old.copy(status = DownloadStatus.Completed, framesCheck = DownloadFramesCheck.NotTheRealVideo)
+        val badVideo = old.copy(status = DownloadStatus.Completed, framesCheck = DownloadFramesCheck.NotTheRealVideo, noWorkingSourceFound = true)
         assertEquals(setOf(DownloadHoldReason.SourceFailure), downloadHoldReasons(listOf(badVideo), ConnectionHoldState(), DownloadFolderState()))
     }
+    @Test fun existingPausedOrDownloadingEpisodesAreNotReady() {
+        for (status in listOf(DownloadStatus.Paused, DownloadStatus.Downloading)) {
+            val decisions = DownloadNotificationDecisions()
+            decisions.begin("existing", request())
+            decisions.finish("existing", request(), summary(SeasonBatchEpisodeResult.AlreadyDownloaded))
+            val items = (1..3).map { item(status, it) }
+            assertTrue(decisions.observe(items, emptySet(), DownloadNotificationContext()).isEmpty())
+            assertEquals(1, decisions.observe(items.map { it.copy(status = DownloadStatus.Completed,
+                localFileUri = "file:///video.mp4") }, emptySet(), DownloadNotificationContext()).size)
+        }
+    }
+
+    @Test fun automaticRecoveryIsSilentBeforeItsWatcherStarts() {
+        val bad = item(DownloadStatus.Failed).copy(failureKind = DownloadFailureKind.SourceRefused)
+        assertTrue(downloadHoldReasons(listOf(bad), ConnectionHoldState(), DownloadFolderState()).isEmpty())
+        assertEquals(setOf(DownloadHoldReason.SourceFailure), downloadHoldReasons(
+            listOf(bad.copy(noWorkingSourceFound = true)), ConnectionHoldState(), DownloadFolderState()))
+        val placeholder = bad.copy(status = DownloadStatus.Completed, framesCheck = DownloadFramesCheck.NotTheRealVideo)
+        assertTrue(downloadHoldReasons(listOf(placeholder), ConnectionHoldState(), DownloadFolderState()).isEmpty())
+    }
+
 }

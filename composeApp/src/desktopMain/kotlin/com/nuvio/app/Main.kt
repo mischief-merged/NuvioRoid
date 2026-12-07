@@ -511,6 +511,7 @@ fun main(args: Array<String>) {
             }
         }
     }
+    com.nuvio.app.features.downloads.DesktopDownloadNotifications.shutdownAndAwait()
     NativePlayerLifecycleCoordinator.Default.shutdownAllAndAwait()
 }
 
@@ -522,12 +523,14 @@ internal fun performDesktopQuit(
         SentryInitializer.close()
     },
     timeoutMs: Long = 5_000L,
+    shutdownNotifications: () -> Unit = { com.nuvio.app.features.downloads.DesktopDownloadNotifications.shutdownAndAwait() },
     exitApplication: () -> Unit,
 ) {
     val completed = AtomicBoolean(false)
     ActivePlayerSessionRegistry.closeActiveSessionBeforeQuit {
         Thread(
             {
+                shutdownNotifications()
                 coordinator.shutdownAllAndAwait(timeoutMs)
                 if (!completed.compareAndSet(false, true)) return@Thread
                 val finish = {

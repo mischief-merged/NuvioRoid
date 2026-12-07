@@ -74,7 +74,8 @@ internal class DownloadNotificationDecisions(var state: DownloadNotificationStat
         summary.results.forEach { (episode, result) ->
             val key = request.titleKey(episode)
             if (key in outcomes) outcomes[key] = when (result) {
-                SeasonBatchEpisodeResult.Completed, SeasonBatchEpisodeResult.AlreadyDownloaded -> NotificationEpisodeOutcome.Completed
+                SeasonBatchEpisodeResult.Completed -> NotificationEpisodeOutcome.Completed
+                SeasonBatchEpisodeResult.AlreadyDownloaded -> NotificationEpisodeOutcome.Pending
                 SeasonBatchEpisodeResult.Failed, SeasonBatchEpisodeResult.NoMatchingSource -> NotificationEpisodeOutcome.Failed
                 else -> NotificationEpisodeOutcome.Pending
             }
@@ -134,6 +135,8 @@ internal fun downloadHoldReasons(
 ): Set<DownloadHoldReason> {
     val recovering = items.filter { it.isPlayable || it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Paused }
         .mapTo(mutableSetOf()) { it.logicalContentKey }
+    val awaitingReplacement = items.filter { it.hasBadSource && !it.noWorkingSourceFound && it.autoDownloadRuleKey == null }
+        .mapTo(mutableSetOf()) { it.logicalContentKey }
     return items.mapNotNull { item ->
         when {
             item.status == DownloadStatus.Paused -> when {
@@ -152,6 +155,7 @@ internal fun downloadHoldReasons(
             }
             (item.status == DownloadStatus.Failed || item.isPlaceholder) && item.logicalContentKey in recovering -> null
             item.status == DownloadStatus.Failed && item.failureKind == DownloadFailureKind.NotEnoughSpace -> DownloadHoldReason.DiskSpace
+            (item.status == DownloadStatus.Failed || item.isPlaceholder) && item.logicalContentKey in awaitingReplacement -> null
             (item.status == DownloadStatus.Failed || item.isPlaceholder) && item.logicalContentKey !in busyTitles -> DownloadHoldReason.SourceFailure
             else -> null
         }

@@ -6,11 +6,23 @@ internal interface MacDownloadNotificationListener {
     fun openDownloads()
 }
 
-internal object MacDownloadNotifications {
-    external fun install(listener: MacDownloadNotificationListener): Boolean
-    external fun uninstall()
-    external fun refreshAuthorization()
-    external fun authorization(): Int
-    external fun requestAuthorization(identifier: String)
-    external fun post(identifier: String, title: String, body: String)
+internal interface DownloadNotificationNative {
+    fun install(listener: MacDownloadNotificationListener): Boolean
+    fun uninstall()
+    fun refreshAuthorization()
+    fun authorization(): Int
+    /** A false result can mean another request is pending or permission already changed. */
+    fun requestAuthorization(identifier: String): Boolean
+    fun authorizationRequestPending(): Boolean
+    fun post(identifier: String, title: String, body: String)
+}
+
+internal object MacDownloadNotifications : DownloadNotificationNative {
+    external override fun install(listener: MacDownloadNotificationListener): Boolean
+    external override fun uninstall()
+    external override fun refreshAuthorization()
+    external override fun authorization(): Int
+    external override fun requestAuthorization(identifier: String): Boolean
+    external override fun authorizationRequestPending(): Boolean
+    external override fun post(identifier: String, title: String, body: String)
 }
