@@ -136,7 +136,7 @@ fun NuvioDropdownChip(
                     ) {
                         options.forEachIndexed { index, option ->
                             DropdownMenuItem(
-                                modifier = Modifier.controllerFocusable(
+                                modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small).controllerFocusable(
                                     id = "dropdown_item_$index",
                                     zone = ControllerFocusZone.Overlay,
                                     groupKey = "dropdown_items",

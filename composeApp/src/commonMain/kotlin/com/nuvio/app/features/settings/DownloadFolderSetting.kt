@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.downloads.DownloadFolderController
 import com.nuvio.app.features.downloads.DownloadFolders
 import com.nuvio.app.features.downloads.DownloadLocationInfo
@@ -101,6 +102,7 @@ internal fun DownloadFolderSetting(
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
+                    modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small),
                     onClick = {
                         scope.launch {
                             val chosen = withContext(Dispatchers.Default) { controller.pickFolder() }
@@ -109,6 +111,7 @@ internal fun DownloadFolderSetting(
                     },
                 ) { Text(stringResource(Res.string.settings_download_folder_change)) }
                 TextButton(
+                    modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small),
                     enabled = !current.isAppFolder,
                     onClick = { startChange(controller.appFolderPath()) },
                 ) { Text(stringResource(Res.string.settings_download_folder_use_default)) }
@@ -176,7 +179,7 @@ private fun availabilityText(availability: FolderAvailability): String? = when (
 
 @Composable
 private fun ShowInFileManagerButton(isMac: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small)) {
         Text(
             stringResource(
                 if (isMac) Res.string.settings_download_folder_show_finder else Res.string.settings_download_folder_show_folder,
@@ -218,7 +221,7 @@ private fun LocationRow(
             TextButton(
                 onClick = onShow,
                 enabled = location.availability == FolderAvailability.Available,
-                modifier = Modifier.semantics { contentDescription = showLabel },
+                modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small).semantics { contentDescription = showLabel },
             ) {
                 Text(
                     stringResource(
@@ -227,11 +230,11 @@ private fun LocationRow(
                 )
             }
             val hereLabel = stringResource(Res.string.settings_download_location_move_here_description, location.name)
-            TextButton(onClick = onMoveHere, enabled = canMoveHere, modifier = Modifier.semantics { contentDescription = hereLabel }) {
+            TextButton(onClick = onMoveHere, enabled = canMoveHere, modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small).semantics { contentDescription = hereLabel }) {
                 Text(stringResource(Res.string.settings_download_location_move_here))
             }
             val awayLabel = stringResource(Res.string.settings_download_location_move_away_description, location.name)
-            TextButton(onClick = onMoveAway, enabled = canMoveAway, modifier = Modifier.semantics { contentDescription = awayLabel }) {
+            TextButton(onClick = onMoveAway, enabled = canMoveAway, modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small).semantics { contentDescription = awayLabel }) {
                 Text(stringResource(Res.string.settings_download_location_move_away))
             }
         }
@@ -278,12 +281,12 @@ private fun LeftoverCopies(
                             NuvioToastController.show(if (outcome == com.nuvio.app.features.downloads.LeftoverOutcome.Removed) removed else refused)
                         }
                     },
-                    modifier = Modifier.semantics { contentDescription = removeLabel },
+                    modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small).semantics { contentDescription = removeLabel },
                 ) { Text(stringResource(Res.string.download_folder_leftover_remove)) }
                 val keepLabel = stringResource(Res.string.download_folder_leftover_keep_description, leftover.name)
                 TextButton(
                     onClick = { scope.launch { withContext(Dispatchers.Default) { controller.keepBoth(leftover.id) } } },
-                    modifier = Modifier.semantics { contentDescription = keepLabel },
+                    modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small).semantics { contentDescription = keepLabel },
                 ) { Text(stringResource(Res.string.download_folder_leftover_keep)) }
             }
         }
@@ -302,6 +305,6 @@ private fun UnresolvedMove(
     val label = stringResource(Res.string.download_folder_unresolved_set_aside_description, leftover.name)
     TextButton(
         onClick = { scope.launch { withContext(Dispatchers.Default) { controller.setAside(leftover.id) } } },
-        modifier = Modifier.semantics { contentDescription = label },
+        modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small).semantics { contentDescription = label },
     ) { Text(stringResource(Res.string.download_folder_unresolved_set_aside)) }
 }

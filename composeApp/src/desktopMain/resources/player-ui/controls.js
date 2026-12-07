@@ -529,6 +529,7 @@ const syncPipLockLabels = () => {
 };
 const setPipLocked = locked => {
   isPipLocked = locked;
+  if (locked && activeModal) closePlayerModal(false, false);
   if (locked && document.body.style.cursor && document.body.style.cursor.includes("resize")) {
     document.body.style.cursor = "";
   }
@@ -1112,11 +1113,7 @@ const setModalVisibility = (modal, visible, animated = true) => {
     modal.dataset.modalState = "open";
     modal.hidden = false;
     modal.classList.remove("modal-closing");
-    window.requestAnimationFrame(() => {
-      if (modal.dataset.modalState === "open") {
-        modal.classList.add("modal-visible");
-      }
-    });
+    modal.classList.add("modal-visible");
     return;
   }
 
@@ -1166,7 +1163,7 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
 };
 
 const finishSubtitleMenuOpen = () => {
-  if (pendingSubtitleMenuToken !== null && playbackErrorText()) {
+  if (pendingSubtitleMenuToken !== null && (playbackErrorText() || !playerAccessState().canOpenModal)) {
     closePlayerModal(false, false);
     return;
   }
@@ -1177,8 +1174,10 @@ const finishSubtitleMenuOpen = () => {
 };
 
 const openPlayerModal = (modal, subtitleMenuReady = false) => {
+  if (!playerAccessState().canOpenModal) return;
   if (modal === "subtitles" && !subtitleMenuReady) {
     if (pendingSubtitleMenuToken !== null || playbackErrorText()) return;
+    if (fontPickerOpen) setFontPickerOpen(false);
     if (activeModal) closePlayerModal(false, false);
     // Wait for the restored app choice before painting any selected language.
     pendingSubtitleMenuToken = Number(state.subtitleMenuReadyToken) || 0;
@@ -1187,6 +1186,7 @@ const openPlayerModal = (modal, subtitleMenuReady = false) => {
     return;
   }
   pendingSubtitleMenuToken = null;
+  if (fontPickerOpen) setFontPickerOpen(false);
   const targetModal = modalByName[modal];
   if (!targetModal) {
     closePlayerModal(false);
@@ -1779,9 +1779,12 @@ const renderFontPicker = () => {
 };
 
 const setFontPickerOpen = open => {
+  if (open && (activeModal !== "subtitles" || !playerAccessState().canOpenModal)) return;
   fontPickerOpen = open;
   if (open) renderFontPicker();
   setModalVisibility(subtitleFontModal, open);
+  syncKeyboardAccess();
+  if (!open && activeModal === "subtitles") focusControlForKeyboard(subtitleFontRow);
 };
 
 const renderSubtitleModal = () => {
@@ -2605,7 +2608,7 @@ const renderChapterMarks = () => {
 
 const getActiveModalElement = () => {
   if (!activeModal) return null;
-  return isPartyConfirmOpen() ? partyConfirm : modalByName[activeModal];
+  return playerAccessState().overlay;
 };
 
 const getModalFocusableElements = modalEl => {
@@ -2798,9 +2801,7 @@ const renderOpeningOverlay = suppress => {
   setImageSource(openingLogoFill, state.openingLogo);
 
   const hasProgress = progress !== null;
-  const openingBootstrap = !hasReceivedPlayerControls;
-  const wantsOpening = Boolean(openingBootstrap || state.showOpeningOverlay);
-  const showOpening = Boolean(!suppress && wantsOpening && state.isLoading);
+  const showOpening = Boolean(!suppress && isOpeningOverlayActive());
   const titleText = String(state.openingTitle || state.title || "").trim();
   const messageText = String(state.openingMessage || "").trim();
   const showHorizontalProgress = hasProgress && !logoUrl;
@@ -2928,8 +2929,7 @@ const renderNativePlaybackPrompts = () => {
   }
   skipPromptWasDismissed = Boolean(state.skipPromptDismissed);
 
-  const shouldShowSkip = Boolean(state.skipPromptVisible && (!state.skipPromptDismissed || state.controlsVisible));
-  const showSkip = Boolean(shouldShowSkip && (!skipPromptAutoHidden || state.controlsVisible));
+  const { skipVisible: showSkip, nextVisible: showNextEpisode } = playerAccessState();
   const showSkipProgress = Boolean(showSkip && !state.controlsVisible && !skipPromptAutoHidden && !state.skipPromptDismissed);
   skipPromptLabel.textContent = state.skipPromptLabel || "Skip";
   skipPrompt.setAttribute("aria-label", state.skipPromptLabel || "Skip");
@@ -2945,7 +2945,6 @@ const renderNativePlaybackPrompts = () => {
     skipPromptAutoHideActive = false;
   }
 
-  const showNextEpisode = Boolean(state.nextEpisodeVisible);
   const nextThumbUrl = setImageSource(nextEpisodeThumb, state.nextEpisodeThumbnail);
   const blurNextThumb = Boolean(nextThumbUrl) && Boolean(state.nextEpisodeThumbnailBlurred);
   nextEpisodeHeader.textContent = state.nextEpisodeHeaderLabel || "Next episode";
@@ -2958,10 +2957,11 @@ const renderNativePlaybackPrompts = () => {
   nextEpisodeCard.classList.toggle("playable", Boolean(state.nextEpisodePlayable));
   nextEpisodeCard.classList.toggle("has-thumb", Boolean(nextThumbUrl));
   nextEpisodeCard.classList.toggle("blur-thumb", blurNextThumb);
+  syncKeyboardAccess();
 };
 
 const isOpeningOverlayActive = () =>
-  Boolean((!hasReceivedPlayerControls || state.showOpeningOverlay) && state.isLoading);
+  Boolean(!state.isInPip && !state.isInMiniPlayer && (!hasReceivedPlayerControls || state.showOpeningOverlay) && state.isLoading);
 
 const isChromeInteractionTarget = target =>
   Boolean(target && target.closest && target.closest(chromeInteractionSelector));
@@ -3153,6 +3153,10 @@ const renderChrome = () => {
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);
   const isPlaying = Boolean(state.isPlaying);
   const showError = renderPlaybackError();
+  if (activeModal && !playerAccessState().canOpenModal) {
+    closePlayerModal(false, false);
+    return;
+  }
   root.classList.toggle("pip-mode", Boolean(state.isInPip));
   root.classList.toggle("mini-mode", Boolean(state.isInMiniPlayer));
   if (!state.isInPip && isPipLocked) setPipLocked(false);
@@ -3300,23 +3304,25 @@ const isHudControl = target => {
   return Boolean(control && control.closest(".header-actions, .center-controls, .progress"));
 };
 
-// Block whole covered subtrees so newly rendered controls inherit the same focus boundary.
-const keyboardBlockedSubtrees = new Set();
-const keyboardOverlay = () => {
-  if (playbackErrorText()) return document.getElementById("playbackError");
-  if (isPipLocked) return pipLockBadge;
-  if (isOpeningOverlayActive()) return document.getElementById("openingOverlay");
-  return modalByName[activeModal] || null;
-};
-const syncKeyboardAccess = () => {
-  keyboardBlockedSubtrees.forEach(element => { element.inert = false; });
-  keyboardBlockedSubtrees.clear();
-  const block = element => {
-    if (!element) return;
-    element.inert = true;
-    keyboardBlockedSubtrees.add(element);
-  };
-  const overlay = keyboardOverlay();
+// This is the complete access policy. Renderers change state; only this policy decides
+// which regions can receive input, including nested dialogs and sleeping controls.
+const playerAccessState = () => {
+  const canOpenModal = !playbackErrorText() && !isPipLocked && !isOpeningOverlayActive() && !state.isInMiniPlayer;
+  const modal = modalByName[activeModal] || null;
+  const promptsAllowed = !playbackErrorText() && !state.isInPip && !state.isInMiniPlayer;
+  const skipVisible = Boolean(promptsAllowed && state.skipPromptVisible &&
+    (!state.skipPromptDismissed || state.controlsVisible) && (!skipPromptAutoHidden || state.controlsVisible));
+  const nextVisible = Boolean(promptsAllowed && state.nextEpisodeVisible);
+  const party = currentParty();
+  const partyVisible = Boolean(party.active && partyMembers().length &&
+    (state.controlsVisible || party.pillPinned) && !activeModal && !state.isInPip && !state.isInMiniPlayer && !playbackErrorText());
+  const overlay = playbackErrorText() ? playbackError
+    : isPipLocked ? pipLockBadge
+    : isOpeningOverlayActive() ? openingOverlay
+    : fontPickerOpen ? subtitleFontModal
+    : isPartyConfirmOpen() ? partyConfirm : modal;
+  const blocked = new Set();
+  const block = element => { if (element) blocked.add(element); };
   if (overlay) {
     const blockSiblings = parent => {
       Array.from(parent.children).forEach(child => {
@@ -3327,24 +3333,34 @@ const syncKeyboardAccess = () => {
       });
     };
     blockSiblings(root);
-    if (document.activeElement !== root && !overlay.contains(document.activeElement)) focusShortcutRoot();
   } else {
-    block(document.getElementById("openingOverlay"));
-    block(document.getElementById("playbackError"));
-    block(pipLockBadge);
-    modalElements.forEach(block);
-    if (!skipPrompt.classList.contains("visible")) block(skipPrompt);
-    if (!nextEpisodeCard.classList.contains("visible")) block(nextEpisodeCard);
-    // Visible playback prompts take precedence over sleeping HUD controls in Tab order.
-    if (!state.controlsVisible && (skipPrompt.classList.contains("visible") || nextEpisodeCard.classList.contains("visible"))) {
+    [openingOverlay, playbackError, pipLockBadge, subtitleFontModal, partyConfirm, ...modalElements].forEach(block);
+    if (!state.controlsVisible || state.isInMiniPlayer) {
       root.querySelectorAll(".header-actions, .center-controls, .progress").forEach(block);
     }
+    if (!skipVisible) block(skipPrompt);
+    if (!nextVisible) block(nextEpisodeCard);
+    if (!partyVisible) block(partyPill);
   }
+  return { overlay, blocked, canOpenModal, skipVisible, nextVisible, partyVisible };
+};
+const keyboardManagedRegions = new Set();
+const keyboardOverlay = () => playerAccessState().overlay;
+const syncKeyboardAccess = () => {
+  const { blocked } = playerAccessState();
+  const focused = document.activeElement;
+  blocked.forEach(element => keyboardManagedRegions.add(element));
+  keyboardManagedRegions.forEach(element => { element.inert = blocked.has(element); });
+  if (focused !== root && focused.closest("[inert]")) focusShortcutRoot();
 };
 const trapOverlayTab = event => {
-  const boundary = keyboardOverlay();
-  const overlay = boundary === modalByName.party && isPartyConfirmOpen() ? partyConfirm : boundary;
-  if (event.key !== "Tab" || !overlay) return false;
+  if (event.key !== "Tab") return false;
+  const { overlay, canOpenModal, skipVisible, nextVisible } = playerAccessState();
+  if (!overlay) {
+    // Reveal before native traversal, so focus never visits transparent HUD controls.
+    if (canOpenModal && !state.controlsVisible && !skipVisible && !nextVisible) setChromeVisibleFromKeyboard(true);
+    return false;
+  }
   const items = getModalFocusableElements(overlay).filter(element => {
     for (let node = element; node && node !== root; node = node.parentElement) {
       const style = getComputedStyle(node);
@@ -4373,6 +4389,7 @@ const sameControlValue = (left, right) => {
 // The countdown changes every second. Rebuilding the open menus for that tick steals focus.
 const onlySleepClockChanged = (current, next) => {
   if (!next || typeof next !== "object") return false;
+  if ("isLoading" in next && !sameControlValue(current.isLoading, next.isLoading)) return false;
   const keys = Object.keys(next);
   for (let index = 0; index < keys.length; index += 1) {
     const key = keys[index];
@@ -4807,7 +4824,7 @@ root.addEventListener("dblclick", event => {
 });
 
 root.addEventListener("wheel", event => {
-  if (state.isInMiniPlayer || playbackErrorText() || activeModal) return;
+  if (!playerAccessState().canOpenModal || activeModal) return;
   const isProgressTarget = Boolean(event.target.closest("#seek, .time-row, .time-pill, .scrub"));
   const delta = event.deltaY !== 0 ? Math.sign(event.deltaY) * -1 : Math.sign(event.deltaX);
   if (delta === 0) return;
@@ -4828,7 +4845,7 @@ document.addEventListener("keyup", event => {
   }
   if (event.code === "Space") {
     if (clearSpaceHoldTimerAndStopSpeedBoost()) return;
-    if (playbackErrorText()) return;
+    if (!playerAccessState().canOpenModal) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (activeModal || pendingSubtitleMenuToken !== null || isTextEntryTarget(event.target)) return;
     event.preventDefault();
@@ -4850,6 +4867,11 @@ document.addEventListener("keydown", () => {
 document.addEventListener("keydown", event => {
   if (trapOverlayTab(event)) return;
   if (state.isInMiniPlayer) return;
+  if (event.key === "Escape" && fontPickerOpen) {
+    event.preventDefault();
+    setFontPickerOpen(false);
+    return;
+  }
   if (event.key === "Escape" && isPartyConfirmOpen()) {
     event.preventDefault();
     closePartyConfirm();
@@ -4875,7 +4897,7 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
-  if (playbackErrorText()) return;
+  if (!playerAccessState().canOpenModal) return;
   const isMacFullscreenShortcut = event.code === "KeyF" && event.metaKey && event.ctrlKey && !event.altKey;
   const isPlainKeyF = event.code === "KeyF" && !event.metaKey && !event.ctrlKey && !event.altKey;
   if (event.code === "F11" || isMacFullscreenShortcut || (isPlainKeyF && !isTextEntryTarget(event.target))) {
@@ -4969,11 +4991,11 @@ document.addEventListener("keydown", event => {
 
   if (activeModal && event.code.startsWith("Arrow") && (!document.activeElement || document.activeElement.tagName === "BODY" || document.activeElement === root)) {
     let items;
-    if (activeModal === "subtitles") {
-      items = Array.from(document.querySelectorAll('.subtitle-language-row:not([disabled]):not([hidden])'))
+    if (activeModal === "subtitles" && !fontPickerOpen) {
+      items = Array.from(getActiveModalElement().querySelectorAll('.subtitle-language-row:not([disabled]):not([hidden])'))
         .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
     } else {
-      items = Array.from(document.querySelectorAll('.track-row:not([disabled]):not([hidden])'))
+      items = Array.from(getActiveModalElement().querySelectorAll('.track-row:not([disabled]):not([hidden])'))
         .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
     }
     if (items.length) {
@@ -4992,7 +5014,7 @@ document.addEventListener("keydown", event => {
   }
 
   if (activeModal && event.code.startsWith("Arrow") && document.activeElement && document.activeElement.tagName !== "BODY" && document.activeElement !== root) {
-    const modalEl = isPartyConfirmOpen() ? partyConfirm : modalByName[activeModal];
+    const modalEl = getActiveModalElement();
     if (!modalEl) return;
     const focusable = Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])'))
       .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);

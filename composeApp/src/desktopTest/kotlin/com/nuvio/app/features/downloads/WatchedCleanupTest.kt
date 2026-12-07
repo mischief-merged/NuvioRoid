@@ -1,8 +1,6 @@
 package com.nuvio.app.features.downloads
 
 import com.nuvio.app.controller.ControllerManager
-import com.nuvio.app.navigation.assertSharedRing
-import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.input.key.Key
@@ -1774,12 +1772,10 @@ class WatchedCleanupUiTest {
             listOf(Res.string.downloads_cleanup_filter_all, Res.string.downloads_cleanup_filter_30_days,
                 Res.string.downloads_cleanup_clear_selection).forEach {
                 val target = compose.onNodeWithText(text(it))
-                target.requestFocus()
-                target.assertSharedRing()
+                target.assertDownloadsFocusRing()
             }
             val row = compose.onNodeWithContentDescription(text(Res.string.downloads_select_description, "North S01E01"))
-            row.requestFocus()
-            row.assertSharedRing()
+            row.assertDownloadsFocusRing()
             row.performKeyInput { pressKey(Key.Enter) }
             row.assertIsOff()
         } finally { ControllerManager.forceDeactivateController() }

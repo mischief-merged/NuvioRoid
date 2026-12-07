@@ -80,7 +80,7 @@ static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSStri
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     NSEvent *down = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                       location:NSZeroPoint
-                                 modifierFlags:((code == 48 ? NSEventModifierFlagOption : 0) | extra)
+                                 modifierFlags:extra
                                      timestamp:now
                                   windowNumber:window.windowNumber
                                        context:nil
@@ -90,7 +90,7 @@ static void pressKey(NSWindow *window, NSView *view, unsigned short code, NSStri
                                       keyCode:code];
     NSEvent *up = [NSEvent keyEventWithType:NSEventTypeKeyUp
                                     location:NSZeroPoint
-                               modifierFlags:((code == 48 ? NSEventModifierFlagOption : 0) | extra)
+                               modifierFlags:extra
                                    timestamp:now + 0.01
                                 windowNumber:window.windowNumber
                                      context:nil
@@ -164,7 +164,7 @@ static NSString *chrome(WKWebView *view, NSString *selector) {
 }
 
 static void resetPage(WKWebView *view, FocusMessages *messages) {
-    eval(view, @"document.getElementById('playerRoot').focus(); window.playerControls({controlsVisible:true,isPlaying:true,isLoading:false,showOpeningOverlay:false,title:'Probe',durationMs:120000,positionMs:2000,volumeLevel:1,closeModalsToken:Date.now(),playbackErrorMessage:'',playbackErrorTitle:'',isInPip:false,isLocked:false,skipPromptVisible:false,nextEpisodeVisible:false,party:{available:true,active:true,members:[{id:'one',initial:'N'}]}}); true");
+    eval(view, @"document.getElementById('playerRoot').focus(); window.playerControls({controlsVisible:false}); window.playerControls({controlsVisible:true,isPlaying:true,isLoading:false,showOpeningOverlay:false,title:'Probe',durationMs:120000,positionMs:2000,volumeLevel:1,closeModalsToken:Date.now(),playbackErrorMessage:'',playbackErrorTitle:'',isInPip:false,isInMiniPlayer:false,isLocked:false,skipPromptVisible:false,nextEpisodeVisible:false,party:{available:true,active:true,members:[{id:'one',initial:'N'}]}}); true");
     pump(0.3);
     [messages.events removeAllObjects];
     messages.held = NO;
@@ -189,6 +189,7 @@ static int runProbe(int argc, char **argv) {
         FocusMessages *messages = [FocusMessages new];
         messages.events = [NSMutableArray new];
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        config.preferences.tabFocusesLinks = YES;
         config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
         [config.userContentController addScriptMessageHandler:messages name:@"player"];
         WKWebView *view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:config];
@@ -211,6 +212,88 @@ static int runProbe(int argc, char **argv) {
         if (!waitFor(view, @"typeof window.playerControls==='function' && !!document.getElementById('partyChatInput')")) {
             report(@"page-load", text(eval(view, @"document.readyState")));
             return 2;
+        }
+        if (argc > 2) {
+            NSString *checks = [NSString stringWithContentsOfFile:@(argv[2]) encoding:NSUTF8StringEncoding error:nil];
+            eval(view, checks);
+            NSArray *steps = eval(view, @"window.accessSteps.map(s=>s.name)");
+            for (NSUInteger step = 0; step < steps.count; step++) {
+                resetPage(view, messages);
+                eval(view, [NSString stringWithFormat:@"window.accessSteps[%lu].enter(); true", (unsigned long)step]);
+                pump(0.3);
+                report([@"access-" stringByAppendingString:steps[step]], text(eval(view,
+                    [NSString stringWithFormat:@"window.auditAccess(window.accessSteps[%lu].boundary)", (unsigned long)step])));
+                NSArray *controls = eval(view, @"window.accessVisibleIds");
+                NSMutableSet *remaining = [NSMutableSet setWithArray:controls];
+                BOOL tabsVisible = YES;
+                for (NSUInteger tab = 0; remaining.count && tab < controls.count * 2 + 8; tab++) {
+                    pressKey(window, view, 48, @"\t");
+                    NSString *focused = text(eval(view, @"document.activeElement.dataset.accessProbe || ''"));
+                    if (![controls containsObject:focused]) { tabsVisible = NO; break; }
+                    [remaining removeObject:focused];
+                }
+                report([@"tabs-" stringByAppendingString:steps[step]], tabsVisible && !remaining.count ? @"ok" : @"unreachable");
+                eval(view, @"window.accessAuditing=true;true");
+                BOOL clickedAll = YES;
+                for (NSString *control in controls) {
+                    NSString *position = text(eval(view, [NSString stringWithFormat:@"(()=>{const n=document.querySelector('[data-access-probe=\"%@\"]');n.scrollIntoView({block:'nearest',inline:'nearest'});const r=n.getBoundingClientRect();window.accessClicked='';return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2})})()", control]));
+                    NSDictionary *point = [NSJSONSerialization JSONObjectWithData:[position dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+                    if (![point isKindOfClass:[NSDictionary class]]) { clickedAll = NO; continue; }
+                    click(window, view, [point[@"x"] doubleValue], [point[@"y"] doubleValue]);
+                    if (![text(eval(view, @"window.accessClicked")) isEqual:control]) clickedAll = NO;
+                }
+                eval(view, @"window.accessAuditing=false;true");
+                report([@"clicks-" stringByAppendingString:steps[step]], clickedAll ? @"ok" : @"missed");
+            }
+            resetPage(view, messages);
+            // Hold frame callbacks so the real Tab arrives before the opening frame callback.
+            eval(view, @"window.accessFrames=[];window.accessRaf=window.requestAnimationFrame;window.requestAnimationFrame=f=>{window.accessFrames.push(f);return 0;};openPlayerModal('shortcuts');true");
+            pressKey(window, view, 48, @"\t");
+            report(@"immediate-modal-tab", text(eval(view, @"document.activeElement.id")));
+            eval(view, @"window.requestAnimationFrame=window.accessRaf;window.accessFrames.forEach(f=>requestAnimationFrame(f));true");
+            resetPage(view, messages);
+            eval(view, @"window.playerControls({controlsVisible:false,skipPromptVisible:true,skipPromptLabel:'Skip'}); true");
+            pump(10.3);
+            report(@"skip-timeout", text(eval(view, @"window.auditAccess(null)")));
+            report(@"skip-timeout-restored", tabTo(window, view, @"toggle") ? @"yes" : @"no");
+            resetPage(view, messages);
+            eval(view, @"window.updateAccessState({subtitleLanguageItems:[{key:'en',label:'English',count:1,isSelected:true}],subtitleOptionItems:[{id:'one',languageKey:'en',title:'English',isSelected:true}],selectedSubtitleLanguageKey:'en',selectedSubtitleOptionId:'one',subtitleFonts:[{id:'sans',label:'Sans'},{id:'serif',label:'Serif'}]});openPlayerModal('subtitles');true");
+            if (tabTo(window, view, @"subtitleFontRow")) {
+                pressKey(window, view, 36, @"\r");
+                report(@"font-tab", traverseOverlay(window, view, @"#subtitleFontModal"));
+                if (tabTo(window, view, @"subtitleFontImport")) pressKey(window, view, 36, @"\r");
+                report(@"font-import", [@(count(messages, @"subtitleFontImport", NO)) stringValue]);
+                if (tabTo(window, view, @"subtitleFontDone")) pressKey(window, view, 36, @"\r");
+                report(@"font-return", text(eval(view, @"document.activeElement.id")));
+            }
+            for (NSString *mode in @[@"lock", @"opening"]) {
+                resetPage(view, messages);
+                eval(view, [mode isEqual:@"lock"] ? @"window.playerControls({isInPip:true});setPipLocked(true);true" : @"window.playerControls({isLoading:true,showOpeningOverlay:true});true");
+                [messages.events removeAllObjects];
+                NSArray *keys = @[@"?", @"`", @"z", @"a", @"c", @"e", @"q", @"f", @" "];
+                NSArray *codes = @[@44, @50, @6, @0, @8, @14, @12, @3, @49];
+                for (NSUInteger i = 0; i < keys.count; i++) pressKey(window, view, [codes[i] unsignedShortValue], keys[i]);
+                report([mode stringByAppendingString:@"-shortcuts"], [@(count(messages, @"nativeModalState", YES)) stringValue]);
+            }
+            resetPage(view, messages);
+            eval(view, @"window.playerControls({controlsVisible:true,party:{available:true,active:true,canEnd:true}});openPlayerModal('party');true");
+            pump(0.3);
+            eval(view, @"document.querySelector('[data-party-focus=end]').id='confirmOpener';true");
+            if (tabTo(window, view, @"confirmOpener")) {
+                pressKey(window, view, 36, @"\r");
+                report(@"confirm-tab", traverseOverlay(window, view, @"#partyConfirm"));
+                pressKey(window, view, 53, @"\x1b");
+                report(@"confirm-return", text(eval(view, @"document.activeElement.id")));
+                pressKey(window, view, 36, @"\r");
+                eval(view, @"window.updateAccessState({party:{available:true,active:true,canEnd:true,members:[{id:'two',initial:'T'}]}});true");
+                pressKey(window, view, 53, @"\x1b");
+                report(@"confirm-rebuilt-return", text(eval(view, @"document.activeElement.dataset.partyFocus || ''")));
+                eval(view, @"document.querySelector('[data-party-focus=end]').id='confirmPointerOpener';true");
+                if (clickElement(window, view, @"confirmPointerOpener")) {
+                    pressKey(window, view, 53, @"\x1b");
+                    report(@"confirm-pointer-return", text(eval(view, @"document.activeElement.id")));
+                }
+            }
         }
         resetPage(view, messages);
         eval(view, @"window.playerControls({controlsVisible:true,showSubmitIntro:true,isPlaying:false,showOpeningOverlay:false,isLoading:false}); document.getElementById('submitIntroButton').click(); true");

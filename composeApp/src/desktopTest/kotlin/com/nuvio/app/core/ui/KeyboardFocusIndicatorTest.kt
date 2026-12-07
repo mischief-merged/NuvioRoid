@@ -219,6 +219,35 @@ class PlayerKeyboardFocusTest {
     private val facts get() = probe.getOrThrow()
 
     @Test
+    fun every_access_transition_matches_visible_dom_controls() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        val checks = facts.filterKeys { it.startsWith("access-") }
+        assertTrue(checks.size >= 20, "$facts")
+        checks.forEach { (name, result) ->
+            assertEquals("ok", result, "$name: $facts")
+            assertEquals("ok", facts[name.replaceFirst("access-", "tabs-")], "$name native Tab: $facts")
+            assertEquals("ok", facts[name.replaceFirst("access-", "clicks-")], "$name native click: $facts")
+        }
+        assertEquals("ok", facts["skip-timeout"], "$facts")
+        assertEquals("yes", facts["skip-timeout-restored"], "$facts")
+    }
+
+    @Test
+    fun blocked_shortcuts_and_nested_focus_use_the_same_access_boundary() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        assertEquals("0", facts["lock-shortcuts"], "$facts")
+        assertEquals("0", facts["opening-shortcuts"], "$facts")
+        assertEquals("shortcutsCloseButton", facts["immediate-modal-tab"], "$facts")
+        assertEquals("visible", facts["confirm-tab"], "$facts")
+        assertEquals("confirmOpener", facts["confirm-return"], "$facts")
+        assertEquals("end", facts["confirm-rebuilt-return"], "$facts")
+        assertEquals("confirmPointerOpener", facts["confirm-pointer-return"], "$facts")
+        assertEquals("visible", facts["font-tab"], "$facts")
+        assertEquals("1", facts["font-import"], "$facts")
+        assertEquals("subtitleFontRow", facts["font-return"], "$facts")
+    }
+
+    @Test
     fun real_keyboard_and_pointer_input_draw_both_bands_only_for_keyboard_focus() {
         if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
         listOf("time-click", "chat-click", "button-click").forEach { assertEquals("PLAIN", facts[it], "$it: $facts") }
@@ -313,9 +342,9 @@ private fun playerFocusFacts(): Map<String, String> {
     assertEquals(0, compile.exitValue(), compileLog)
     val log = File(directory, "result.txt")
     val run = ProcessBuilder(listOf("/usr/bin/open", "-n", "-W", "--stdout", log.absolutePath,
-        "--stderr", log.absolutePath, bundle.absolutePath, "--args", page.absolutePath))
+        "--stderr", log.absolutePath, bundle.absolutePath, "--args", page.absolutePath, File(source.parentFile, "PlayerAccessTransitions.js").absolutePath))
         .redirectErrorStream(true).start()
-    assertTrue(run.waitFor(90, TimeUnit.SECONDS), "The focus check did not finish")
+    assertTrue(run.waitFor(180, TimeUnit.SECONDS), "The focus check did not finish")
     val output = log.takeIf { it.isFile }?.readText().orEmpty() + run.inputStream.bufferedReader().readText()
     assertEquals(0, run.exitValue(), output)
     assertTrue(output.contains("probe-complete=yes"), output)

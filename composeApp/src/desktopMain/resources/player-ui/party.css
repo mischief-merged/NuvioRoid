@@ -692,7 +692,6 @@
   place-items: center;
   padding: 24px;
   background: rgba(0, 0, 0, .5);
-  animation: party-fade-in var(--motion-standard) ease;
 }
 
 .party-confirm-card {
@@ -705,7 +704,6 @@
   border: 1px solid var(--theme-border-default);
   background: var(--theme-surface-elevated);
   box-shadow: 0 20px 70px rgba(0, 0, 0, .45);
-  animation: party-card-in var(--motion-panel) var(--ease-out);
 }
 
 .party-confirm-title {

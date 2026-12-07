@@ -2128,6 +2128,15 @@ button:disabled {
 .modal-layer.modal-visible {
   opacity: 1;
   pointer-events: auto;
+  transition: none;
+}
+
+/* Keyboard traversal may arrive in the same event that reveals a control. */
+.player.keyboard-focus .header-actions,
+.player.keyboard-focus .center-controls,
+.player.keyboard-focus .progress,
+.modal-layer.modal-visible .track-panel {
+  transition: none;
 }
 
 .modal-layer.modal-closing {
