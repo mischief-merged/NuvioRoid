@@ -65,6 +65,7 @@ import nuvio.composeapp.generated.resources.servers_sign_in_subtitle
 import nuvio.composeapp.generated.resources.servers_sign_in_title
 import nuvio.composeapp.generated.resources.servers_username
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 internal data class ServerSignInRequest(
     val provider: ServerProvider,
@@ -147,7 +148,7 @@ internal fun ServerSignInSheet(
                         address = it
                         error = null
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().nuvioFocusBorder(tokens.shapes.button),
                     enabled = !connecting,
                     singleLine = true,
                     label = { Text(stringResource(Res.string.servers_address)) },
@@ -167,7 +168,7 @@ internal fun ServerSignInSheet(
                         username = it
                         error = null
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().nuvioFocusBorder(tokens.shapes.button),
                     enabled = !connecting,
                     singleLine = true,
                     label = { Text(stringResource(Res.string.servers_username)) },

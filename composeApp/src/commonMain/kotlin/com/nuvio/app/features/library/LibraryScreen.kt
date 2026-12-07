@@ -105,6 +105,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 fun LibraryScreen(
@@ -376,7 +377,11 @@ fun LibraryScreen(
                                         onClick = {
                                             LibraryDisplaySettingsRepository.setLayoutMode(targetLayout)
                                         },
-                                        modifier = Modifier.nuvioFocusBorder(CircleShape),
+                                        modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(if (targetLayout == LibraryLayoutMode.VERTICAL) {
+                                                    stringResource(Res.string.library_layout_show_vertical)
+                                                } else {
+                                                    stringResource(Res.string.library_layout_show_horizontal)
+                                                }),
                                     ) {
                                         Crossfade(
                                             targetState = targetLayout,
@@ -747,7 +752,7 @@ private fun CloudLibrarySearchField(
         },
         trailingIcon = {
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                IconButton(onClick = { onQueryChange("") }, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.compose_search_clear))) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(Res.string.compose_search_clear),
@@ -880,7 +885,7 @@ private fun CloudLibraryToolbar(
                     },
                 )
             }
-            IconButton(onClick = onRefresh, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+            IconButton(onClick = onRefresh, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.cloud_library_refresh))) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = stringResource(Res.string.cloud_library_refresh),
@@ -982,7 +987,7 @@ private fun CloudLibraryRow(
                     )
                 }
                 if (playableCount > 0) {
-                    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.action_play))) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = stringResource(Res.string.action_play),
@@ -1027,7 +1032,7 @@ private fun CloudLibraryFilePicker(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                IconButton(onClick = onBack, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.action_back))) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = stringResource(Res.string.action_back),

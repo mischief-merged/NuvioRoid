@@ -103,6 +103,8 @@ import nuvio.composeapp.generated.resources.settings_stream_background_descripti
 import nuvio.composeapp.generated.resources.settings_meta_background_mode_cinematic
 import nuvio.composeapp.generated.resources.settings_meta_background_mode_normal
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioTooltip
 
 internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
     item {
@@ -418,7 +420,7 @@ private fun BadgeUrlManagerDialog(
                 draftUrl = it
                 errorMessage = null
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
             label = { Text(stringResource(Res.string.settings_fusion_badge_url_label)) },
             singleLine = false,
             minLines = 2,
@@ -611,6 +613,7 @@ private fun BadgeUrlRow(
                     Text(text = stringResource(Res.string.settings_fusion_badge_preview_action), maxLines = 1)
                 }
                 IconButton(
+                    modifier = Modifier.nuvioTooltip(stringResource(Res.string.action_delete)),
                     enabled = enabled,
                     onClick = onDelete,
                 ) {

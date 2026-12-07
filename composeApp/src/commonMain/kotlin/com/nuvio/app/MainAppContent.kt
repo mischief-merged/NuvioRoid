@@ -229,6 +229,10 @@ import com.nuvio.app.core.ui.hasOpenPlatformModal
 import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerMainOverlay
 import com.nuvio.app.controller.ControllerNavigationHost
+import androidx.compose.runtime.SideEffect
+import com.nuvio.app.core.ui.dispatchDesktopMenuBack
+import com.nuvio.app.core.ui.DesktopMenuActions
+import com.nuvio.app.core.ui.DesktopMenuCommand
 
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -1738,6 +1742,39 @@ internal fun MainAppContent(
                         !ControllerFocusEngine.isModalOverlayActive &&
                         !hasOpenPlatformModal()
                 }
+                if (isDesktop) {
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            DesktopMenuActions.actions = emptyMap()
+                            DesktopMenuActions.isProfileSwitching = { false }
+                        }
+                    }
+                    SideEffect {
+                        fun openTab(tab: AppScreenTab) {
+                            repeat(navController.routes.size) {
+                                if (navController.currentRoute !is TabsRoute) navController.popBackStack()
+                            }
+                            handleRootTabClick(tab)
+                        }
+                        val actions = mutableMapOf<DesktopMenuCommand, () -> Unit>()
+                        DesktopMenuActions.isProfileSwitching = { profileSwitchLoading }
+                        DesktopMenuActions.shellAvailable = !fullPlayerOwnsInput
+                        DesktopMenuActions.canGoBack = currentRoute !is TabsRoute || selectedTab != AppScreenTab.Home || fullPlayerOwnsInput
+                        actions[DesktopMenuCommand.About] = { openSettingsPage(SettingsPage.About) }
+                        actions[DesktopMenuCommand.Settings] = { openTab(AppScreenTab.Settings) }
+                        actions[DesktopMenuCommand.Home] = { openTab(AppScreenTab.Home) }
+                        actions[DesktopMenuCommand.Search] = { openTab(AppScreenTab.Search); searchFocusRequestCount++ }
+                        actions[DesktopMenuCommand.Library] = { openTab(AppScreenTab.Library) }
+                        actions[DesktopMenuCommand.Downloads] = {
+                            navController.navigate(DownloadsRoute(downloadsTitle)) { launchSingleTop = true }
+                        }
+                        actions[DesktopMenuCommand.Profiles] = {
+                            playerSessionController.closeActiveSession(onClosed = onSwitchProfile)
+                        }
+                        actions[DesktopMenuCommand.Back] = { dispatchDesktopMenuBack(navigateBack) }
+                        DesktopMenuActions.actions = actions
+                    }
+                }
                 ControllerNavigationHost(
                     currentRoute = currentRoute,
                     selectedTab = selectedTab,
@@ -1995,6 +2032,8 @@ internal fun MainAppContent(
                             }
                         },
                         onTabSelected = ::handleRootTabClick,
+                        onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) { launchSingleTop = true } },
+                        onProfilesClick = { playerSessionController.closeActiveSession(onClosed = onSwitchProfile) },
                         onProfileSelected = { profile ->
                             val switchProfileAction = {
                                 profileSwitchLoading = true

@@ -3734,4 +3734,14 @@
     <string name="finish_within_unknown">Length unknown</string>
     <string name="finish_within_empty">Nothing fits this time. Try a longer time or turn the filter off.</string>
     <string name="finish_within_ready_only">Ready downloads only</string>
+    <string name="navigation_profiles">Profiles</string>
+    <string name="navigation_go_menu">Go</string>
+    <string name="navigation_view_menu">View</string>
+    <string name="navigation_settings_menu">Settings…</string>
+    <string name="navigation_zoom_menu">Zoom</string>
+    <string name="keyboard_options_hint">Options: Menu or Shift-F10</string>
+    <string name="keyboard_manual_play_hint">Play manually: Menu or Shift-F10</string>
+    <string name="keyboard_lists_hint">Choose lists: Menu or Shift-F10</string>
+    <string name="navigation_enter_full_screen">Enter Full Screen</string>
+    <string name="navigation_exit_full_screen">Exit Full Screen</string>
 </resources>

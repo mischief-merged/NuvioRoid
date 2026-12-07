@@ -75,6 +75,7 @@ import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.ReorderableCollectionItemScope
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import com.nuvio.app.core.ui.nuvioTooltip
 
 enum class CollectionEditorPage {
     Root,
@@ -593,7 +594,7 @@ private fun FolderListItem(
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         },
                     ).size(36.dp)
-                },
+                }.nuvioTooltip(stringResource(Res.string.action_reorder)),
                 onClick = {},
             ) {
                 Icon(
@@ -604,7 +605,7 @@ private fun FolderListItem(
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
-            IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onEdit, modifier = Modifier.size(36.dp).nuvioTooltip(stringResource(Res.string.action_edit))) {
                 Icon(
                     imageVector = Icons.Rounded.Edit,
                     contentDescription = stringResource(Res.string.action_edit),
@@ -612,7 +613,7 @@ private fun FolderListItem(
                     tint = MaterialTheme.colorScheme.primary,
                 )
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp).nuvioTooltip(stringResource(Res.string.action_delete))) {
                 Icon(
                     imageVector = Icons.Rounded.Delete,
                     contentDescription = stringResource(Res.string.action_delete),
@@ -2211,7 +2212,7 @@ private fun FolderTmdbSourceCard(
                 }
                 IconButton(
                     onClick = onRemove,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(36.dp).nuvioTooltip(stringResource(Res.string.action_remove)),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -2257,7 +2258,7 @@ private fun FolderTraktSourceCard(
                 }
                 IconButton(
                     onClick = onEdit,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(36.dp).nuvioTooltip(stringResource(Res.string.action_edit)),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Edit,
@@ -2268,7 +2269,7 @@ private fun FolderTraktSourceCard(
                 }
                 IconButton(
                     onClick = onRemove,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(36.dp).nuvioTooltip(stringResource(Res.string.action_remove)),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -2332,7 +2333,7 @@ private fun FolderCatalogSourceCard(
                 }
                 IconButton(
                     onClick = onRemove,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(36.dp).nuvioTooltip(stringResource(Res.string.action_remove)),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,

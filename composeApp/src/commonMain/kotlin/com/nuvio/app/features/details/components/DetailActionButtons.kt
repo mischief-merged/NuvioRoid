@@ -64,6 +64,10 @@ import nuvio.composeapp.generated.resources.playback_unavailable
 import nuvio.composeapp.generated.resources.random_episode_title
 import nuvio.composeapp.generated.resources.shuffle_stop
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.keyboardSecondaryAction
+import com.nuvio.app.core.ui.nuvioTooltip
+import nuvio.composeapp.generated.resources.keyboard_lists_hint
+import nuvio.composeapp.generated.resources.keyboard_manual_play_hint
 
 data class DetailSecondaryAction(
     val label: String,
@@ -132,6 +136,7 @@ fun DetailActionButtons(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .keyboardSecondaryAction(onPlayLongClick.takeIf { playEnabled }, stringResource(Res.string.keyboard_manual_play_hint))
                         .combinedClickable(
                             enabled = playEnabled,
                             onClick = {
@@ -269,6 +274,7 @@ fun DetailActionButtons(
                         modifier = Modifier
                             .size(iconButtonSize)
                             .nuvioFocusBorder(CircleShape)
+                            .nuvioTooltip(actionsMenuLabel)
                             .clickable(role = Role.Button) {
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 actionsExpanded = !actionsExpanded
@@ -384,6 +390,8 @@ internal fun DetailIconAction(
             modifier = Modifier
                 .size(size)
                 .nuvioFocusBorder(CircleShape)
+                .then(if (onLongClick == null) Modifier.nuvioTooltip(label) else Modifier)
+                .keyboardSecondaryAction(onLongClick, stringResource(Res.string.keyboard_lists_hint))
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = onLongClick,

@@ -47,6 +47,8 @@ internal object NativePlayerBridge {
      * GType conflict with Skiko on some JDK builds). Must be the first thing
      * main() calls. Approach from skoruppa's linux-webkitgtk branch.
      */
+    external fun updateApplicationMenu(settingsTitle: String, aboutEnabled: Boolean, settingsEnabled: Boolean)
+
     external fun initGtkEarly(): Boolean
 
     external fun playbackNetworkIdentity(): String

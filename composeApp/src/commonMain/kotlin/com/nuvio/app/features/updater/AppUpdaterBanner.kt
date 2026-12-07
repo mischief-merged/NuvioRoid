@@ -76,6 +76,7 @@ import nuvio.composeapp.generated.resources.updates_release_notes
 import nuvio.composeapp.generated.resources.updates_title_allow_installs
 import nuvio.composeapp.generated.resources.updates_title_available
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 fun AppUpdaterHost(
@@ -261,7 +262,7 @@ private fun AppUpdateBanner(
             IconButton(
                 onClick = onShowReleaseNotes,
                 enabled = update.notes.isNotBlank(),
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(40.dp).nuvioTooltip(stringResource(Res.string.updates_release_notes)),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Info,
@@ -292,7 +293,7 @@ private fun AppUpdateBanner(
             if (!state.isDownloading) {
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(40.dp).nuvioTooltip(stringResource(Res.string.action_close)),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -336,7 +337,7 @@ private fun ReleaseNotesDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onDismiss) {
+            IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.action_close)), onClick = onDismiss) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = stringResource(Res.string.action_close),

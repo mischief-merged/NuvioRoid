@@ -27,6 +27,8 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.settings_hide_secret
 import nuvio.composeapp.generated.resources.settings_show_secret
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 internal fun SettingsSecretTextField(
@@ -52,7 +54,7 @@ internal fun SettingsSecretTextField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier,
+        modifier = modifier.nuvioFocusBorder(shape),
         enabled = enabled,
         isError = isError,
         singleLine = true,
@@ -66,7 +68,9 @@ internal fun SettingsSecretTextField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = imeAction),
         keyboardActions = keyboardActions,
         trailingIcon = {
-            IconButton(onClick = { visible = !visible }) {
+            IconButton(modifier = Modifier.nuvioTooltip(stringResource(
+                        if (visible) Res.string.settings_hide_secret else Res.string.settings_show_secret,
+                    )), onClick = { visible = !visible }) {
                 Icon(
                     imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                     contentDescription = stringResource(

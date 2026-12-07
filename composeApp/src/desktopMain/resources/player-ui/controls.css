@@ -3920,3 +3920,19 @@ svg {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.player-icon-tooltip {
+  position: fixed;
+  z-index: 10000;
+  max-width: calc(100vw - 32px);
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: #202124;
+  color: #f4f7fb;
+  font: inherit;
+  pointer-events: none;
+}
+
+.player.chrome-hidden ~ .player-icon-tooltip {
+  display: none;
+}

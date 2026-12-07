@@ -296,6 +296,7 @@ object ControllerFocusEngine {
                 activeModalOverlays.add(entry)
             }
         }
+        com.nuvio.app.core.ui.DesktopMenuActions.spatialModalOpen = hasExplicitModalOverlay
         if (alreadyOnTop) return
 
         val rePromoted = rePromotedEntry
@@ -337,6 +338,7 @@ object ControllerFocusEngine {
                 remainingTop = activeModalOverlays.lastOrNull()
             }
         }
+        com.nuvio.app.core.ui.DesktopMenuActions.spatialModalOpen = hasExplicitModalOverlay
         if (!wasRemoved || !wasTop) return
 
         val current = _focusedNodeId.value?.let { nodes[it] }

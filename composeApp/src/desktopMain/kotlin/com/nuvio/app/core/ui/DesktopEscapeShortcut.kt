@@ -40,12 +40,14 @@ internal object DesktopEscapeShortcut {
             modalHandlers.removeAll { it === handler }
             modalHandlers.add(handler)
         }
+        DesktopMenuActions.platformModalOpen = hasOpenModal()
     }
 
     fun unregisterModal(handler: () -> Unit) {
         synchronized(modalHandlers) {
             modalHandlers.removeAll { it === handler }
         }
+        DesktopMenuActions.platformModalOpen = hasOpenModal()
     }
 
     fun hasOpenModal(): Boolean = synchronized(modalHandlers) { modalHandlers.isNotEmpty() }
@@ -55,12 +57,14 @@ internal object DesktopEscapeShortcut {
             localHandlers.removeAll { it === handler }
             localHandlers.add(handler)
         }
+        DesktopMenuActions.localBack = true
     }
 
     fun unregisterLocal(handler: () -> Unit) {
         synchronized(localHandlers) {
             localHandlers.removeAll { it === handler }
         }
+        DesktopMenuActions.localBack = synchronized(localHandlers) { localHandlers.isNotEmpty() }
     }
 
     /** Runs the innermost active modal back handler, returning true if one handled back. */

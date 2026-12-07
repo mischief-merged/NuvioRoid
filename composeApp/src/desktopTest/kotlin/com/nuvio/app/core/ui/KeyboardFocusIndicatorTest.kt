@@ -255,6 +255,8 @@ class PlayerKeyboardFocusTest {
         assertEquals("RING", facts["play-key"], "play")
         assertEquals("hidden", facts["chrome-before"])
         assertEquals("shown", facts["chrome-after"], "hidden chrome")
+        assertEquals("shown", facts["tooltip-hover"], "hover label: $facts")
+        assertEquals("shown", facts["tooltip-key"], "keyboard label: $facts")
     }
 }
 

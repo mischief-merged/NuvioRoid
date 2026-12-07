@@ -57,6 +57,7 @@ import nuvio.composeapp.generated.resources.detail_btn_play
 import nuvio.composeapp.generated.resources.player_next_episode
 import nuvio.composeapp.generated.resources.player_seek_position
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 internal val MiniPlayerControlsHeight = 68.dp
 internal const val MiniPlayerDockTestTag = "mini_player_dock"
@@ -238,7 +239,7 @@ private fun MiniPlayerIconButton(
     val tokens = MaterialTheme.nuvio
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(NuvioTokens.Space.s32),
+        modifier = Modifier.size(NuvioTokens.Space.s32).nuvioTooltip(contentDescription),
     ) {
         Icon(
             imageVector = icon,

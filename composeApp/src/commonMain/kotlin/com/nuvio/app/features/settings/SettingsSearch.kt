@@ -42,6 +42,8 @@ import com.nuvio.app.isIos
 import com.nuvio.app.supportsPosterNavigationMotion
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioTooltip
 
 internal sealed class SettingsSearchTarget {
     data class Page(val page: SettingsPage) : SettingsSearchTarget()
@@ -1216,7 +1218,7 @@ private fun SettingsSearchField(
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.xl)),
         singleLine = true,
         shape = RoundedCornerShape(NuvioTokens.Radius.xl),
         leadingIcon = {
@@ -1228,7 +1230,7 @@ private fun SettingsSearchField(
         },
         trailingIcon = if (query.isNotBlank()) {
             {
-                IconButton(onClick = { onQueryChange("") }) {
+                IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.compose_search_clear)), onClick = { onQueryChange("") }) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(Res.string.compose_search_clear),

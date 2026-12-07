@@ -150,6 +150,7 @@ internal fun Modifier.posterCardClickable(
                 Modifier
             },
         )
+        .keyboardSecondaryAction(handleLongClick, spatialFocusId = controllerFocusId)
         .combinedClickable(
             interactionSource = interactionSource,
             indication = if (!isDesktop && onPosterClickAnchor == null) LocalIndication.current else null,

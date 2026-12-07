@@ -62,6 +62,7 @@ import androidx.compose.ui.window.DialogProperties
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 /** What the user asked to move, and where it starts. */
 internal sealed interface MoveRequest {
@@ -432,7 +433,7 @@ private fun ChecklistDialog(
                         )
                         IconButton(
                             onClick = { if (isOpen) expanded.remove(group.key) else expanded.add(group.key) },
-                            modifier = Modifier.nuvioFocusBorder(CircleShape),
+                            modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(toggleLabel),
                         ) {
                             Icon(
                                 imageVector = if (isOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,

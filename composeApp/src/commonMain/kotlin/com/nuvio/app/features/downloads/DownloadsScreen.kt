@@ -92,6 +92,7 @@ import com.nuvio.app.isDesktop
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 fun DownloadsScreen(
@@ -484,6 +485,7 @@ internal fun DownloadsScreenContent(
                     val headerColor = MaterialTheme.nuvio.colors.textPrimary
                     if (com.nuvio.app.isDesktop) {
                         FilterChip(
+                            modifier = Modifier.nuvioFocusBorder(RoundedCornerShape(8.dp)),
                             selected = holdState.travel.enabled,
                             onClick = { connectionHold.updateInBackground { setTravelEnabled(!state.value.travel.enabled) } },
                             label = { Text(stringResource(if (holdState.travel.enabled) Res.string.travel_mode_on else Res.string.travel_mode_off)) },
@@ -491,6 +493,7 @@ internal fun DownloadsScreenContent(
                     }
                     if (selectedShowId == null && !showingTripReady && canScanDisk) {
                         TextButton(
+                            modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
                             enabled = !scanningDisk,
                             onClick = {
                                 scanningDisk = true
@@ -527,7 +530,7 @@ internal fun DownloadsScreenContent(
                                 selectedIds = emptySet()
                                 showingTripReady = true
                             },
-                            modifier = Modifier.semantics { contentDescription = tripReadyDescription },
+                            modifier = Modifier.semantics { contentDescription = tripReadyDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                         ) {
                             Text(
                                 text = stringResource(Res.string.downloads_trip_ready_button),
@@ -538,6 +541,7 @@ internal fun DownloadsScreenContent(
                     }
                     if (canCleanUpWatched && selectedShowId == null && !showingTripReady && cleanableWatched.isNotEmpty()) {
                         TextButton(
+                            modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
                             onClick = {
                                 selecting = false
                                 selectedIds = emptySet()
@@ -553,6 +557,7 @@ internal fun DownloadsScreenContent(
                     }
                     if (!showingTripReady && extras != null && uiState.completedItems.isNotEmpty()) {
                         TextButton(
+                            modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
                             onClick = {
                                 selecting = !selecting
                                 selectedIds = emptySet()
@@ -587,7 +592,7 @@ internal fun DownloadsScreenContent(
                     if (rechecks != null) {
                         val checkAllText = stringResource(Res.string.downloads_check_all)
                         IconButton(
-                            modifier = Modifier.nuvioFocusBorder(CircleShape),
+                            modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(checkAllText),
                             onClick = {
                                 checkScope.launch {
                                     val summary = rechecks.checkAll()
@@ -609,7 +614,7 @@ internal fun DownloadsScreenContent(
                         }
                     }
                     IconButton(
-                        modifier = Modifier.nuvioFocusBorder(CircleShape),
+                        modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.downloads_open_directory)),
                         onClick = {
                             if (!openDownloadsFolder()) {
                                 NuvioToastController.show(openDownloadsDirectoryFailedText)
@@ -950,7 +955,7 @@ private fun SelectionBar(count: Int, onMove: () -> Unit) {
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.labelLarge,
         )
-        TextButton(onClick = onMove, modifier = Modifier.semantics { contentDescription = moveDescription }) {
+        TextButton(onClick = onMove, modifier = Modifier.semantics { contentDescription = moveDescription }.nuvioFocusBorder(ButtonDefaults.textShape)) {
             Text(stringResource(Res.string.downloads_move_selected), style = MaterialTheme.typography.labelLarge)
         }
     }
@@ -1221,7 +1226,7 @@ private fun LazyListScope.completedDownloadsContent(
                                 .toggleable(value = showSelected, role = Role.Checkbox) { extras.onToggleSelected(episodeIds) }
                                 .semantics { contentDescription = selectShowDescription }
                         } else {
-                            Modifier.clickable(role = Role.Button) { onOpenShow(item.parentMetaId, item.title) }
+                            Modifier.nuvioFocusBorder(RoundedCornerShape(4.dp)).clickable(role = Role.Button) { onOpenShow(item.parentMetaId, item.title) }
                         },
                     ),
                 shape = MaterialTheme.shapes.medium,
@@ -1266,7 +1271,7 @@ private fun LazyListScope.completedDownloadsContent(
                         if (extras != null) {
                             TextButton(
                                 onClick = { extras.onMove(episodeIds) },
-                                modifier = Modifier.semantics { contentDescription = moveShowDescription },
+                                modifier = Modifier.semantics { contentDescription = moveShowDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                             ) {
                                 Text(stringResource(Res.string.downloads_move_to), style = MaterialTheme.typography.labelLarge)
                             }
@@ -1503,7 +1508,7 @@ private fun DownloadRow(
                         .toggleable(value = selectedHere, role = Role.Checkbox) { extras.onToggleSelected(setOf(item.id)) }
                         .semantics { contentDescription = selectDescription }
                 } else if (item.isPlayable && reachable) {
-                    Modifier.clickable(role = Role.Button, onClick = onOpen)
+                    Modifier.nuvioFocusBorder(RoundedCornerShape(4.dp)).clickable(role = Role.Button, onClick = onOpen)
                 } else {
                     Modifier.semantics(mergeDescendants = true) {}
                 },
@@ -1680,7 +1685,7 @@ private fun DownloadRow(
                     }
                     when (item.status) {
                         DownloadStatus.Downloading -> {
-                            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
                                 Icon(
                                     imageVector = Icons.Rounded.Pause,
                                     contentDescription = pauseDescription,
@@ -1689,14 +1694,14 @@ private fun DownloadRow(
                         }
                         // One that waits for a better connection, free space, or storage limit is offered a pause, which keeps it paused when that ends.
                         DownloadStatus.Paused -> if (item.pausedByConnection || item.pausedByFreeSpace || item.autoDownloadStop == AutoDownloadStop.TotalStorageLimit) {
-                            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
                                 Icon(
                                     imageVector = Icons.Rounded.Pause,
                                     contentDescription = pauseDescription,
                                 )
                             }
                         } else {
-                            IconButton(onClick = onResume, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                            IconButton(onClick = onResume, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(resumeDescription)) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = resumeDescription,
@@ -1723,7 +1728,7 @@ private fun DownloadRow(
                                     }
                                 }
                                 // A placeholder is not played: it is not the video.
-                                if (!item.isPlaceholder) IconButton(onClick = onOpen, enabled = reachable, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                                if (!item.isPlaceholder) IconButton(onClick = onOpen, enabled = reachable, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(playDescription)) {
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
                                         contentDescription = playDescription,
@@ -1754,7 +1759,7 @@ private fun DownloadRow(
                         }
                     }
                     if (onOpenDetails != null && !selectable && (episodeLinks == null || !item.isEpisode)) {
-                        IconButton(onClick = { onOpenDetails(item) }, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                        IconButton(onClick = { onOpenDetails(item) }, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.cw_action_go_to_details))) {
                             Icon(
                                 imageVector = Icons.Rounded.Info,
                                 contentDescription = stringResource(Res.string.cw_action_go_to_details),
@@ -1762,7 +1767,7 @@ private fun DownloadRow(
                         }
                     }
                     // While a move has the item it cannot be deleted; the status line says why.
-                    IconButton(onClick = onDelete, enabled = !isMoving, modifier = Modifier.nuvioFocusBorder(CircleShape)) {
+                    IconButton(onClick = onDelete, enabled = !isMoving, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(deleteDescription)) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
                             contentDescription = deleteDescription,
@@ -1944,21 +1949,21 @@ private fun EpisodeLinkButtons(
     val showDescription = stringResource(Res.string.downloads_go_to_show_description, name)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(
-            modifier = Modifier.semantics { contentDescription = detailsDescription },
+            modifier = Modifier.semantics { contentDescription = detailsDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
             onClick = { links.onEpisodeDetails(item) },
         ) {
             Text(text = stringResource(Res.string.nav_episode_details), style = MaterialTheme.typography.labelLarge)
         }
         if (item.seasonNumber != null) {
             TextButton(
-                modifier = Modifier.semantics { contentDescription = seasonDescription },
+                modifier = Modifier.semantics { contentDescription = seasonDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                 onClick = { links.onGoToSeason(item) },
             ) {
                 Text(text = stringResource(Res.string.nav_go_to_season), style = MaterialTheme.typography.labelLarge)
             }
         }
         TextButton(
-            modifier = Modifier.semantics { contentDescription = showDescription },
+            modifier = Modifier.semantics { contentDescription = showDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
             onClick = { links.onGoToShow(item) },
         ) {
             Text(text = stringResource(Res.string.downloads_auto_go_to_show), style = MaterialTheme.typography.labelLarge)
@@ -1976,7 +1981,7 @@ private fun placeholderRowReason(item: DownloadItem): String =
 private fun CheckAgainButton(item: DownloadItem, onCheckAgain: (DownloadItem) -> Unit) {
     val description = stringResource(Res.string.downloads_check_again_description, item.nameForLabels())
     TextButton(
-        modifier = Modifier.semantics { contentDescription = description },
+        modifier = Modifier.semantics { contentDescription = description }.nuvioFocusBorder(ButtonDefaults.textShape),
         onClick = { onCheckAgain(item) },
     ) {
         Text(text = stringResource(Res.string.downloads_check_again), style = MaterialTheme.typography.labelLarge)
@@ -2007,7 +2012,7 @@ private fun PlaceholderDetails(
             if (onChooseAnotherSource != null) {
                 val chooseDescription = stringResource(Res.string.downloads_choose_another_source_description, name)
                 TextButton(
-                    modifier = Modifier.semantics { contentDescription = chooseDescription },
+                    modifier = Modifier.semantics { contentDescription = chooseDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = { onChooseAnotherSource(item) },
                 ) {
                     Text(text = stringResource(Res.string.downloads_choose_another_source), style = MaterialTheme.typography.labelLarge)
@@ -2016,7 +2021,7 @@ private fun PlaceholderDetails(
             if (onReplaceWithNewCopy != null) {
                 val replaceDescription = stringResource(Res.string.downloads_replace_with_new_copy_description, name)
                 TextButton(
-                    modifier = Modifier.semantics { contentDescription = replaceDescription },
+                    modifier = Modifier.semantics { contentDescription = replaceDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = onReplaceWithNewCopy,
                 ) {
                     Text(text = stringResource(Res.string.downloads_replace_with_new_copy), style = MaterialTheme.typography.labelLarge)
@@ -2063,7 +2068,7 @@ private fun SourceSearchDetails(
                 if (onChooseAnotherSource != null) {
                     val pickDescription = stringResource(Res.string.downloads_pick_source_myself_description, name)
                     TextButton(
-                        modifier = Modifier.semantics { contentDescription = pickDescription },
+                        modifier = Modifier.semantics { contentDescription = pickDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                         onClick = { onChooseAnotherSource(item) },
                     ) {
                         Text(text = stringResource(Res.string.downloads_pick_source_myself), style = MaterialTheme.typography.labelLarge)
@@ -2097,7 +2102,7 @@ private fun FailureDetails(
                 val chooseText = stringResource(Res.string.downloads_choose_another_source)
                 val chooseDescription = stringResource(Res.string.downloads_choose_another_source_description, name)
                 TextButton(
-                    modifier = Modifier.semantics { contentDescription = chooseDescription },
+                    modifier = Modifier.semantics { contentDescription = chooseDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = { onChooseAnotherSource(item) },
                 ) {
                     Text(text = chooseText, style = MaterialTheme.typography.labelLarge)
@@ -2117,7 +2122,7 @@ private fun FailureDetails(
                     stringResource(Res.string.downloads_retry_description, name)
                 }
                 TextButton(
-                    modifier = Modifier.semantics { contentDescription = retryDescription },
+                    modifier = Modifier.semantics { contentDescription = retryDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = onRetry,
                 ) {
                     Text(text = retryText, style = MaterialTheme.typography.labelLarge)
@@ -2132,7 +2137,7 @@ private fun FailureDetails(
 private fun DownloadAnywayButton(item: DownloadItem) {
     val anywayDescription = stringResource(Res.string.downloads_oversized_download_anyway_description, item.nameForLabels())
     TextButton(
-        modifier = Modifier.semantics { contentDescription = anywayDescription },
+        modifier = Modifier.semantics { contentDescription = anywayDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
         onClick = { DownloadsRepository.acceptOversizedDownload(item.id) },
     ) {
         Text(text = stringResource(Res.string.downloads_held_download_anyway), style = MaterialTheme.typography.labelLarge)
@@ -2158,7 +2163,7 @@ private fun SpeedLimitLine(megabytesPerSecond: Int, onChange: (() -> Unit)?) {
         if (onChange != null) {
             val description = stringResource(Res.string.downloads_speed_limit_change_description)
             TextButton(
-                modifier = Modifier.semantics { contentDescription = description },
+                modifier = Modifier.semantics { contentDescription = description }.nuvioFocusBorder(ButtonDefaults.textShape),
                 onClick = onChange,
             ) {
                 Text(text = stringResource(Res.string.downloads_speed_limit_change), style = MaterialTheme.typography.labelLarge)
@@ -2215,7 +2220,7 @@ internal fun ConnectionHoldLine(reason: LimitedConnectionReason, onDownloadAnywa
             )
         }
         if (reason.canDownloadAnyway) TextButton(
-            modifier = Modifier.semantics { contentDescription = anywayDescription },
+            modifier = Modifier.semantics { contentDescription = anywayDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
             onClick = onDownloadAnyway,
         ) {
             Text(text = stringResource(Res.string.downloads_held_download_anyway), style = MaterialTheme.typography.labelLarge)
@@ -2267,7 +2272,7 @@ private fun EmptyDownloads(showSeasonHint: Boolean, onBrowse: (() -> Unit)?) {
             }
         }
         if (onBrowse != null) {
-            TextButton(onClick = onBrowse) {
+            TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = onBrowse) {
                 Text(text = stringResource(Res.string.downloads_empty_browse), style = MaterialTheme.typography.labelLarge)
             }
         }
@@ -2306,7 +2311,7 @@ private fun StoreProblemBanner(problem: DownloadsStoreProblem, onOpenDownloadsFo
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
-            TextButton(onClick = onOpenDownloadsFolder) {
+            TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = onOpenDownloadsFolder) {
                 Text(
                     text = stringResource(Res.string.downloads_open_directory),
                     style = MaterialTheme.typography.labelLarge,
@@ -2332,11 +2337,11 @@ private fun FailedActions(failedCount: Int, retryableCount: Int) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (retryableCount > 0) {
-            TextButton(onClick = { DownloadsRepository.retryAllFailed() }) {
+            TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { DownloadsRepository.retryAllFailed() }) {
                 Text(text = stringResource(Res.string.downloads_retry_all_failed), style = MaterialTheme.typography.labelLarge)
             }
         }
-        TextButton(onClick = { DownloadsRepository.clearFailed() }) {
+        TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { DownloadsRepository.clearFailed() }) {
             Text(text = stringResource(Res.string.downloads_clear_failed), style = MaterialTheme.typography.labelLarge)
         }
     }

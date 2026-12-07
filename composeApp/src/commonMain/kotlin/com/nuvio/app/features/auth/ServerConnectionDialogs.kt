@@ -92,6 +92,8 @@ import nuvio.composeapp.generated.resources.server_warning_public
 import nuvio.composeapp.generated.resources.server_warning_public_http
 import nuvio.composeapp.generated.resources.server_warning_title
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 internal fun ServerConnectionMenu(
@@ -102,7 +104,7 @@ internal fun ServerConnectionMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Column(modifier = modifier) {
-        IconButton(onClick = { expanded = true }) {
+        IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.server_menu_content_description)), onClick = { expanded = true }) {
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
                 contentDescription = stringResource(Res.string.server_menu_content_description),
@@ -181,7 +183,7 @@ internal fun ServerConnectionSheet(
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().nuvioFocusBorder(tokens.shapes.button),
                 enabled = !state.isDiscovering,
                 singleLine = true,
                 placeholder = { Text(stringResource(Res.string.server_connect_url_placeholder)) },

@@ -119,6 +119,10 @@ import nuvio.composeapp.generated.resources.sidebar_library
 import nuvio.composeapp.generated.resources.sidebar_search
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.material.icons.filled.Download
+import com.nuvio.app.core.ui.nuvioTooltip
+import nuvio.composeapp.generated.resources.compose_settings_root_switch_profile_title
+import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
 
 internal val DesktopSidebarCollapsedWidth = 68.dp
 internal val DesktopSidebarExpandedWidth = 192.dp
@@ -761,6 +765,7 @@ internal fun AppLaunchOverlay(
 internal fun DesktopHoverSidebar(
     selectedTab: AppScreenTab,
     onTabSelected: (AppScreenTab) -> Unit,
+    onDownloadsClick: () -> Unit = {},
     onProfileSelected: (NuvioProfile) -> Unit,
     onAddProfileRequested: () -> Unit,
     sidebarExpanded: Boolean = false,
@@ -810,7 +815,7 @@ internal fun DesktopHoverSidebar(
             }
             val navColumnHeight = DesktopSidebarItemHeight * AppScreenTab.entries.size
             val centeredNavTop = ((maxHeight - navColumnHeight) / 2).coerceAtLeast(0.dp)
-            val availableNavOffset = (maxHeight - navColumnHeight - centeredNavTop).coerceAtLeast(0.dp)
+            val availableNavOffset = (maxHeight - navColumnHeight - DesktopSidebarItemHeight - centeredNavTop).coerceAtLeast(0.dp)
             val navColumnOffset = (minNavTop - centeredNavTop)
                 .coerceIn(0.dp, availableNavOffset)
             val animatedNavColumnOffset by animateDpAsState(
@@ -826,6 +831,7 @@ internal fun DesktopHoverSidebar(
                     .fillMaxWidth()
                     .height(DesktopSidebarItemHeight)
                     .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .nuvioTooltip(stringResource(Res.string.compose_settings_root_switch_profile_title), com.nuvio.app.controller.isControllerNodeFocused("sidebar_profile_trigger"), accessibilityName = true)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -864,8 +870,8 @@ internal fun DesktopHoverSidebar(
 
             Column(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset(y = animatedNavColumnOffset)
+                    .align(Alignment.TopCenter)
+                    .offset(y = centeredNavTop + animatedNavColumnOffset)
                     .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -878,7 +884,7 @@ internal fun DesktopHoverSidebar(
                 ) { color ->
                     Icon(
                         imageVector = Icons.Filled.Home,
-                        contentDescription = stringResource(Res.string.compose_nav_home),
+                        contentDescription = null,
                         modifier = Modifier.size(DesktopSidebarIconSize),
                         tint = color,
                     )
@@ -892,7 +898,7 @@ internal fun DesktopHoverSidebar(
                 ) { color ->
                     Icon(
                         painter = painterResource(Res.drawable.sidebar_search),
-                        contentDescription = stringResource(Res.string.compose_nav_search),
+                        contentDescription = null,
                         modifier = Modifier.size(DesktopSidebarIconSize),
                         tint = color,
                     )
@@ -906,7 +912,7 @@ internal fun DesktopHoverSidebar(
                 ) { color ->
                     Icon(
                         painter = painterResource(Res.drawable.sidebar_library),
-                        contentDescription = stringResource(Res.string.compose_nav_library),
+                        contentDescription = null,
                         modifier = Modifier.size(DesktopSidebarIconSize),
                         tint = color,
                     )
@@ -920,10 +926,19 @@ internal fun DesktopHoverSidebar(
                 ) { color ->
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = stringResource(Res.string.compose_settings_page_root),
+                        contentDescription = null,
                         modifier = Modifier.size(DesktopSidebarIconSize),
                         tint = color,
                     )
+                }
+                DesktopSidebarItem(
+                    id = "sidebar_downloads",
+                    label = stringResource(Res.string.compose_settings_root_downloads_title),
+                    selected = false,
+                    expanded = sidebarExpanded,
+                    onClick = onDownloadsClick,
+                ) { color ->
+                    Icon(Icons.Filled.Download, null, Modifier.size(DesktopSidebarIconSize), tint = color)
                 }
             }
         }
@@ -1008,6 +1023,7 @@ private fun DesktopSidebarItem(
         modifier = Modifier
             .fillMaxWidth()
             .height(DesktopSidebarItemHeight)
+            .nuvioTooltip(label, com.nuvio.app.controller.isControllerNodeFocused(id), accessibilityName = true)
             .controllerFocusable(
                 id = id,
                 zone = ControllerFocusZone.Navigation,

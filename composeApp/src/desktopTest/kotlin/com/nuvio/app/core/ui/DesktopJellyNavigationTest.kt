@@ -23,7 +23,6 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.unit.dp
 import org.junit.Rule
@@ -32,6 +31,8 @@ import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.onNodeWithTag
 
 class DesktopJellyNavigationTest {
     @get:Rule
@@ -86,7 +87,7 @@ class DesktopJellyNavigationTest {
         val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.VideoLibrary, Icons.Default.Settings)
         compose.setContent {
             NuvioTheme {
-                Box(Modifier.size(640.dp, 220.dp).background(Color(0xFF151619))) {
+                Box(Modifier.size(640.dp, 220.dp).background(Color(0xFF151619)).testTag("navigation")) {
                     DesktopNavigationBar(
                         items = labels.mapIndexed { index, label ->
                             FloatingNavigationItem(
@@ -123,6 +124,6 @@ class DesktopJellyNavigationTest {
 
     private fun savePreview(name: String) {
         val directory = File("build/reports/jelly-navigation").apply { mkdirs() }
-        ImageIO.write(compose.onRoot().captureToImage().toAwtImage(), "png", File(directory, "$name.png"))
+        ImageIO.write(compose.onNodeWithTag("navigation").captureToImage().toAwtImage(), "png", File(directory, "$name.png"))
     }
 }

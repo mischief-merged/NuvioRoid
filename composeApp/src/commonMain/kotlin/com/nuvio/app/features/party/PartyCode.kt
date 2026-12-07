@@ -52,6 +52,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.nuvio
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 @Composable
 internal fun CodeField(
@@ -83,7 +85,7 @@ internal fun CodeField(
         modifier = modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { focused = it.isFocused }.nuvioFocusBorder(RoundedCornerShape(12.dp)),
         decorationBox = {
             CodeSlots(
                 code = code,

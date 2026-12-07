@@ -76,6 +76,7 @@ import nuvio.composeapp.generated.resources.silo_profiles_title
 import nuvio.composeapp.generated.resources.silo_use_code
 import nuvio.composeapp.generated.resources.silo_use_password
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -155,7 +156,7 @@ private fun AddressStep(state: SiloSignInState, flow: SiloSignInFlow, initial: S
     OutlinedTextField(
         value = address,
         onValueChange = { address = it },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().nuvioFocusBorder(MaterialTheme.nuvio.shapes.button),
         enabled = !finding,
         singleLine = true,
         label = { Text(stringResource(Res.string.servers_address)) },
@@ -244,7 +245,7 @@ private fun PasswordStep(state: SiloSignInState, flow: SiloSignInFlow) {
         OutlinedTextField(
             value = username,
             onValueChange = { username = it },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().nuvioFocusBorder(tokens.shapes.button),
             enabled = !state.busy,
             singleLine = true,
             label = { Text(stringResource(Res.string.servers_username)) },
