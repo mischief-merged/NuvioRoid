@@ -13,6 +13,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.triStateToggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -52,6 +54,7 @@ import com.nuvio.app.core.ui.DialogButtonStyle
 import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -408,6 +411,7 @@ private fun ChecklistDialog(
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .nuvioFocusBorder(RoundedCornerShape(8.dp))
                             .triStateToggleable(state = state, role = Role.Checkbox) {
                                 if (state == ToggleableState.On) selected.removeAll(ids) else ids.filter { it !in selected }.forEach(selected::add)
                             }
@@ -426,7 +430,10 @@ private fun ChecklistDialog(
                             if (isOpen) Res.string.download_folder_checklist_collapse else Res.string.download_folder_checklist_expand,
                             group.title,
                         )
-                        IconButton(onClick = { if (isOpen) expanded.remove(group.key) else expanded.add(group.key) }) {
+                        IconButton(
+                            onClick = { if (isOpen) expanded.remove(group.key) else expanded.add(group.key) },
+                            modifier = Modifier.nuvioFocusBorder(CircleShape),
+                        ) {
                             Icon(
                                 imageVector = if (isOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = toggleLabel,

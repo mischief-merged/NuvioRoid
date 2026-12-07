@@ -1,10 +1,7 @@
 package com.nuvio.app.core.ui
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -23,26 +21,29 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.controller.KeyboardFocus
 import com.nuvio.app.isDesktop
 import kotlin.concurrent.Volatile
 
 fun Modifier.nuvioFocusBorder(
     shape: Shape,
     borderWidth: Dp = 3.dp,
-): Modifier = composed {
-    var focused by remember { mutableStateOf(false) }
-    val navigating by ControllerManager.isNavigationActive.collectAsState()
-    val tokens = MaterialTheme.nuvio
-    this
-        .onFocusChanged { focused = it.isFocused }
-        .then(
-            if (focused && navigating && isDesktop) Modifier.border(
-                width = borderWidth,
-                color = tokens.colors.focusRing,
-                shape = shape,
-            ) else Modifier,
-        )
+): Modifier {
+    // Other platforms keep the previous no-op. The ring is a desktop keyboard indicator.
+    if (!isDesktop) return this
+    return composed {
+        var focused by remember { mutableStateOf(false) }
+        this
+            .onFocusChanged { focused = it.isFocused }
+            .disarmKeyboardFocusOnPress()
+            .drawWithContent {
+                drawContent()
+                // Read during draw so arming the ring does not recompose the list or the player.
+                if (focused && KeyboardFocus.armed) {
+                    drawKeyboardFocusIndicator(shape, borderWidth)
+                }
+            }
+    }
 }
 
 /**

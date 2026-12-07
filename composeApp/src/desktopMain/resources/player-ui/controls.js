@@ -3098,7 +3098,7 @@ const finishChromePointerInteraction = event => {
   window.setTimeout(() => {
     if (!isChromePointerDown) {
       flushStuckScrubbingIfNeeded();
-      isChromeFocusInside = isTextEntryTarget(document.activeElement);
+      isChromeFocusInside = isTextEntryTarget(document.activeElement) || isPlayerControlElement(document.activeElement);
       syncNativeChromeInteraction();
       if (state.controlsVisible) {
         noteChromeActivity(true);
@@ -3246,6 +3246,20 @@ const isTextEntryTarget = target => {
   return Boolean(element && element.type !== "range");
 };
 
+const isPlayerControlElement = target => {
+  if (!target || target === root || !target.closest) return false;
+  return Boolean(target.closest("button, input, textarea, select, a"));
+};
+
+const focusControlForKeyboard = element => {
+  if (!element || typeof element.focus !== "function") return;
+  try {
+    element.focus({ preventScroll: true, focusVisible: true });
+  } catch (error) {
+    element.focus({ preventScroll: true });
+  }
+};
+
 const requestPlaybackState = (eventType, revealControls) => {
   const currentIsPlaying = pendingIsPlaying === null
     ? Boolean(state.isPlaying)
@@ -3305,7 +3319,7 @@ const setFocusedActionButton = (button, { focus = true } = {}) => {
   focusedActionCommand = button.dataset.command || "";
   button.classList.add("focused");
   if (focus) {
-    button.focus({ preventScroll: true });
+    focusControlForKeyboard(button);
   }
   return true;
 };
@@ -3474,6 +3488,15 @@ const setChromeVisibleFromKeyboard = (visible, { focusAction = false } = {}) => 
   return true;
 };
 
+const revealChromeForKeyboardFocus = target => {
+  if (!isPlayerControlElement(target)) return;
+  if (!state.controlsVisible) {
+    setChromeVisibleFromKeyboard(true);
+  } else {
+    noteChromeActivity(true);
+  }
+};
+
 const toggleChrome = () => {
   if (playbackErrorText()) return;
   const nextControlsVisible = !state.controlsVisible;
@@ -3548,19 +3571,23 @@ document.addEventListener("pointerleave", event => {
   }
 }, true);
 document.addEventListener("focusin", event => {
-  isChromeFocusInside = isTextEntryTarget(event.target);
+  const control = isPlayerControlElement(event.target);
+  isChromeFocusInside = isTextEntryTarget(event.target) || control;
   syncNativeChromeInteraction();
   const actionButton = event.target.closest && event.target.closest(".action-pill .action");
   if (actionButton) {
     setFocusedActionButton(actionButton, { focus: false });
   }
-  if (isChromeFocusInside) {
+  if (control) {
+    revealChromeForKeyboardFocus(event.target);
+  } else if (isChromeFocusInside) {
     noteChromeActivity(true);
   }
 }, true);
 document.addEventListener("focusout", () => {
   window.setTimeout(() => {
-    isChromeFocusInside = isTextEntryTarget(document.activeElement);
+    const active = document.activeElement;
+    isChromeFocusInside = isTextEntryTarget(active) || isPlayerControlElement(active);
     syncNativeChromeInteraction();
     syncChromeAutoHideTimer(isOpeningOverlayActive());
   }, 0);

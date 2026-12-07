@@ -10,6 +10,7 @@ import com.nuvio.app.controller.ControllerDirection
 import com.nuvio.app.controller.ControllerEvent
 import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.controller.KeyboardFocus
 import com.nuvio.app.controller.ControllerScreenType
 import com.nuvio.app.controller.DesktopControllerInput
 import com.nuvio.app.controller.XboxButton
@@ -170,9 +171,13 @@ actual fun PlatformKeyboardNavigationHost() {
         val listener = AWTEventListener { event: AWTEvent ->
             if (event is MouseEvent) {
                 when (event.id) {
+                    MouseEvent.MOUSE_PRESSED -> {
+                        // A click clears the keyboard ring. Moving the pointer does not.
+                        KeyboardFocus.disarm()
+                        ControllerManager.notifyMouseOrKeyboardInput()
+                    }
                     MouseEvent.MOUSE_MOVED,
                     MouseEvent.MOUSE_DRAGGED,
-                    MouseEvent.MOUSE_PRESSED,
                     MouseEvent.MOUSE_WHEEL,
                     -> ControllerManager.notifyMouseOrKeyboardInput()
                 }
