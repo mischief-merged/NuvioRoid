@@ -242,6 +242,7 @@ let state = {
   subtitlesLabel: "Subs",
   seekBackLabel: "Seek backward 10 seconds",
   replayCaptionsLabel: "Replay with captions",
+  subtitlesVisible: true,
   audioLabel: "Audio",
   sourcesLabel: "Sources",
   availableOfflineLabel: "Available offline",
@@ -3118,6 +3119,8 @@ const finishChromePointerInteraction = event => {
 };
 
 const renderChrome = () => {
+  // A missing field stays visible. Temporary shows and restores come from the player.
+  subtitlesHidden = state.subtitlesVisible === false;
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
   const positionMs = isScrubbing ? scrubPositionMs : Math.max(0, Number(state.positionMs) || 0);
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);

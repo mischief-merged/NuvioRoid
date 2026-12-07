@@ -1806,6 +1806,7 @@ internal class NativePlayerController(
                     language = track.language,
                     trackId = track.id,
                 ),
+                isExternal = track.externalFilename.isNotBlank(),
             )
         }
 
@@ -2365,6 +2366,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         appendJsonField("seekBackLabel", seekBackLabel)
         append(',')
         appendJsonField("replayCaptionsLabel", replayCaptionsLabel)
+        append(',')
+        appendJsonField("subtitlesVisible", subtitlesVisible)
         append(',')
         appendJsonField("audioLabel", audioLabel)
         append(',')

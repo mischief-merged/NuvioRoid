@@ -158,6 +158,18 @@ class CaptionReplayLogicTest {
         assertFalse(window.caughtUpArmed)
         assertFalse(second.savesPreference)
         assertEquals(-ShortRewindMs, second.seekOffsetMs)
+
+        val fromTheStart = planCaptionReplay(
+            positionMs = 0,
+            choice = off.copy(builtInIndex = 4, visible = true),
+            tracks = listOf(spanish, english),
+            preferredTargets = listOf("en"),
+            active = first.window,
+        )
+        val extended = requireNotNull(fromTheStart.window)
+        assertEquals(100_000, extended.restoreAtPositionMs)
+        assertNull(fromTheStart.applyTrackIndex)
+        assertFalse(extended.caughtUpArmed)
     }
 
     @Test
@@ -200,6 +212,51 @@ class CaptionReplayLogicTest {
         assertTrue(captionsFollowThisSeek(partyLocked = true, decision = OwnSeek.Behind(1_000)))
         assertFalse(captionsFollowThisSeek(partyLocked = true, decision = OwnSeek.CatchUp))
         assertFalse(captionsFollowThisSeek(partyLocked = true, decision = OwnSeek.Blocked))
+    }
+
+    @Test
+    fun aRewindThatCannotMoveDoesNotOpenACaptionWindow() {
+        val plan = planCaptionReplay(
+            positionMs = 0,
+            choice = off,
+            tracks = listOf(english),
+            preferredTargets = listOf("en"),
+            active = null,
+        )
+        assertEquals(CaptionReplayStep.Rewind, plan.step)
+        assertEquals(-ShortRewindMs, plan.seekOffsetMs)
+        assertNull(plan.window)
+        assertNull(plan.applyTrackIndex)
+        assertFalse(plan.announceNoCaptions)
+        assertFalse(plan.savesPreference)
+
+        val noTrack = planCaptionReplay(0, off, emptyList(), listOf("en"), null)
+        assertEquals(CaptionReplayStep.RewindNoCaptions, noTrack.step)
+        assertTrue(noTrack.announceNoCaptions)
+        assertNull(noTrack.window)
+    }
+
+    @Test
+    fun aSmallGapArmsAndAForwardSnapshotDoesNot() {
+        val plan = planCaptionReplay(
+            positionMs = 200,
+            choice = off,
+            tracks = listOf(english),
+            preferredTargets = listOf("en"),
+            active = null,
+        )
+        val window = requireNotNull(plan.window)
+        val samePlace = advanceCaptionReplay(window, 200)
+        assertFalse(requireNotNull(samePlace.window).caughtUpArmed)
+        val movedForward = advanceCaptionReplay(window, 240)
+        assertFalse(requireNotNull(movedForward.window).caughtUpArmed)
+        assertEquals(CaptionReplayTick.Keep, movedForward.tick)
+        val armed = advanceCaptionReplay(window, 40)
+        assertEquals(CaptionReplayTick.Keep, armed.tick)
+        assertTrue(requireNotNull(armed.window).caughtUpArmed)
+        val restored = advanceCaptionReplay(armed.window, 200)
+        assertEquals(CaptionReplayTick.Restore, restored.tick)
+        assertNull(restored.window)
     }
 
     @Test

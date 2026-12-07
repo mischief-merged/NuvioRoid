@@ -54,6 +54,41 @@ class NativeControlsDeliveryTest {
         }
     }
     @Test
+    fun subtitle_visibility_is_part_of_the_controls_document() {
+        val scheduled = java.util.ArrayDeque<() -> Unit>()
+        val payloads = mutableListOf<String>()
+        val backend = object : NativePlayerBackend by NoOpNativePlayerBackend {
+            override fun updateControls(handle: Long, controlsJson: String) {
+                payloads += controlsJson
+            }
+        }
+        val controller = NativePlayerController(
+            NativePlayerHost(),
+            backend = backend,
+            nativeDispose = {},
+            controlsScheduler = { scheduled.add(it) },
+        )
+        controller.assignNativeHandleForTest(3L)
+        try {
+            SwingUtilities.invokeAndWait {
+                controller.updateControls(PlayerControlsState(subtitlesVisible = false))
+            }
+            assertEquals(1, scheduled.size)
+            scheduled.removeFirst().invoke()
+            SwingUtilities.invokeAndWait {
+                controller.updateControls(PlayerControlsState(subtitlesVisible = true))
+            }
+            assertEquals(1, scheduled.size)
+            scheduled.removeFirst().invoke()
+            assertEquals(2, payloads.size)
+            assertTrue(payloads[0].contains("\"subtitlesVisible\":false"))
+            assertTrue(payloads[1].contains("\"subtitlesVisible\":true"))
+        } finally {
+            controller.dispose()
+        }
+    }
+
+    @Test
     fun slow_images_and_identical_states_do_not_resend_the_document_and_seasons_remain_reachable() {
         val scheduled = java.util.ArrayDeque<() -> Unit>()
         val payloads = mutableListOf<String>()

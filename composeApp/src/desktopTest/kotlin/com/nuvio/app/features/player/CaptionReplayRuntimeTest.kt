@@ -263,6 +263,173 @@ class CaptionReplayRuntimeTest {
         assertFalse(controller.subtitleSelections.contains(-1))
     }
 
+    @Test
+    fun pausedAtTheStartLeavesCaptionsUntouched() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.playbackSnapshot = runtime.playbackSnapshot.copy(positionMs = 0)
+
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+
+        assertEquals(listOf(-ShortRewindMs), controller.seeks)
+        assertTrue(controller.subtitleSelections.isEmpty())
+        assertTrue(controller.visibility.isEmpty())
+        assertTrue(controller.externalClears.isEmpty())
+        assertNull(runtime.captionReplayWindow)
+        assertFalse(runtime.subtitlesVisible)
+    }
+
+    @Test
+    fun aLoadedExternalTrackIsReselectedWithoutClearingOrDownloading() {
+        val external = SubtitleTrack(
+            index = 7,
+            id = "ext-en",
+            label = "English",
+            language = "en",
+            isSelected = true,
+            isExternal = true,
+        )
+        val spanish = SubtitleTrack(index = 0, id = "0", label = "Spanish", language = "es")
+        val controller = recordingController(listOf(spanish, external))
+        val runtime = runtime(controller)
+        val addon = AddonSubtitle(
+            id = "addon-en",
+            url = "https://example.com/episode-1-en.srt",
+            language = "en",
+            display = "English",
+        )
+        runtime.subtitleTracks = listOf(spanish, external)
+        runtime.addonSubtitles = listOf(addon)
+        runtime.selectedAddonSubtitleId = addon.selectionKey
+        runtime.useCustomSubtitles = true
+        runtime.selectedSubtitleIndex = -1
+        runtime.subtitlesVisible = false
+
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+
+        assertEquals(listOf(7), controller.subtitleSelections)
+        assertTrue(controller.externalClears.isEmpty())
+        assertTrue(controller.subtitleUrls.isEmpty())
+        val saved = requireNotNull(runtime.captionReplayWindow).saved
+        assertEquals(7, saved.loadedExternalIndex)
+        assertTrue(saved.useCustomSubtitles)
+        assertEquals(addon.selectionKey, saved.addonKey)
+        assertFalse(saved.visible)
+
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+
+        assertNull(runtime.captionReplayWindow)
+        assertTrue(runtime.useCustomSubtitles)
+        assertEquals(addon.selectionKey, runtime.selectedAddonSubtitleId)
+        assertEquals(-1, runtime.selectedSubtitleIndex)
+        assertEquals(listOf(7, 7), controller.subtitleSelections)
+        assertTrue(controller.externalClears.isEmpty())
+        assertTrue(controller.subtitleUrls.isEmpty())
+        assertFalse(runtime.subtitlesVisible)
+        assertNull(PlayerTrackPreferenceStorage.load(contentId))
+    }
+
+    @Test
+    fun switchingAwayFromALoadedExternalTrackDoesNotRemoveIt() {
+        val external = SubtitleTrack(
+            index = 7,
+            id = "ext-en",
+            label = "English",
+            language = "en",
+            isSelected = true,
+            isExternal = true,
+        )
+        val spanish = SubtitleTrack(index = 0, id = "0", label = "Spanish", language = "es")
+        val controller = recordingController(listOf(spanish, external))
+        val runtime = runtime(controller)
+        runtime.playerSettingsUiState = PlayerSettingsUiState(preferredSubtitleLanguage = "es")
+        val addon = AddonSubtitle(
+            id = "addon-en",
+            url = "https://example.com/episode-1-en.srt",
+            language = "en",
+            display = "English",
+        )
+        runtime.subtitleTracks = listOf(spanish, external)
+        runtime.addonSubtitles = listOf(addon)
+        runtime.selectedAddonSubtitleId = addon.selectionKey
+        runtime.useCustomSubtitles = true
+        runtime.selectedSubtitleIndex = -1
+        runtime.subtitlesVisible = false
+
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+
+        assertEquals(listOf(0, 7), controller.subtitleSelections)
+        assertTrue(controller.externalClears.isEmpty())
+        assertTrue(controller.subtitleUrls.isEmpty())
+        assertTrue(runtime.useCustomSubtitles)
+        assertFalse(runtime.subtitlesVisible)
+    }
+
+    @Test
+    fun hidingDuringTheWindowStaysHidden() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+        assertTrue(runtime.subtitlesVisible)
+
+        assertTrue(runtime.handlePlayerControlsEvent("subtitleVisibility", 0.0))
+
+        assertNull(runtime.captionReplayWindow)
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(listOf(true, false), controller.visibility)
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 90_000))
+        runtime.updatePlaybackSnapshot(runtime.playbackSnapshot.copy(positionMs = 100_000))
+        assertFalse(runtime.subtitlesVisible)
+        assertEquals(4, runtime.selectedSubtitleIndex)
+    }
+
+    @Test
+    fun aReplacedPlayerStartsWithSubtitlesVisible() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.selectedSubtitleIndex = 4
+        runtime.subtitlesVisible = false
+
+        runtime.resetIdentityStateIfNeeded()
+
+        assertTrue(runtime.subtitlesVisible)
+        runtime.subtitleTracks = controller.getSubtitleTracks()
+        runtime.selectedSubtitleIndex = 4
+        runtime.hasScannedTextTracksOnce = true
+        runtime.trackPreferenceRestoreApplied = true
+        runtime.preferredSubtitleSelectionApplied = true
+        runtime.playbackSnapshot = runtime.playbackSnapshot.copy(positionMs = 100_000)
+
+        runtime.replayMissedLineWithCaptions()
+        runtime.seekProgressSyncJob?.cancel()
+
+        assertNull(runtime.captionReplayWindow)
+        assertTrue(controller.subtitleSelections.isEmpty())
+        assertTrue(runtime.subtitlesVisible)
+    }
+
+    @Test
+    fun refreshingTracksDoesNotRevealAHiddenSubtitle() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.selectedSubtitleIndex = 4
+        runtime.subtitlesVisible = false
+        runtime.subtitleTracks = controller.getSubtitleTracks().map { track ->
+            track.copy(isSelected = track.index == 4)
+        }
+
+        runtime.refreshTracks()
+
+        assertFalse(runtime.subtitlesVisible)
+    }
+
     private fun recordingController(
         tracks: List<SubtitleTrack> = listOf(
             SubtitleTrack(index = 0, id = "0", label = "Spanish", language = "es"),
@@ -331,6 +498,7 @@ class CaptionReplayRuntimeTest {
         val seeks = mutableListOf<Long>()
         val subtitleUrls = mutableListOf<String>()
         val subtitleSelections = mutableListOf<Int>()
+        val externalClears = mutableListOf<Int>()
         val visibility = mutableListOf<Boolean>()
         val delays = mutableListOf<Int>()
         private var tracks = tracks
@@ -345,7 +513,11 @@ class CaptionReplayRuntimeTest {
         }
 
         override fun clearExternalSubtitleAndSelect(trackIndex: Int) {
-            selectSubtitleTrack(trackIndex)
+            externalClears += trackIndex
+        }
+
+        override fun clearExternalSubtitle() {
+            externalClears += -1
         }
 
         override fun setSubtitleVisible(visible: Boolean) {
@@ -368,6 +540,5 @@ class CaptionReplayRuntimeTest {
         override fun setPlaybackSpeed(speed: Float) = Unit
         override fun applyAudioLanguagePreferences(languages: List<String>) = Unit
         override fun selectAudioTrack(index: Int) = Unit
-        override fun clearExternalSubtitle() = Unit
     }
 }

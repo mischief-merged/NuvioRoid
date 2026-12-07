@@ -363,6 +363,7 @@ data class PlayerControlsState(
     val shortcutsItems: List<PlayerControlShortcutItem> = emptyList(),
     val seekBackLabel: String = "Seek backward 10 seconds",
     val replayCaptionsLabel: String = "Replay with captions",
+    val subtitlesVisible: Boolean = true,
 )
 
 data class PlayerControlShortcutItem(

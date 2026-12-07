@@ -484,7 +484,7 @@ internal class PlayerScreenRuntime(
     var captionReplayWindow: CaptionReplayWindow? = null
     var captionReplayHolding: Boolean = false
     var captionReplayOwnsSeek: Boolean = false
-    var subtitlesVisible: Boolean = true
+    var subtitlesVisible by mutableStateOf(true)
     var captionReplayNoCaptionsText: String = "No captions are available"
     var subtitleFontImportToken by mutableStateOf(0)
     var subtitleFontsRevision by mutableStateOf(0)

@@ -9,9 +9,6 @@ import kotlin.math.max
 /** How far a missed line is rewound. The player already seeks in 10 second steps. */
 internal const val ShortRewindMs = 10_000L
 
-/** A snapshot this far behind the press means the rewind has landed. */
-internal const val CaptionReplayArmGapMs = 500L
-
 internal data class CaptionReplayChoice(
     val builtInIndex: Int = -1,
     val addonKey: String? = null,
@@ -22,10 +19,15 @@ internal data class CaptionReplayChoice(
     val useCustomSubtitles: Boolean = false,
     val explicitSelection: Boolean = false,
     val preferredApplied: Boolean = false,
+    val loadedExternalIndex: Int = -1,
 ) {
     /** Subtitles the person is actually watching. A hidden track still counts as off. */
     val showing: Boolean
-        get() = visible && (builtInIndex >= 0 || !addonKey.isNullOrBlank())
+        get() = visible && (
+            builtInIndex >= 0 ||
+                !addonKey.isNullOrBlank() ||
+                loadedExternalIndex >= 0
+            )
 }
 
 internal data class CaptionReplayWindow(
@@ -108,6 +110,17 @@ internal fun planCaptionReplay(
             announceNoCaptions = true,
         )
     }
+    // Already at the start: the rewind cannot move, so there is no stretch to caption.
+    if ((positionMs + offset).coerceAtLeast(0L) >= positionMs) {
+        return CaptionReplayPlan(
+            step = CaptionReplayStep.Rewind,
+            seekOffsetMs = offset,
+            window = null,
+            applyTrackIndex = null,
+            savesPreference = false,
+            announceNoCaptions = false,
+        )
+    }
     return CaptionReplayPlan(
         step = CaptionReplayStep.ShowCaptions,
         seekOffsetMs = offset,
@@ -127,9 +140,9 @@ internal fun advanceCaptionReplay(
     positionMs: Long,
 ): CaptionReplayAdvance {
     if (!window.caughtUpArmed) {
-        val behindMs = window.restoreAtPositionMs - positionMs
-        val landed = behindMs >= CaptionReplayArmGapMs ||
-            (positionMs <= 0L && window.restoreAtPositionMs > 0L)
+        // Any position strictly behind the press means the rewind landed. A later or equal
+        // snapshot has not landed yet, so playback moving forward does not end the window.
+        val landed = positionMs < window.restoreAtPositionMs
         return if (landed) {
             CaptionReplayAdvance(window.copy(caughtUpArmed = true), CaptionReplayTick.Keep)
         } else {
@@ -294,6 +307,7 @@ internal fun PlayerScreenRuntime.captionReplayBeforeSubtitleEvent(type: String) 
 
 private fun PlayerScreenRuntime.currentCaptionReplayChoice(): CaptionReplayChoice {
     val addon = if (useCustomSubtitles) selectedAddonSubtitle else null
+    val loadedExternalIndex = if (useCustomSubtitles) loadedExternalSubtitleIndex() else -1
     return CaptionReplayChoice(
         builtInIndex = if (useCustomSubtitles) -1 else selectedSubtitleIndex,
         addonKey = addon?.selectionKey,
@@ -304,15 +318,18 @@ private fun PlayerScreenRuntime.currentCaptionReplayChoice(): CaptionReplayChoic
         useCustomSubtitles = useCustomSubtitles,
         explicitSelection = isUserExplicitSubtitleSelection,
         preferredApplied = preferredSubtitleSelectionApplied,
+        loadedExternalIndex = loadedExternalIndex,
     )
 }
 
+/** The external file already in the player. Selecting it again must not remove or download it. */
+private fun PlayerScreenRuntime.loadedExternalSubtitleIndex(): Int =
+    subtitleTracks.firstOrNull { it.isSelected }?.index
+        ?: subtitleTracks.firstOrNull { it.isExternal }?.index
+        ?: -1
+
 private fun PlayerScreenRuntime.applyTemporaryCaptionTrack(trackIndex: Int) {
-    if (useCustomSubtitles) {
-        playerController?.clearExternalSubtitleAndSelect(trackIndex)
-    } else {
-        playerController?.selectSubtitleTrack(trackIndex)
-    }
+    playerController?.selectSubtitleTrack(trackIndex)
     selectedSubtitleIndex = trackIndex
     selectedAddonSubtitleId = null
     useCustomSubtitles = false
@@ -325,28 +342,27 @@ private fun PlayerScreenRuntime.restoreCaptionChoice(saved: CaptionReplayChoice)
     preferredSubtitleSelectionApplied = saved.preferredApplied
     subtitlesVisible = saved.visible
     when {
-        saved.useCustomSubtitles && !saved.addonUrl.isNullOrBlank() -> {
+        saved.useCustomSubtitles && saved.loadedExternalIndex >= 0 -> {
             selectedAddonSubtitleId = saved.addonKey
             selectedSubtitleIndex = -1
             useCustomSubtitles = true
-            playerController?.setSubtitleUri(saved.addonUrl)
+            playerController?.selectSubtitleTrack(saved.loadedExternalIndex)
+            playerController?.setSubtitleVisible(saved.visible)
+        }
+        saved.useCustomSubtitles -> {
+            selectedAddonSubtitleId = saved.addonKey
+            selectedSubtitleIndex = -1
+            useCustomSubtitles = true
             playerController?.setSubtitleVisible(saved.visible)
         }
         saved.builtInIndex >= 0 -> {
-            if (useCustomSubtitles) {
-                playerController?.clearExternalSubtitleAndSelect(saved.builtInIndex)
-            } else {
-                playerController?.selectSubtitleTrack(saved.builtInIndex)
-            }
+            playerController?.selectSubtitleTrack(saved.builtInIndex)
             selectedSubtitleIndex = saved.builtInIndex
             selectedAddonSubtitleId = null
             useCustomSubtitles = false
             playerController?.setSubtitleVisible(saved.visible)
         }
         else -> {
-            if (useCustomSubtitles) {
-                playerController?.clearExternalSubtitle()
-            }
             playerController?.selectSubtitleTrack(-1)
             selectedSubtitleIndex = -1
             selectedAddonSubtitleId = null

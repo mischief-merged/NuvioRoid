@@ -748,6 +748,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         sleepTimerActive = sleepTimer.phase != SleepTimerPhase.Idle || sleepTimer.stopAfterEpisode,
         seekBackLabel = stringResource(Res.string.compose_player_seek_back_10),
         replayCaptionsLabel = stringResource(Res.string.player_replay_with_captions),
+        subtitlesVisible = subtitlesVisible,
     )
     val gestureCallbacks = rememberSurfaceGestureCallbacks()
     val fold = LocalFold.current?.takeIf { !isInPip }
