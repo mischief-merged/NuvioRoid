@@ -40,14 +40,19 @@ internal object PlayerControllerBridge {
     @Volatile
     private var overlayOpenCheck: (() -> Boolean)? = null
 
+    @Volatile
+    private var commandAvailable: ((PlayerCommand) -> Boolean)? = null
+
     fun register(
         scope: CoroutineScope?,
         handler: ((PlayerCommand) -> Boolean)?,
         isOverlayOpen: (() -> Boolean)? = null,
+        canHandleCommand: ((PlayerCommand) -> Boolean)? = null,
     ) {
         this.scope = scope
         this.handler = handler
         this.overlayOpenCheck = isOverlayOpen
+        this.commandAvailable = canHandleCommand
     }
 
     /** True while the active player has an open modal, dialog, or side panel that owns input focus. */
@@ -60,6 +65,7 @@ internal object PlayerControllerBridge {
      */
     fun dispatch(command: PlayerCommand): Boolean {
         val current = handler ?: return false
+        if (commandAvailable?.invoke(command) == false) return false
         val currentScope = scope
         if (currentScope == null) {
             return runCatching { current(command) }.getOrDefault(false)

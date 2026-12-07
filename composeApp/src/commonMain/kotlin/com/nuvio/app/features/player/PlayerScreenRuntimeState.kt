@@ -257,7 +257,10 @@ internal class PlayerScreenRuntime(
     var playerController: PlayerEngineController?
         get() = currentPlayerController
         set(value) {
-            if (currentPlayerController !== value) endCaptionReplay(restore = true)
+            if (currentPlayerController !== value) {
+                endCaptionReplay(restore = true)
+                subtitleSelectionOwnedByApp = false
+            }
             currentPlayerController = value
         }
     var playerLifecycleController by mutableStateOf<PlayerEngineController?>(null)
@@ -494,6 +497,8 @@ internal class PlayerScreenRuntime(
     var subtitleDelayMs by mutableStateOf(0)
     /** Temporary caption replay. Plain fields so arming the window does not redraw the controls. */
     val captionReplay = CaptionReplayMachine()
+    var subtitleSelectionOwnedByApp = false
+    var subtitleMenuReadyToken by mutableStateOf(0L)
     var captionReplaySeekTimeoutJob: Job? = null
     val captionReplayWindow: CaptionReplayWindow? get() = captionReplay.window
     val captionReplayHolding: Boolean get() = captionReplay.holding

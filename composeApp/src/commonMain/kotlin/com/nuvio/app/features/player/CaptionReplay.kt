@@ -11,6 +11,9 @@ import kotlinx.coroutines.launch
 /** How far a missed line is rewound. The player already seeks in 10 second steps. */
 internal const val ShortRewindMs = 10_000L
 
+internal val PlayerScreenRuntime.canReplayCaptions: Boolean
+    get() = errorMessage == null && playerController?.supportsCaptionReplay == true
+
 internal data class CaptionReplayChoice(
     val builtInIndex: Int = -1,
     val addonKey: String? = null,
@@ -25,11 +28,7 @@ internal data class CaptionReplayChoice(
 ) {
     /** Subtitles the person is actually watching. A hidden track still counts as off. */
     val showing: Boolean
-        get() = visible && (
-            builtInIndex >= 0 ||
-                !addonKey.isNullOrBlank() ||
-                loadedExternalIndex >= 0
-            )
+        get() = visible && if (useCustomSubtitles) loadedExternalIndex >= 0 else builtInIndex >= 0
 }
 
 internal data class CaptionReplayWindow(
@@ -190,7 +189,7 @@ internal fun captionsFollowThisSeek(
 
 internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
     val controller = playerController ?: return
-    if (!controller.supportsCaptionReplay) return
+    if (!canReplayCaptions) return
     val offset = -ShortRewindMs
     if (isPartyControlLocked) {
         val decision = previewPartySeek(offset)
@@ -217,6 +216,11 @@ internal fun PlayerScreenRuntime.replayMissedLineWithCaptions() {
     captionReplaySeekTimeoutJob?.cancel()
     captionReplaySeekTimeoutJob = null
     captionReplay.request(plan.window, playbackSnapshot, controller.confirmsCaptionReplaySeeks)
+    if (plan.window != null) {
+        // The engine publishes selections asynchronously, including after restoration.
+        // Keep the app's choice authoritative until this controller/source is replaced.
+        subtitleSelectionOwnedByApp = true
+    }
     captionReplay.requestId?.let { id ->
         captionReplaySeekTimeoutJob = scope.launch {
             delay(CaptionReplaySeekTimeoutMs)
@@ -329,14 +333,7 @@ private fun PlayerScreenRuntime.currentCaptionReplayChoice(): CaptionReplayChoic
 }
 
 private fun PlayerScreenRuntime.applyTemporaryCaptionTrack(trackIndex: Int) {
-    val saved = captionReplayWindow?.saved
-    if (saved?.useCustomSubtitles == true && saved.loadedExternalIndex < 0) {
-        // Its pending load owns the selection. Use that subtitle when it arrives.
-        subtitlesVisible = true
-        playerController?.setSubtitleVisible(true)
-        return
-    }
-    playerController?.selectSubtitleTrack(trackIndex)
+    playerController?.selectSubtitleTrackForCaptionReplay(trackIndex)
     selectedSubtitleIndex = trackIndex
     selectedAddonSubtitleId = null
     useCustomSubtitles = false
@@ -356,12 +353,13 @@ private fun PlayerScreenRuntime.restoreCaptionChoice(saved: CaptionReplayChoice)
         if (saved.useCustomSubtitles) {
             val attachment = controller.externalSubtitleAttachment()
             if (attachment != null && attachment.url == saved.addonUrl && attachment.loadedTrackIndex >= 0) {
-                controller.selectSubtitleTrack(attachment.loadedTrackIndex)
+                controller.selectSubtitleTrackForCaptionReplay(attachment.loadedTrackIndex)
             } else {
-                saved.addonUrl?.let(controller::setSubtitleUri)
+                controller.selectSubtitleTrackForCaptionReplay(-1)
+                saved.addonUrl?.let(controller::restoreSubtitleUriAfterCaptionReplay)
             }
         } else {
-            controller.selectSubtitleTrack(saved.builtInIndex)
+            controller.selectSubtitleTrackForCaptionReplay(saved.builtInIndex)
         }
     } finally {
         controller.setSubtitleVisible(saved.visible)

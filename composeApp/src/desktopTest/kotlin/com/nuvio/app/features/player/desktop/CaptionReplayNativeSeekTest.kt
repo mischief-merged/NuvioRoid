@@ -1,10 +1,9 @@
 package com.nuvio.app.features.player.desktop
 
-import com.nuvio.app.features.player.PlayerPlaybackSnapshot
-import com.nuvio.app.features.player.CaptionReplayMachine
-import com.nuvio.app.features.player.CaptionReplayState
-import com.nuvio.app.features.player.CaptionReplayWindow
-import com.nuvio.app.features.player.CaptionReplayChoice
+import com.nuvio.app.features.player.*
+import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
+import com.nuvio.app.features.autosync.AutoSyncMpvPlatform
+import kotlinx.coroutines.*
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -12,6 +11,108 @@ import org.junit.Assume.assumeTrue
 import kotlin.test.*
 
 class CaptionReplayNativeSeekTest {
+    @Test
+    fun subtitleChangesSyncControlsOnTheOwnedUiQueue() = withNativePlayer { controller, handle ->
+        val before = NativePlayerBridge.controlsSyncQueueCountsForTest(handle)[0]
+        controller.selectSubtitleTrack(-1)
+        awaitNative { NativePlayerBridge.controlsSyncQueueCountsForTest(handle)[0] > before }
+        assertEquals(0L, NativePlayerBridge.controlsSyncQueueCountsForTest(handle)[1],
+            "headless controls must use the same queue boundary as production")
+    }
+
+    @Test
+    fun restoredOffSurvivesRealTrackPublicationThroughEveryRoute() {
+        for (route in listOf("menu", "failure", "visibility")) withNativePlayer { controller, _ ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val runtime = captionReplayRuntimeForTest(controller, scope, "")
+            try {
+                controller.selectSubtitleTrack(-1)
+                controller.seekTo(1_600)
+                awaitNative { controller.snapshot().positionMs >= 1_500 && controller.getSubtitleTracks().none { it.isSelected } }
+                onWindowThread {
+                    runtime.subtitleTracks = controller.getSubtitleTracks()
+                    runtime.playbackSnapshot = controller.snapshot()
+                    runtime.configureExternalSubtitleFailureListener(controller)
+                    runtime.replayMissedLineWithCaptions()
+                    runtime.seekProgressSyncJob?.cancel()
+                }
+                awaitNative { controller.getSubtitleTracks().any { it.isSelected } }
+                onWindowThread {
+                    when (route) {
+                        "menu" -> runtime.handlePlayerControllerCommand(PlayerCommand.Subtitles)
+                        "visibility" -> runtime.handlePlayerControlsEvent("toggleSubtitles", 0.0)
+                        else -> {
+                            val callback = controller.javaClass.getDeclaredField("onExternalSubtitleLoadFailed").also { it.isAccessible = true }.get(controller)
+                            @Suppress("UNCHECKED_CAST")
+                            (callback as (String) -> Unit)("https://example.invalid/missing.srt")
+                        }
+                    }
+                    runtime.refreshTracks()
+                    assertEquals(-1, runtime.selectedSubtitleIndex, route)
+                }
+                awaitNative { controller.getSubtitleTracks().none { it.isSelected } }
+                onWindowThread {
+                    runtime.refreshTracks()
+                    assertEquals(-1, runtime.selectedSubtitleIndex, route)
+                    assertFalse(runtime.subtitlesVisible)
+                    runtime.showSubtitleModal = false
+                    runtime.handlePlayerControlsEvent("toggleSubtitles", 0.0)
+                }
+                awaitNative { controller.getSubtitleTracks().any { it.isSelected } }
+            } finally { runtime.endCaptionReplay(restore = true); scope.cancel() }
+        }
+    }
+
+    @Test
+    fun aPendingFileRestoresThroughTheRealNativeControllerAndSyncWrapper() {
+        val subtitle = Files.createTempFile("caption-restored-", ".srt").toFile()
+        subtitle.writeText("1\n00:00:00,000 --> 00:00:02,000\nLine\n")
+        val gate = CompletableDeferred<Unit>()
+        val entered = CountDownLatch(1)
+        val loads = java.util.concurrent.atomic.AtomicInteger()
+        try {
+            withNativePlayer(resolveSubtitle = { _, _, _ -> loads.incrementAndGet(); entered.countDown(); gate.await(); subtitle.toURI().toString() }) { base, _ ->
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+                val coordinator = AutoSyncMpvCoordinator(scope, "file:/local", emptyMap(), { emptyMap() }, { "en" },
+                    object : AutoSyncMpvPlatform {
+                        override suspend fun writeSubtitleFile(fileName: String, stalePrefix: String, content: String): String? = null
+                        override fun showMessage(text: String) = Unit
+                    })
+                val controller = coordinator.wrap(base) { _, path -> base.setSubtitleUri(path) }
+                val runtime = captionReplayRuntimeForTest(controller, scope, "")
+                try {
+                    base.seekTo(1_600)
+                    awaitNative { base.snapshot().positionMs >= 1_500 }
+                    val addon = AddonSubtitle("chosen", "https://example.invalid/chosen.srt", "en", "English", "Test")
+                    onWindowThread {
+                        runtime.addonSubtitles = listOf(addon)
+                        runtime.handlePlayerControlsEvent("selectAddonSubtitle", 0.0)
+                        runtime.handlePlayerControlsEvent("subtitleVisibility", 0.0)
+                    }
+                    assertTrue(entered.await(2, TimeUnit.SECONDS))
+                    onWindowThread {
+                        runtime.playbackSnapshot = base.snapshot()
+                        runtime.subtitleTracks = controller.getSubtitleTracks()
+                        runtime.replayMissedLineWithCaptions()
+                        runtime.seekProgressSyncJob?.cancel()
+                    }
+                    awaitNative { base.getSubtitleTracks().any { it.isSelected && !it.isExternal } }
+                    onWindowThread { runtime.handlePlayerControllerCommand(PlayerCommand.Subtitles) }
+                    awaitNative { base.getSubtitleTracks().none { it.isSelected } }
+                    gate.complete(Unit)
+                    awaitNative { controller.externalSubtitleAttachment()?.loadedTrackIndex?.let { it >= 0 } == true }
+                    onWindowThread { runtime.refreshTracks() }
+                    awaitNative { base.getSubtitleTracks().any { it.isSelected && it.isExternal } }
+                    assertEquals(1, loads.get())
+                    assertEquals(addon.selectionKey, runtime.selectedAddonSubtitleId)
+                    assertTrue(runtime.useCustomSubtitles)
+                    assertFalse(runtime.subtitlesVisible)
+                    assertEquals(addon.url, controller.externalSubtitleAttachment()?.url)
+                } finally { gate.complete(Unit); runtime.endCaptionReplay(restore = true); coordinator.dispose(); scope.cancel() }
+            }
+        } finally { gate.complete(Unit); subtitle.delete() }
+    }
+
     @Test
     fun each_replay_seek_is_confirmed_by_its_own_native_command() {
         assumeTrue(DesktopHostOs.current == DesktopHostOs.MACOS)
@@ -233,7 +334,10 @@ class CaptionReplayNativeSeekTest {
         javax.swing.SwingUtilities.invokeAndWait { block() }
     }
 
-    private fun withNativePlayer(test: (NativePlayerController, Long) -> Unit) {
+    private fun withNativePlayer(
+        resolveSubtitle: suspend (String, Map<String, String>, String?) -> String? = SubtitleStartupCoordinator::resolvePlayableLocalSubtitle,
+        test: (NativePlayerController, Long) -> Unit,
+    ) {
         assumeTrue(DesktopHostOs.current == DesktopHostOs.MACOS)
         val media = Files.createTempFile("caption-replay-order-", ".mkv").toFile()
         writePlayerMetadataFixture(media)
@@ -245,7 +349,8 @@ class CaptionReplayNativeSeekTest {
                 NativePlayerBridge.createHeadlessMacosForTest(source, headers, play, position, true, sink).also(nativeHandle::set)
             },
             nativeDispose = { RealNativePlayerBackend.dispose(it); disposed.countDown() },
-            isHostDisplayable = { true }, resolveHostView = { 1L }, startupIsOffline = { false })
+            isHostDisplayable = { true }, resolveHostView = { 1L }, startupIsOffline = { false },
+            resolvePlayableLocalSubtitle = resolveSubtitle)
         try {
             controller.attach(media.toURI().toString(), emptyMap(), false, 0L, 2, false) { if (it != null) error(it) }
             awaitNative { !controller.snapshot().isLoading && controller.snapshot().durationMs > 0 }

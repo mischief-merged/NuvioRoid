@@ -756,7 +756,7 @@ class CaptionReplayRuntimeTest {
         runtime.useCustomSubtitles = true
         runtime.replayMissedLineWithCaptions()
         runtime.seekProgressSyncJob?.cancel()
-        assertTrue(controller.subtitleSelections.isEmpty(), "temporary selection must not cancel the pending load")
+        assertEquals(listOf(4), controller.subtitleSelections, "a playable track must caption the pending load")
         runtime.landedSample(90_000)
         runtime.landedSample(100_000)
         assertEquals(addon.selectionKey, runtime.selectedAddonSubtitleId)
@@ -774,6 +774,40 @@ class CaptionReplayRuntimeTest {
         assertFalse(runtime.captionReplayHolding)
         assertTrue(controller.seeks.isEmpty())
         assertTrue(controller.subtitleSelections.isEmpty())
+        assertFalse(runtime.handlePlayerControllerCommand(PlayerCommand.ReplayWithCaptions))
+    }
+
+    @Test
+    fun aPlaybackErrorDoesNotTakeTheReplayKey() {
+        val controller = recordingController()
+        val runtime = runtime(controller)
+        runtime.errorMessage = "Playback stopped"
+        assertFalse(runtime.handlePlayerControllerCommand(PlayerCommand.ReplayWithCaptions))
+        assertTrue(controller.seeks.isEmpty())
+    }
+
+    @Test
+    fun unavailableReplayIsRejectedBeforeTheKeyboardBridgeQueuesIt() = kotlinx.coroutines.test.runTest {
+        val controller = recordingController().apply { acknowledgesReplay = false }
+        val runtime = runtime(controller)
+        PlayerControllerBridge.register(this, runtime::handlePlayerControllerCommand,
+            canHandleCommand = { it != PlayerCommand.ReplayWithCaptions || runtime.canReplayCaptions })
+        try {
+            assertFalse(PlayerControllerBridge.dispatch(PlayerCommand.ReplayWithCaptions))
+            controller.acknowledgesReplay = true
+            runtime.errorMessage = "Playback stopped"
+            assertFalse(PlayerControllerBridge.dispatch(PlayerCommand.ReplayWithCaptions))
+            runCurrent()
+            assertTrue(controller.seeks.isEmpty())
+            runtime.errorMessage = null
+            assertTrue(PlayerControllerBridge.dispatch(PlayerCommand.ReplayWithCaptions))
+            runCurrent()
+            assertEquals(listOf(-ShortRewindMs), controller.seeks)
+        } finally {
+            runtime.endCaptionReplay(restore = true)
+            runtime.seekProgressSyncJob?.cancel()
+            PlayerControllerBridge.register(null, null)
+        }
     }
 
     @Test
@@ -860,13 +894,13 @@ class CaptionReplayRuntimeTest {
         controller.attachmentPending = true
         runtime.replayMissedLineWithCaptions()
         runtime.seekProgressSyncJob?.cancel()
-        assertTrue(controller.subtitleSelections.isEmpty(), "the previous external file must not cancel the new load")
+        assertEquals(listOf(7), controller.subtitleSelections, "a playable track may be borrowed without changing the pending choice")
         assertEquals("/tmp/adjusted.srt", runtime.captionReplayWindow?.saved?.addonUrl)
         controller.replaceTracks(listOf(old.copy(index = 8, id = "new")))
         controller.attachmentPending = false
         runtime.landedSample(90_000)
         runtime.landedSample(100_000)
-        assertEquals(listOf(8), controller.subtitleSelections)
+        assertEquals(listOf(7, 8), controller.subtitleSelections)
         assertEquals(addon.selectionKey, runtime.selectedAddonSubtitleId)
         assertFalse(runtime.subtitlesVisible)
     }
@@ -885,60 +919,7 @@ class CaptionReplayRuntimeTest {
         ),
     ) = RecordingController(tracks)
 
-    private fun runtime(controller: RecordingController) = PlayerScreenRuntime(
-        PlayerScreenArgs(
-            profileId = 1,
-            title = "Series",
-            sourceUrl = "https://example.com/episode-1.mp4",
-            sourceAudioUrl = null,
-            sourceHeaders = emptyMap(),
-            sourceResponseHeaders = emptyMap(),
-            streamType = null,
-            providerName = "Test",
-            streamTitle = "Episode 1",
-            streamSubtitle = null,
-            initialBingeGroup = null,
-            pauseDescription = null,
-            onBack = {},
-            onOpenInExternalPlayer = null,
-            onOpenExternalUrl = null,
-            modifier = Modifier,
-            logo = null,
-            poster = null,
-            background = null,
-            seasonNumber = 1,
-            episodeNumber = 1,
-            episodeTitle = "Episode 1",
-            episodeThumbnail = null,
-            contentType = "series",
-            videoId = "$contentId:1:1",
-            parentMetaId = contentId,
-            parentMetaType = "series",
-            providerAddonId = "test",
-            torrentInfoHash = null,
-            torrentFileIdx = null,
-            torrentFilename = null,
-            torrentTrackers = emptyList(),
-            initialPositionMs = 0L,
-            initialProgressFraction = null,
-        ),
-    ).apply {
-        scope = this@CaptionReplayRuntimeTest.scope
-        playerSettingsUiState = PlayerSettingsUiState(preferredSubtitleLanguage = "en")
-        playerController = controller
-        subtitleTracks = controller.getSubtitleTracks()
-        playbackSnapshot = PlayerPlaybackSnapshot(
-            isLoading = false,
-            isPlaying = false,
-            positionMs = 100_000,
-            durationMs = 600_000,
-        )
-        selectedSubtitleIndex = -1
-        subtitlesVisible = false
-        hasScannedTextTracksOnce = true
-        trackPreferenceRestoreApplied = true
-        preferredSubtitleSelectionApplied = true
-    }
+    private fun runtime(controller: RecordingController) = captionReplayRuntimeForTest(controller, scope, contentId)
 
     private class RecordingController(
         tracks: List<SubtitleTrack>,
@@ -1019,4 +1000,59 @@ class CaptionReplayRuntimeTest {
         override fun applyAudioLanguagePreferences(languages: List<String>) = Unit
         override fun selectAudioTrack(index: Int) = Unit
     }
+}
+
+internal fun captionReplayRuntimeForTest(controller: PlayerEngineController, testScope: CoroutineScope, contentId: String) = PlayerScreenRuntime(
+    PlayerScreenArgs(
+        profileId = 1,
+        title = "Series",
+        sourceUrl = "https://example.com/episode-1.mp4",
+        sourceAudioUrl = null,
+        sourceHeaders = emptyMap(),
+        sourceResponseHeaders = emptyMap(),
+        streamType = null,
+        providerName = "Test",
+        streamTitle = "Episode 1",
+        streamSubtitle = null,
+        initialBingeGroup = null,
+        pauseDescription = null,
+        onBack = {},
+        onOpenInExternalPlayer = null,
+        onOpenExternalUrl = null,
+        modifier = Modifier,
+        logo = null,
+        poster = null,
+        background = null,
+        seasonNumber = 1,
+        episodeNumber = 1,
+        episodeTitle = "Episode 1",
+        episodeThumbnail = null,
+        contentType = "series",
+        videoId = "$contentId:1:1",
+        parentMetaId = contentId,
+        parentMetaType = "series",
+        providerAddonId = "test",
+        torrentInfoHash = null,
+        torrentFileIdx = null,
+        torrentFilename = null,
+        torrentTrackers = emptyList(),
+        initialPositionMs = 0L,
+        initialProgressFraction = null,
+    ),
+).apply {
+    scope = testScope
+    playerSettingsUiState = PlayerSettingsUiState(preferredSubtitleLanguage = "en")
+    playerController = controller
+    subtitleTracks = controller.getSubtitleTracks()
+    playbackSnapshot = PlayerPlaybackSnapshot(
+        isLoading = false,
+        isPlaying = false,
+        positionMs = 100_000,
+        durationMs = 600_000,
+    )
+    selectedSubtitleIndex = -1
+    subtitlesVisible = false
+    hasScannedTextTracksOnce = true
+    trackPreferenceRestoreApplied = true
+    preferredSubtitleSelectionApplied = true
 }

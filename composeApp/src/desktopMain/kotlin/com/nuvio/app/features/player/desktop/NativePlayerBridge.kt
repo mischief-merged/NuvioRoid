@@ -106,6 +106,7 @@ internal object NativePlayerBridge {
     external fun lastNowPlayingRateForTest(handle: Long): Double
     external fun setPositionReadFailureForTest(handle: Long, failed: Boolean)
     external fun failedPositionPollsForTest(handle: Long): Long
+    external fun controlsSyncQueueCountsForTest(handle: Long): LongArray
     /** Headless only: 0 reads, 1 replies, 2 starts seeking, 3 restarts playback. */
     external fun replayLandingForTest(handle: Long, targetMs: Long, positionMs: Long, requestId: Long, phase: Int): LongArray
     external fun shutdownForTest(handle: Long)

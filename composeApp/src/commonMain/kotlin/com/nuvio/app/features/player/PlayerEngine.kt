@@ -35,6 +35,10 @@ interface PlayerEngineController {
     fun selectAudioTrack(index: Int)
     fun selectSubtitleTrack(index: Int)
     fun setSubtitleUri(url: String)
+    /** Temporary selection must leave the person's pending subtitle load and sync running. */
+    fun selectSubtitleTrackForCaptionReplay(index: Int) { selectSubtitleTrack(index) }
+    /** Restores that same choice without treating it as a new manual selection. */
+    fun restoreSubtitleUriAfterCaptionReplay(url: String) { setSubtitleUri(url) }
     fun externalSubtitleAttachment(): PlayerSubtitleAttachment? = null
     fun clearExternalSubtitle()
     fun clearExternalSubtitleAndSelect(trackIndex: Int)
@@ -137,6 +141,8 @@ data class PlayerControlInfoSection(
     val description: String? = null,
     val items: List<PlayerControlInfoItem> = emptyList(),
 )
+
+data class PlayerControlSubtitleDisplay(val visible: Boolean = true, val menuReadyToken: Long = 0)
 
 data class PlayerControlsState(
     val title: String = "",
@@ -373,8 +379,11 @@ data class PlayerControlsState(
     val seekBackLabel: String = "Seek backward 10 seconds",
     val replayCaptionsLabel: String = "Replay with captions",
     val canReplayCaptions: Boolean = false,
-    val subtitlesVisible: Boolean = true,
-)
+    val subtitleDisplay: PlayerControlSubtitleDisplay = PlayerControlSubtitleDisplay(),
+) {
+    val subtitlesVisible: Boolean get() = subtitleDisplay.visible
+    val subtitleMenuReadyToken: Long get() = subtitleDisplay.menuReadyToken
+}
 
 data class PlayerControlShortcutItem(
     val keys: String = "",

@@ -249,6 +249,7 @@ internal fun PlayerControllerInputRegistration(
             scope = scope,
             handler = { command -> runtime.handlePlayerControllerCommand(command) },
             isOverlayOpen = { runtime.hasOpenPlayerOverlay || hasOpenPlatformModal() },
+            canHandleCommand = { command -> command != PlayerCommand.ReplayWithCaptions || runtime.canReplayCaptions },
         )
         ControllerFocusEngine.setPlayerEventHandler { event ->
             runtime.handlePlayerControllerEvent(event)

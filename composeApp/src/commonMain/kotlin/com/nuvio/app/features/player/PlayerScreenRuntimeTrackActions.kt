@@ -207,7 +207,17 @@ internal fun PlayerScreenRuntime.refreshTracks() {
     val selectedAudio = audioTracks.firstOrNull { it.isSelected }
     if (selectedAudio != null) selectedAudioIndex = selectedAudio.index
     val selectedSub = subtitleTracks.firstOrNull { it.isSelected }
-    if (selectedSub != null && !useCustomSubtitles) selectedSubtitleIndex = selectedSub.index
+    if (selectedSub != null && !useCustomSubtitles && !subtitleSelectionOwnedByApp) {
+        selectedSubtitleIndex = selectedSub.index
+    }
+    if (subtitleSelectionOwnedByApp && !captionReplayHolding && useCustomSubtitles) {
+        // A pending add and the replay's deselect can cross on the engine queue. Once the
+        // chosen file is published, tell the engine our choice without changing load/sync ownership.
+        val loadedIndex = ctrl.externalSubtitleAttachment()?.loadedTrackIndex ?: -1
+        if (loadedIndex >= 0 && selectedSub?.index != loadedIndex) {
+            ctrl.selectSubtitleTrackForCaptionReplay(loadedIndex)
+        }
+    }
     if (!playbackSnapshot.isLoading) {
         hasScannedTextTracksOnce = true
     }

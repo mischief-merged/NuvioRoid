@@ -295,6 +295,7 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (double)lastNowPlayingRateForTest;
 - (void)setPositionReadFailureForTest:(BOOL)failed;
 - (uint64_t)failedPositionPollsForTest;
+- (NSArray<NSNumber *> *)controlsSyncQueueCountsForTest;
 - (BOOL)readPositionSeconds:(double *)position from:(mpv_handle *)mpv;
 - (void)layoutControlsWebViewToBounds:(NSRect)bounds immediate:(BOOL)immediate;
 - (void)hostViewBoundsDidChange:(NSNotification *)notification;
@@ -1379,6 +1380,8 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     BOOL _cachedSeekNeedsLanding;
     std::atomic_bool _positionReadFailureForTest;
     std::atomic<uint64_t> _failedPositionPollsForTest;
+    std::atomic<uint64_t> _controlsSyncCountForTest;
+    std::atomic<uint64_t> _controlsSyncWrongQueueForTest;
     uint64_t _acceptedReplaySeekId;
     uint64_t _startedReplaySeekId;
     uint64_t _restartedReplaySeekId;
@@ -1468,6 +1471,8 @@ static char kPlayerUiQueueKey;
     _cachedSeekNeedsLanding = NO;
     _positionReadFailureForTest.store(false);
     _failedPositionPollsForTest.store(0);
+    _controlsSyncCountForTest.store(0);
+    _controlsSyncWrongQueueForTest.store(0);
     _mpvEventQueue = dispatch_queue_create("com.nuvio.desktop.mpv-events", DISPATCH_QUEUE_SERIAL);
     _mpvDrainQueue = dispatch_queue_create("com.nuvio.desktop.mpv-drain", DISPATCH_QUEUE_SERIAL);
     _mpvDrainStopped.store(false);
@@ -2233,6 +2238,10 @@ static char kPlayerUiQueueKey;
 }
 
 - (void)syncControls {
+    if (_headlessForTest) {
+        _controlsSyncCountForTest.fetch_add(1);
+        if (dispatch_get_specific(&kPlayerUiQueueKey) == NULL) _controlsSyncWrongQueueForTest.fetch_add(1);
+    }
     if (_shuttingDown.load() || (!_webView && !_headlessForTest) || !_mpv) {
         return;
     }
@@ -3236,6 +3245,10 @@ static constexpr uint64_t kObserveEofUserdata = 4;
     if (_headlessForTest) _positionReadFailureForTest.store(failed);
 }
 
+- (NSArray<NSNumber *> *)controlsSyncQueueCountsForTest {
+    return @[@(_controlsSyncCountForTest.load()), @(_controlsSyncWrongQueueForTest.load())];
+}
+
 - (uint64_t)failedPositionPollsForTest {
     return _failedPositionPollsForTest.load();
 }
@@ -3547,11 +3560,11 @@ static constexpr uint64_t kObserveEofUserdata = 4;
 
 - (void)triggerSyncControlsAsync {
     if (_shuttingDown.load()) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    [self runOnUiAsync:^{
         if (!self->_shuttingDown.load()) {
             [self syncControls];
         }
-    });
+    }];
 }
 
 - (void)addSubtitleTrackOnMpv:(mpv_handle *)mpv
@@ -4933,6 +4946,22 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_failedPositionPoll
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return (jlong)[player failedPositionPollsForTest];
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_controlsSyncQueueCountsForTest(
+    JNIEnv *env, jobject, jlong handle
+) {
+    jlong values[2] = {0, 0};
+    if (handle != 0) {
+        MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+        NSArray<NSNumber *> *counts = [player controlsSyncQueueCountsForTest];
+        values[0] = counts[0].longLongValue;
+        values[1] = counts[1].longLongValue;
+    }
+    jlongArray result = env->NewLongArray(2);
+    env->SetLongArrayRegion(result, 0, 2, values);
+    return result;
 }
 
 extern "C" JNIEXPORT void JNICALL

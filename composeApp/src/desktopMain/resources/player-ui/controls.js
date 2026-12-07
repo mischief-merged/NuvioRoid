@@ -424,6 +424,7 @@ let isScrubbing = false;
 let scrubPositionMs = 0;
 let tapTimer = 0;
 let activeModal = "";
+let pendingSubtitleMenuToken = null;
 let activeModalFocusKey = "";
 let activeModalFocusIndex = -1;
 let pressedButton = null;
@@ -1139,11 +1140,13 @@ const setModalVisibility = (modal, visible, animated = true) => {
 };
 
 const closePlayerModal = (notifyDismiss = false, animated = true) => {
+  const wasWaitingForSubtitles = pendingSubtitleMenuToken !== null;
+  pendingSubtitleMenuToken = null;
   const closingModal = activeModal;
   activeModal = "";
   activeModalFocusKey = "";
   activeModalFocusIndex = -1;
-  if (closingModal) {
+  if (closingModal || wasWaitingForSubtitles) {
     send("nativeModalState", 0);
   }
   if (fontPickerOpen) setFontPickerOpen(false);
@@ -1162,13 +1165,27 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
   }
 };
 
-const openPlayerModal = modal => {
+const finishSubtitleMenuOpen = () => {
+  if (pendingSubtitleMenuToken === null ||
+      (Number(state.subtitleMenuReadyToken) || 0) <= pendingSubtitleMenuToken) return;
+  pendingSubtitleMenuToken = null;
+  openPlayerModal("subtitles", true);
+};
+
+const openPlayerModal = (modal, subtitleMenuReady = false) => {
+  if (modal === "subtitles" && !subtitleMenuReady) {
+    // Wait for the restored app choice before painting any selected language.
+    pendingSubtitleMenuToken = Number(state.subtitleMenuReadyToken) || 0;
+    send("nativeModalState", 1);
+    send("subtitleMenuOpened", 0);
+    return;
+  }
+  pendingSubtitleMenuToken = null;
   const targetModal = modalByName[modal];
   if (!targetModal) {
     closePlayerModal(false);
     return;
   }
-  if (modal === "subtitles") send("subtitleMenuOpened", 0);
   const wasOpen = Boolean(activeModal);
   const modalChanged = activeModal !== modal;
   if (activeModal === "party" && modal !== "party") onPartyModalClosed();
@@ -3322,7 +3339,7 @@ const shortcutCommandForEvent = event => {
     case "ArrowDown":
       return "keyboardVolumeDown";
     case "KeyR":
-      return isShift || !state.canReplayCaptions ? "" : "replayWithCaptions";
+      return isShift || !state.canReplayCaptions || pendingSubtitleMenuToken !== null ? "" : "replayWithCaptions";
     default:
       return "";
   }
@@ -4362,6 +4379,7 @@ window.playerControls = nextState => {
   } else if (state.episodeStreamsVisible && !previousEpisodeStreamsVisible && activeModal !== "episodes") {
     openPlayerModal("episodes");
   }
+  finishSubtitleMenuOpen();
   if (
     activeModal === "subtitles" &&
     ((state.selectedSubtitleLanguageKey || "__off__") !== previousSelectedSubtitleLanguageKey ||
@@ -4736,7 +4754,7 @@ document.addEventListener("keyup", event => {
     if (clearSpaceHoldTimerAndStopSpeedBoost()) return;
     if (playbackErrorText()) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (activeModal || isTextEntryTarget(event.target)) return;
+    if (activeModal || pendingSubtitleMenuToken !== null || isTextEntryTarget(event.target)) return;
     event.preventDefault();
     focusShortcutRoot();
     noteChromeActivity();
@@ -4760,13 +4778,14 @@ document.addEventListener("keydown", event => {
     closePartyConfirm();
     return;
   }
-  if (event.key === "Escape" && activeModal) {
+  if (event.key === "Escape" && (activeModal || pendingSubtitleMenuToken !== null)) {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();
     closePlayerModal(true);
     focusShortcutRoot();
     return;
   }
+  if (pendingSubtitleMenuToken !== null) return;
   if (event.key === "Escape") {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();

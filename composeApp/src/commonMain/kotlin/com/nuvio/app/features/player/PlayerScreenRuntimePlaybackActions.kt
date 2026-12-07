@@ -218,6 +218,7 @@ private fun PlayerScreenRuntime.resetTrackSelectionState() {
     selectedSubtitleIndex = -1
     selectedAddonSubtitleId = null
     useCustomSubtitles = false
+    subtitleSelectionOwnedByApp = false
     // A replacement player shows the saved track. A hide on the previous player is not kept.
     subtitlesVisible = true
 }

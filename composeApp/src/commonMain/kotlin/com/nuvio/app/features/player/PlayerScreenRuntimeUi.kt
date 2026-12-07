@@ -489,7 +489,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                 PlayerControlShortcutItem("E", stringResource(Res.string.player_shortcut_episodes), "navigation"),
                 PlayerControlShortcutItem("Q", stringResource(Res.string.player_shortcut_sources), "navigation"),
                 PlayerControlShortcutItem("P", stringResource(Res.string.player_shortcut_pip), "navigation"),
-            )
+            ).filter { it.keys != "R" || canReplayCaptions }
         } else {
             emptyList()
         },
@@ -748,8 +748,8 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         sleepTimerActive = sleepTimer.phase != SleepTimerPhase.Idle || sleepTimer.stopAfterEpisode,
         seekBackLabel = stringResource(Res.string.compose_player_seek_back_10),
         replayCaptionsLabel = stringResource(Res.string.player_replay_with_captions),
-        canReplayCaptions = playerController?.supportsCaptionReplay == true,
-        subtitlesVisible = subtitlesVisible,
+        canReplayCaptions = canReplayCaptions,
+        subtitleDisplay = PlayerControlSubtitleDisplay(subtitlesVisible, subtitleMenuReadyToken),
     )
     val gestureCallbacks = rememberSurfaceGestureCallbacks()
     val fold = LocalFold.current?.takeIf { !isInPip }
@@ -1079,7 +1079,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             onSeekBack = { seekBy(-10_000L) },
             onSeekForward = { seekBy(10_000L) },
             onReplayWithCaptions = { replayMissedLineWithCaptions() },
-            showCaptionReplay = playerController?.supportsCaptionReplay == true,
+            showCaptionReplay = canReplayCaptions,
             onResizeModeClick = { cycleResizeMode() },
             onSpeedClick = { cyclePlaybackSpeed() },
             onSubtitleClick = {
@@ -1306,7 +1306,7 @@ internal fun PlayerScreenRuntime.requestBack(exitTarget: PlayerExitTarget? = nul
     requestClose(exitTarget)
 }
 
-private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControlsAction): Boolean {
+internal fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControlsAction): Boolean {
     playerControlsLog.d { "action=$action ${playerControlLogContext()}" }
     when (action) {
         PlayerControlsAction.ToggleChrome -> {
@@ -1372,6 +1372,7 @@ private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControl
             return false
         }
         PlayerControlsAction.ReplayWithCaptions -> {
+            if (!canReplayCaptions) return false
             replayMissedLineWithCaptions()
             return true
         }
@@ -1466,7 +1467,7 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
     }
     captionReplayBeforeSubtitleEvent(type)
     when (type) {
-        "subtitleMenuOpened" -> Unit
+        "subtitleMenuOpened" -> subtitleMenuReadyToken += 1
         "playbackStopped" -> endCaptionReplay(restore = true)
         "replaySeekCancelled" -> cancelCaptionReplaySeek(value.toLong())
         "tracksChanged" -> refreshTracks()
@@ -1803,6 +1804,7 @@ internal fun PlayerScreenRuntime.handlePlayerControllerCommand(command: PlayerCo
         PlayerCommand.NativeModalRight -> dispatchNativeModalNavigation("right")
         PlayerCommand.NativeModalSelect -> dispatchNativeModalNavigation("select")
         PlayerCommand.ReplayWithCaptions -> {
+            if (!canReplayCaptions) return false
             replayMissedLineWithCaptions()
             true
         }

@@ -236,6 +236,12 @@ internal open class AutoSyncMpvEngineController(
         base.selectSubtitleTrack(index)
     }
 
+    override fun selectSubtitleTrackForCaptionReplay(index: Int) =
+        base.selectSubtitleTrackForCaptionReplay(index)
+
+    override fun restoreSubtitleUriAfterCaptionReplay(url: String) =
+        base.restoreSubtitleUriAfterCaptionReplay(url)
+
     override fun clearExternalSubtitle() {
         coordinator.cancel()
         base.clearExternalSubtitle()

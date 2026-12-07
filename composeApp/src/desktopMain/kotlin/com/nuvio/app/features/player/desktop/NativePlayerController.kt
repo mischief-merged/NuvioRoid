@@ -606,7 +606,7 @@ internal class NativePlayerController(
                         !releaseRequested && !pending.startupTimedOut && pendingSource === pending && activeEventToken === eventToken
                     }
                     try {
-                        if (mayConfigure) configureStartupSubtitlesSafe(created, pending)
+                        if (mayConfigure) configureStartupSubtitlesSafe(created, pending, ownsUnpublishedHandle = true)
                     } catch (error: Throwable) {
                         runCatching { nativeDispose(created) }
                             .onFailure { recordTerminalDisposeFailure(it, "startup configuration", created) }
@@ -1854,6 +1854,10 @@ internal class NativePlayerController(
 
     override fun selectSubtitleTrack(index: Int) {
         cancelInFlightSubtitleLoad()
+        selectSubtitleTrackForCaptionReplay(index)
+    }
+
+    override fun selectSubtitleTrackForCaptionReplay(index: Int) {
         val current = handle.takeIf { it != 0L } ?: return
         if (index < 0) {
             log.d { "selectSubtitleTrack off handle=$current" }
@@ -1867,12 +1871,11 @@ internal class NativePlayerController(
         }
         log.d { "selectSubtitleTrack index=$index trackId=$trackId count=${tracks.size} handle=$current" }
         withNativeHandle(current) { subtitleOps.selectSubtitleTrack(current, trackId) }
-        applyPendingSubtitleSettings()
+        applyPendingSubtitleSettings(current)
     }
 
     override fun externalSubtitleAttachment(): PlayerSubtitleAttachment? {
         val url = activeSubtitleUrl ?: startupSelectedOriginalUrl ?: return null
-        if (activeSubtitleJob?.isActive == true) return PlayerSubtitleAttachment(url)
         val originalUrl = startupSelectedOriginalUrl
         val path = if (originalUrl == url) startupSelectedLocalPath else null
         val loadedIndex = if (path == null) -1 else {
@@ -1899,7 +1902,7 @@ internal class NativePlayerController(
                 val trackId = resolveTrackId(matchingIndex, existingTracks)
                 if (trackId != null) {
                     withNativeHandle(currentHandle, owner) { subtitleOps.selectSubtitleTrack(currentHandle, trackId) }
-                    applyPendingSubtitleSettings()
+                    applyPendingSubtitleSettings(currentHandle)
                     return
                 }
             }
@@ -1944,6 +1947,14 @@ internal class NativePlayerController(
         }
     }
 
+    override fun restoreSubtitleUriAfterCaptionReplay(url: String) {
+        // The add command may be queued even after its worker finishes. Track publication will
+        // select that exact attachment; an old cache must not start a second download.
+        if (activeSubtitleUrl == url && (activeSubtitleJob?.isActive == true ||
+                (startupSelectedOriginalUrl == url && startupSelectedLocalPath != null))) return
+        setSubtitleUri(url)
+    }
+
     override fun clearExternalSubtitle() {
         cancelInFlightSubtitleLoad()
         startupSelectedLocalPath = null
@@ -1968,7 +1979,7 @@ internal class NativePlayerController(
         }
         log.d { "clearExternalSubtitleAndSelect trackIndex=$trackIndex trackId=$trackId handle=$current" }
         withNativeHandle(current) { subtitleOps.clearExternalSubtitlesAndSelect(current, trackId) }
-        applyPendingSubtitleSettings()
+        applyPendingSubtitleSettings(current)
     }
 
     internal fun applyStartupSubtitlesIfNeeded(
@@ -2001,7 +2012,12 @@ internal class NativePlayerController(
         activeSubtitleUrl = null
     }
 
-    private fun configureStartupSubtitlesSafe(nativeHandle: Long, pending: PendingSource, clearExisting: Boolean = false) {
+    private fun configureStartupSubtitlesSafe(
+        nativeHandle: Long,
+        pending: PendingSource,
+        clearExisting: Boolean = false,
+        ownsUnpublishedHandle: Boolean = false,
+    ) {
         val subtitles = pending.startupSubtitles
         if (SwingUtilities.isEventDispatchThread()) {
             subtitleScope.launch {
@@ -2018,11 +2034,18 @@ internal class NativePlayerController(
                 }
             }
         } else {
-            // Initial creation owns the handle until this worker finishes.
             val entries = resolveStartupSubtitleEntries(subtitles.externalSubtitles)
             if (pending.startupSubtitles !== subtitles) return
-            if (clearExisting) subtitleOps.clearExternalSubtitles(nativeHandle)
-            applyStartupSubtitleEntries(nativeHandle, pending, entries)
+            val apply = {
+                if (clearExisting) subtitleOps.clearExternalSubtitles(nativeHandle)
+                applyStartupSubtitleEntries(nativeHandle, pending, entries)
+            }
+            if (ownsUnpublishedHandle) {
+                // Only creation owns an unpublished handle until its worker finishes.
+                apply()
+            } else {
+                withNativeHandle(nativeHandle, pending, apply)
+            }
         }
     }
 
@@ -2094,7 +2117,7 @@ internal class NativePlayerController(
         val clamped = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
         pendingSubtitleDelayMs = clamped
         handle.takeIf { it != 0L }?.let { current ->
-            backend.setSubtitleDelayMs(current, clamped)
+            withNativeHandle(current) { backend.setSubtitleDelayMs(current, clamped) }
         }
     }
 
@@ -2102,17 +2125,18 @@ internal class NativePlayerController(
         pendingSubtitleStyle = style
         pendingUseLibass = useLibass
         handle.takeIf { it != 0L }?.let { current ->
-            applySubtitleStyle(current, style, useLibass)
+            withNativeHandle(current) { applySubtitleStyle(current, style, useLibass) }
         }
     }
 
-    private fun applyPendingSubtitleSettings() {
-        val current = handle.takeIf { it != 0L } ?: return
-        pendingSubtitleDelayMs?.let { delayMs ->
-            backend.setSubtitleDelayMs(current, delayMs)
-        }
-        pendingSubtitleStyle?.let { style ->
-            applySubtitleStyle(current, style, pendingUseLibass)
+    private fun applyPendingSubtitleSettings(current: Long = handle) {
+        withNativeHandle(current) {
+            pendingSubtitleDelayMs?.let { delayMs ->
+                backend.setSubtitleDelayMs(current, delayMs)
+            }
+            pendingSubtitleStyle?.let { style ->
+                applySubtitleStyle(current, style, pendingUseLibass)
+            }
         }
     }
 
@@ -2405,6 +2429,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         appendJsonField("canReplayCaptions", canReplayCaptions)
         append(',')
         appendJsonField("subtitlesVisible", subtitlesVisible)
+        append(',')
+        appendJsonField("subtitleMenuReadyToken", subtitleMenuReadyToken)
         append(',')
         appendJsonField("audioLabel", audioLabel)
         append(',')
@@ -2823,8 +2849,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         appendJsonField("shortcutsGroupNavigationLabel", shortcutsGroupNavigationLabel)
         append(',')
         val resolvedShortcutItems = shortcutsItems.ifEmpty {
-            defaultDesktopPlayerShortcuts().toControlShortcutItems()
-        }
+            defaultDesktopPlayerShortcuts(canReplayCaptions).toControlShortcutItems()
+        }.filter { it.keys != "R" || canReplayCaptions }
         appendJsonArrayField("shortcutsItems", resolvedShortcutItems) { shortcut ->
             append("{\"keys\":").append(shortcut.keys.toJsonString())
             append(",\"label\":").append(shortcut.label.toJsonString())
