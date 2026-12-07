@@ -86,6 +86,8 @@ import com.nuvio.app.features.settings.SettingsPage
 import com.nuvio.app.features.settings.SettingsSectionFocus
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.viewingtime.FinishWithinChip
+import com.nuvio.app.features.viewingtime.FinishTimeLabel
 import com.nuvio.app.isDesktop
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.pluralStringResource
@@ -180,6 +182,7 @@ internal fun DownloadsScreenContent(
     sourceSearches: kotlinx.coroutines.flow.StateFlow<Map<String, SourceSearchProgress>>? = null,
     runtimeMinutes: (DownloadItem) -> Int? = ::runtimeMinutesOfDownload,
     tripDeps: TripReadyDeps = TripReadyDeps(),
+    finishDurations: suspend (List<DownloadItem>) -> Map<String, Long?> = { loadFinishDownloadDurations(it) },
     nowEpochMs: () -> Long = { DownloadsClock.nowEpochMs() },
 ) {
     val uiState by remember {
@@ -196,6 +199,19 @@ internal fun DownloadsScreenContent(
     }.collectAsStateWithLifecycle()
     val watchStatusOf = remember(watchProgressState, watchedState) {
         { item: DownloadItem -> item.watchStatus(watchProgressState) }
+    }
+    var finishMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    val finishEnabled = finishMinutes != null
+    val completedForTime = uiState.completedItems
+    val localDurations by androidx.compose.runtime.key(completedForTime, finishEnabled, finishDurations) {
+        produceState<Map<String, Long?>>(emptyMap()) {
+            if (finishEnabled) value = finishDurations(completedForTime)
+        }
+    }
+    val remainingById = remember(completedForTime, watchProgressState, localDurations, finishEnabled) {
+        if (!finishEnabled) emptyMap() else completedForTime.associate { item ->
+            item.id to remainingDownloadTimeMs(item, watchProgressState, localDurations[item.id], cachedFinishRuntimeMinutes(item))
+        }
     }
     val checkScope = rememberCoroutineScope()
     val checkClearText = stringResource(Res.string.downloads_check_all_clear)
@@ -289,6 +305,8 @@ internal fun DownloadsScreenContent(
         onUndoKeep,
         searches,
         activeProfileId,
+        finishEnabled,
+        remainingById,
     ) {
         RowClock(
             nowEpochMs = now,
@@ -302,6 +320,8 @@ internal fun DownloadsScreenContent(
             onUndoKeep = onUndoKeep,
             searches = searches,
             profileId = activeProfileId,
+            finishEnabled = finishEnabled,
+            remainingById = remainingById,
         )
     }
     // What the list builder needs is read here, in composition, once. A list builder that reads state
@@ -379,6 +399,12 @@ internal fun DownloadsScreenContent(
         { showId, title -> onNavigateToShow?.invoke(showId, title) ?: run { selectedShowId = showId } }
     }
     val completedRoot = remember(uiState.completedItems) { CompletedGroups(uiState.completedItems) }
+    val completedFits = remember(completedRoot, finishMinutes, remainingById, watchStatusOf) {
+        completedRoot.matching(finishMinutes, remainingById, watchStatusOf, unknown = false)
+    }
+    val completedUnknown = remember(completedRoot, finishMinutes, remainingById, watchStatusOf) {
+        if (finishEnabled) completedRoot.matching(finishMinutes, remainingById, watchStatusOf, unknown = true) else null
+    }
     val canCleanUpWatched = autoDownloads?.supportsWatchedCleanup == true
     val nonCleanableWatchedIds by produceState(
         initialValue = emptySet<String>(),
@@ -424,6 +450,19 @@ internal fun DownloadsScreenContent(
         allEpisodes.filter { it.parentMetaId == selectedShowId }
             .groupBy { it.seasonNumber ?: 0 }.toList()
             .sortedWith(compareBy<Pair<Int, List<DownloadItem>>> { if (it.first == 0) 0 else 1 }.thenBy { it.first })
+    }
+
+    val visibleShowGroups = remember(showGroups, finishMinutes, remainingById) {
+        val limit = finishMinutes
+        if (limit == null) showGroups else {
+            val fitting = showGroups.map { (season, entries) -> season to entries.filter {
+                it.status != DownloadStatus.Completed || remainingById[it.id]?.let { time -> time <= limit * 60_000L } == true
+            } }.filter { it.second.isNotEmpty() }
+            val unknown = showGroups.map { (season, entries) -> season to entries.filter {
+                it.status == DownloadStatus.Completed && remainingById[it.id] == null
+            } }.filter { it.second.isNotEmpty() }
+            fitting + unknown
+        }
     }
 
     NuvioScreen {
@@ -587,6 +626,19 @@ internal fun DownloadsScreenContent(
             )
         }
 
+        if (!showingTripReady) {
+            item(key = "finish-within") {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FinishWithinChip(finishMinutes, { finishMinutes = it })
+                    if (finishEnabled) Text(stringResource(Res.string.finish_within_ready_only), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
         if (extras != null && selectingNow && selectedNow.isNotEmpty()) {
             item(key = "selection-bar") {
                 SelectionBar(count = selectedNow.size, onMove = { moveRequest = MoveRequest.MoveItems(selectedNow) })
@@ -687,7 +739,8 @@ internal fun DownloadsScreenContent(
             )
             downloadsRootContent(
                 uiState = uiState,
-                completed = completedRoot,
+                completed = completedFits,
+                unknown = completedUnknown,
                 clock = clock,
                 watchStatusOf = watchStatusOf,
                 onChooseAnotherSource = onChooseAnotherSource,
@@ -710,6 +763,7 @@ internal fun DownloadsScreenContent(
             downloadsShowContent(
                 showId = selectedShowId.orEmpty(),
                 seasons = showGroups,
+                visibleSeasons = visibleShowGroups,
                 clock = clock,
                 watchStatusOf = watchStatusOf,
                 onChooseAnotherSource = onChooseAnotherSource,
@@ -867,6 +921,8 @@ private data class RowClock(
     /** The app's own searches for another source, by title. Null where the app does not search by itself. */
     val searches: Map<String, SourceSearchProgress>? = null,
     val profileId: Int,
+    val finishEnabled: Boolean = false,
+    val remainingById: Map<String, Long?> = emptyMap(),
 )
 
 /** What the rows need to know about locations, selection and moving. Null where there are no locations. */
@@ -932,17 +988,47 @@ private fun LocationBanner(unreachable: List<DownloadLocationInfo>) {
     }
 }
 
-private class CompletedGroups(items: List<DownloadItem>) {
-    val goodCopies = items.mapTo(mutableSetOf()) { it.logicalContentKey }
-    val movies = items.filterNot(DownloadItem::isEpisode)
-    val shows = items.filter(DownloadItem::isEpisode).groupBy { it.parentMetaId }
-        .mapNotNull { (_, episodes) -> episodes.firstOrNull()?.let { it to episodes } }
-        .sortedBy { (item, _) -> item.title.lowercase() }
+private class CompletedGroups(
+    val movies: List<DownloadItem>,
+    val shows: List<Pair<DownloadItem, List<DownloadItem>>>,
+    val goodCopies: Set<String>,
+    val nextByShow: Map<String, DownloadItem> = emptyMap(),
+) {
+    constructor(items: List<DownloadItem>) : this(
+        movies = items.filterNot(DownloadItem::isEpisode),
+        shows = items.filter(DownloadItem::isEpisode).groupBy { it.parentMetaId }
+            .mapNotNull { (_, episodes) -> episodes.firstOrNull()?.let { it to episodes } }
+            .sortedBy { (item, _) -> item.title.lowercase() },
+        goodCopies = items.mapTo(mutableSetOf()) { it.logicalContentKey },
+    )
+
+    fun matching(
+        minutes: Int?,
+        remaining: Map<String, Long?>,
+        watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
+        unknown: Boolean,
+    ): CompletedGroups {
+        if (minutes == null) return this
+        val next = shows.mapNotNull { (cover, episodes) ->
+            nextDownloadToWatch(episodes) { watchStatusOf(it).isWatched }?.let { cover.parentMetaId to it }
+        }.toMap()
+        fun keep(item: DownloadItem): Boolean {
+            val time = remaining[item.id]
+            return if (unknown) time == null else time != null && time <= minutes * 60_000L
+        }
+        return CompletedGroups(
+            movies.filter(::keep),
+            shows.filter { (cover, _) -> next[cover.parentMetaId]?.let(::keep) == true },
+            goodCopies,
+            next,
+        )
+    }
 }
 
 private fun LazyListScope.downloadsRootContent(
     uiState: DownloadsUiState,
     completed: CompletedGroups,
+    unknown: CompletedGroups?,
     clock: RowClock,
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     onChooseAnotherSource: ((DownloadItem) -> Unit)?,
@@ -969,8 +1055,6 @@ private fun LazyListScope.downloadsRootContent(
 
     val activeItems = uiState.activeItems
     val goodCopies = completed.goodCopies
-    val completedMovies = completed.movies
-    val completedShows = completed.shows
 
     if (activeItems.isNotEmpty()) {
         item(key = "active-heading") {
@@ -1028,8 +1112,71 @@ private fun LazyListScope.downloadsRootContent(
         }
     }
 
+    val groups = listOfNotNull(completed, unknown)
+    groups.forEachIndexed { index, group ->
+        completedDownloadsContent(
+            completed = group, clock = clock, watchStatusOf = watchStatusOf,
+            onChooseAnotherSource = onChooseAnotherSource, onOpenDetails = onOpenDetails,
+            onOpenDownload = onOpenDownload, onOpenShow = onOpenShow, onDeleteDownload = onDeleteDownload,
+            onCheckAgain = onCheckAgain, posterPatternOverride = posterPatternOverride,
+            suffix = index.toString(),
+        )
+    }
+    if (clock.finishEnabled && groups.all { it.movies.isEmpty() && it.shows.isEmpty() }) {
+        item(key = "finish-empty") {
+            Text(stringResource(Res.string.finish_within_empty), modifier = Modifier.padding(14.dp))
+        }
+    }
+
+    if (uiState.unrecognisedFiles.isNotEmpty()) {
+        item(key = "unrecognised-header") {
+            SectionTitle(stringResource(Res.string.downloads_section_unrecognised))
+        }
+        item(key = "unrecognised-note") {
+            Text(
+                text = stringResource(Res.string.downloads_unrecognised_note),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        items(
+            items = uiState.unrecognisedFiles,
+            key = { "unrecognised:${it.localFileUri}" },
+        ) { file ->
+            val locationInfo = clock.extras?.folderState?.location(file.locationId)
+            val showLocation = clock.extras?.folderState?.hasSeveralLocations == true ||
+                (locationInfo != null && !locationInfo.isAppFolder) ||
+                (!file.locationId.isNullOrBlank() && file.locationId != "app")
+            UnrecognisedFileRow(file = file, showLocation = showLocation)
+        }
+    }
+
+    // A list that could not be read is not an empty one: the banner says so instead.
+    if (uiState.items.isEmpty() && uiState.unrecognisedFiles.isEmpty() && uiState.storeProblem == null) {
+        item {
+            EmptyDownloads(showSeasonHint = showSeasonHint, onBrowse = onBrowse)
+        }
+    }
+}
+
+private fun LazyListScope.completedDownloadsContent(
+    completed: CompletedGroups,
+    clock: RowClock,
+    watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
+    onChooseAnotherSource: ((DownloadItem) -> Unit)?,
+    onOpenDetails: ((DownloadItem) -> Unit)?,
+    onOpenDownload: (DownloadItem) -> Unit,
+    onOpenShow: (String, String) -> Unit,
+    onDeleteDownload: (String) -> Unit,
+    onCheckAgain: ((DownloadItem) -> Unit)?,
+    posterPatternOverride: String?,
+    suffix: String,
+) {
+    val completedMovies = completed.movies
+    val completedShows = completed.shows
     if (completedMovies.isNotEmpty()) {
-        item(key = "movies-heading") {
+        item(key = "movies-heading$suffix") {
             SectionTitle(stringResource(Res.string.downloads_section_movies))
         }
         items(
@@ -1051,7 +1198,7 @@ private fun LazyListScope.downloadsRootContent(
     }
 
     if (completedShows.isNotEmpty()) {
-        item(key = "shows-heading") {
+        item(key = "shows-heading$suffix") {
             SectionTitle(stringResource(Res.string.downloads_section_shows))
         }
         items(
@@ -1103,6 +1250,9 @@ private fun LazyListScope.downloadsRootContent(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (clock.finishEnabled) {
+                            FinishTimeLabel(completed.nextByShow[item.parentMetaId]?.let { clock.remainingById[it.id] })
+                        }
                         Text(
                             // The size sits with the count that is already there.
                             text = stringResource(Res.string.downloads_episode_count_size, episodes.size, formatBytes(episodes.sumOf { it.moveBytes })),
@@ -1131,42 +1281,12 @@ private fun LazyListScope.downloadsRootContent(
             }
         }
     }
-
-    if (uiState.unrecognisedFiles.isNotEmpty()) {
-        item(key = "unrecognised-header") {
-            SectionTitle(stringResource(Res.string.downloads_section_unrecognised))
-        }
-        item(key = "unrecognised-note") {
-            Text(
-                text = stringResource(Res.string.downloads_unrecognised_note),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        items(
-            items = uiState.unrecognisedFiles,
-            key = { "unrecognised:${it.localFileUri}" },
-        ) { file ->
-            val locationInfo = clock.extras?.folderState?.location(file.locationId)
-            val showLocation = clock.extras?.folderState?.hasSeveralLocations == true ||
-                (locationInfo != null && !locationInfo.isAppFolder) ||
-                (!file.locationId.isNullOrBlank() && file.locationId != "app")
-            UnrecognisedFileRow(file = file, showLocation = showLocation)
-        }
-    }
-
-    // A list that could not be read is not an empty one: the banner says so instead.
-    if (uiState.items.isEmpty() && uiState.unrecognisedFiles.isEmpty() && uiState.storeProblem == null) {
-        item {
-            EmptyDownloads(showSeasonHint = showSeasonHint, onBrowse = onBrowse)
-        }
-    }
 }
 
 private fun LazyListScope.downloadsShowContent(
     showId: String,
     seasons: List<Pair<Int, List<DownloadItem>>>,
+    visibleSeasons: List<Pair<Int, List<DownloadItem>>>,
     clock: RowClock,
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     onChooseAnotherSource: ((DownloadItem) -> Unit)?,
@@ -1204,8 +1324,11 @@ private fun LazyListScope.downloadsShowContent(
         }
     }
 
-    seasons.forEach { (seasonNumber, entries) ->
-        item(key = "season-heading-$showId-$seasonNumber") {
+    if (visibleSeasons.isEmpty()) {
+        item(key = "finish-empty") { Text(stringResource(Res.string.finish_within_empty), modifier = Modifier.padding(14.dp)) }
+    }
+    visibleSeasons.forEachIndexed { groupIndex, (seasonNumber, entries) ->
+        item(key = "season-heading-$showId-$seasonNumber-$groupIndex") {
             SectionTitle(
                 if (seasonNumber == 0) {
                     stringResource(Res.string.episodes_specials)
@@ -1447,6 +1570,9 @@ private fun DownloadRow(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
+                    if (clock.finishEnabled && item.status == DownloadStatus.Completed) {
+                        FinishTimeLabel(clock.remainingById[item.id])
+                    }
                     DownloadSizeNotice(item, clock.profileId)
                     val activeSpeed = speedBytesPerSecond?.takeIf { it > 0L && rowStatus.phase == DownloadPhase.Downloading }
                     if (activeSpeed != null) {
@@ -1467,7 +1593,7 @@ private fun DownloadRow(
                     if (item.status == DownloadStatus.Completed) {
                         val watchNote = when {
                             watchStatus.isWatched -> stringResource(Res.string.episodes_cd_watched)
-                            watchStatus.remainingMs > 0L -> formatTimeLeft(watchStatus.remainingMs)
+                            !clock.finishEnabled && watchStatus.remainingMs > 0L -> formatTimeLeft(watchStatus.remainingMs)
                             watchStatus.progress > 0f -> stringResource(
                                 Res.string.home_continue_watching_watched,
                                 "${(watchStatus.progress * 100f).toInt()}%",

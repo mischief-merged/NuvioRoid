@@ -3727,4 +3727,11 @@
     <string name="download_notification_episodes_failed">%1$d of %2$d episodes are ready; %3$d could not be downloaded.</string>
     <string name="download_notification_movies_done">%1$d movies are ready.</string>
     <string name="download_notification_movies_failed">%1$d of %2$d movies are ready; %3$d could not be downloaded.</string>
+    <string name="finish_within_title">Finish within</string>
+    <string name="finish_within_selected">Finish within: %1$d minutes</string>
+    <string name="finish_within_minutes">%1$d minutes</string>
+    <string name="finish_within_off">Off</string>
+    <string name="finish_within_unknown">Length unknown</string>
+    <string name="finish_within_empty">Nothing fits this time. Try a longer time or turn the filter off.</string>
+    <string name="finish_within_ready_only">Ready downloads only</string>
 </resources>

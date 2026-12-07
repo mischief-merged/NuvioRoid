@@ -241,6 +241,13 @@ object MetaDetailsRepository {
         }
     }
 
+    /** A runtime-only view of already loaded metadata, without loading settings or refreshing a provider. */
+    internal fun peekForRuntime(type: String, id: String): MetaDetails? {
+        _uiState.value.meta?.takeIf { it.type == type && it.id == id }?.let { return it }
+        val entry = cachedMetaByRequestKey["$type:$id"] ?: return null
+        return entry.metaScreenMeta ?: entry.baseMeta
+    }
+
     fun peek(type: String, id: String): MetaDetails? {
         val requestKey = "$type:$id"
         val currentMeta = _uiState.value.meta?.takeIf { it.type == type && it.id == id }

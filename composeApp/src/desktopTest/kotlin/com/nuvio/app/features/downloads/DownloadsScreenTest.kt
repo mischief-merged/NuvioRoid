@@ -226,6 +226,48 @@ class DownloadsScreenTest {
             """"createdAtEpochMs":1,"updatedAtEpochMs":$updatedAt$extra}"""
     }
 
+    @Test
+    fun finish_within_filters_ready_titles_and_marks_unknown_lengths() {
+        show(
+            stored("short", "Completed", title = "Short film", season = null, extra = ",\"knownRuntimeMinutes\":30"),
+            stored("long", "Completed", title = "Long film", season = null, extra = ",\"knownRuntimeMinutes\":121"),
+            stored("unknown", "Completed", title = "Unlisted length", season = null),
+        )
+        compose.waitForIdle()
+        val before = DownloadsRepository.uiState.value
+        compose.onNodeWithText("Finish within").performClick()
+        compose.onNodeWithText("60 minutes").assertExists()
+        compose.onNodeWithText("120 minutes").assertExists()
+        compose.onNodeWithText("30 minutes").performClick()
+        compose.onNodeWithText("Short film").assertExists()
+        compose.onAllNodesWithText("Long film").assertCountEquals(0)
+        compose.onNodeWithText("Unlisted length").assertExists()
+        compose.onNodeWithText("Length unknown").assertExists()
+        compose.onNodeWithText("30m left").assertExists()
+        assertTrue(compose.onNodeWithText("Short film").fetchSemanticsNode().boundsInRoot.top <
+            compose.onNodeWithText("Unlisted length").fetchSemanticsNode().boundsInRoot.top)
+        assertEquals(before, DownloadsRepository.uiState.value)
+        compose.onNodeWithText("Finish within: 30 minutes").performClick()
+        compose.onNodeWithText("Off").performClick()
+        compose.onNodeWithText("Long film").assertExists()
+        compose.onAllNodesWithText("Length unknown").assertCountEquals(0)
+    }
+
+    @Test
+    fun finish_within_checks_the_next_episode_instead_of_any_short_episode() {
+        show(
+            stored("first", "Completed", title = "Series", season = 1, episode = 1, extra = ",\"knownRuntimeMinutes\":121"),
+            stored("second", "Completed", title = "Series", season = 1, episode = 2, extra = ",\"knownRuntimeMinutes\":30"),
+        )
+        compose.onNodeWithText("Finish within").performClick()
+        compose.onNodeWithText("30 minutes").performClick()
+        compose.onAllNodesWithText("Series").assertCountEquals(0)
+        compose.onNodeWithText("Nothing fits this time. Try a longer time or turn the filter off.").assertExists()
+        compose.onNodeWithText("Finish within: 30 minutes").performClick()
+        compose.onNodeWithText("Off").performClick()
+        compose.onNodeWithText("Series").assertExists()
+    }
+
     private var chooseSourceFor: DownloadItem? = null
     private var folderOpened = 0
     private var episodeLinks: DownloadEpisodeLinks? = null

@@ -29,6 +29,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.nuvio.app.features.details.MetaDetailsRepository
+import com.nuvio.app.features.viewingtime.FinishWithinChip
+import com.nuvio.app.features.viewingtime.FinishTimeLabel
+import com.nuvio.app.features.viewingtime.finishTimeText
+import com.nuvio.app.features.viewingtime.finishWithin
+import com.nuvio.app.features.viewingtime.remainingContinueWatchingTimeMs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -108,7 +117,7 @@ internal fun continueWatchingSectionHeightEstimate(
         ContinueWatchingSectionStyle.Wide -> layout.wideCardHeight
         ContinueWatchingSectionStyle.Poster -> layout.posterCardHeight + layout.posterTitleBlockHeight
     }
-    return headerHeight + headerToRowGap + rowHeight + HomeContinueWatchingSectionBottomPadding
+    return 72.dp + headerHeight + headerToRowGap + rowHeight + HomeContinueWatchingSectionBottomPadding
 }
 
 internal fun continueWatchingHeroViewportReserveHeight(
@@ -284,6 +293,9 @@ internal fun HomeContinueWatchingSection(
     blurNextUp: Boolean = false,
     modifier: Modifier = Modifier,
     title: String? = null,
+    showFinishWithin: Boolean = true,
+    finishMinutes: Int? = null,
+    onFinishMinutesSelected: ((Int?) -> Unit)? = null,
     sectionPadding: Dp? = null,
     layout: ContinueWatchingLayout? = null,
     listState: LazyListState = rememberLazyListState(),
@@ -292,6 +304,9 @@ internal fun HomeContinueWatchingSection(
     disintegrationRequest: DisintegrationRequest<String>? = null,
 ) {
     if (items.isEmpty()) return
+    var localFinishMinutes by rememberSaveable(dataSourceKey) { mutableStateOf<Int?>(null) }
+    val selectedMinutes = if (onFinishMinutesSelected != null) finishMinutes else localFinishMinutes
+    val selectMinutes: (Int?) -> Unit = onFinishMinutesSelected ?: { localFinishMinutes = it }
 
     if (sectionPadding != null && layout != null) {
         HomeContinueWatchingSectionContent(
@@ -302,6 +317,9 @@ internal fun HomeContinueWatchingSection(
             blurNextUp = blurNextUp,
             modifier = modifier.fillMaxWidth(),
             title = title,
+            showFinishWithin = showFinishWithin,
+            finishMinutes = selectedMinutes,
+            onFinishMinutesSelected = selectMinutes,
             sectionPadding = sectionPadding,
             layout = layout,
             listState = listState,
@@ -319,6 +337,9 @@ internal fun HomeContinueWatchingSection(
                 blurNextUp = blurNextUp,
                 modifier = Modifier.fillMaxWidth(),
                 title = title,
+                showFinishWithin = showFinishWithin,
+                finishMinutes = selectedMinutes,
+                onFinishMinutesSelected = selectMinutes,
                 sectionPadding = homeSectionHorizontalPaddingForWidth(maxWidth.value),
                 layout = rememberContinueWatchingLayout(maxWidth.value, rememberPosterCardStyleUiState()),
                 listState = listState,
@@ -339,6 +360,9 @@ private fun HomeContinueWatchingSectionContent(
     blurNextUp: Boolean,
     modifier: Modifier,
     title: String?,
+    showFinishWithin: Boolean,
+    finishMinutes: Int?,
+    onFinishMinutesSelected: (Int?) -> Unit,
     sectionPadding: Dp,
     layout: ContinueWatchingLayout,
     listState: LazyListState,
@@ -354,64 +378,88 @@ private fun HomeContinueWatchingSectionContent(
                 itemKey = ::continueWatchingItemKey,
             )
         }
-        val displayEntries = disintegration.sync(dataSourceKey, items, disintegrationRequest)
+        val limit = finishMinutes
+        val remainingByKey = remember(items, limit) {
+            if (limit == null) emptyMap() else items.associate { item ->
+                continueWatchingItemKey(item) to remainingContinueWatchingTimeMs(
+                    item, MetaDetailsRepository.peekForRuntime(item.parentMetaType, item.parentMetaId),
+                )
+            }
+        }
+        val visibleItems = remember(items, limit, remainingByKey) {
+            finishWithin(items, limit) { remainingByKey[continueWatchingItemKey(it)] }
+        }
+        val displayEntries = disintegration.sync(dataSourceKey, visibleItems, disintegrationRequest)
 
-        NuvioShelfSection(
-            title = title ?: stringResource(Res.string.compose_settings_page_continue_watching),
-            entries = displayEntries,
-            modifier = modifier,
-            headerHorizontalPadding = sectionPadding,
-            rowContentPadding = PaddingValues(horizontal = sectionPadding),
-            itemSpacing = layout.itemGap,
-            key = { entry -> entry.key },
-            animatePlacement = true,
-            state = listState,
-        ) { entry ->
-            val item = entry.item
-            val onClick = if (entry.exiting) null else onItemClick?.let { { it(item) } }
-            val onLongClick = if (entry.exiting) null else onItemLongPress?.let { { it(item) } }
-            val isAvailableOffline = !item.isCloudLibraryItem() && offlineIndex.hasFor(
-                parentMetaId = item.parentMetaId,
-                seasonNumber = item.seasonNumber,
-                episodeNumber = item.episodeNumber,
-                videoId = item.videoId,
-            )
-            val isUnavailableOffline = networkStatus.isNoInternet && !isAvailableOffline
-            DisintegratingContainer(
-                disintegrating = entry.exiting,
-                onDisintegrated = { disintegration.onDisintegrated(entry.key) },
-            ) {
-                when (style) {
-                    ContinueWatchingSectionStyle.Card -> ContinueWatchingCard(
-                        item = item,
-                        useEpisodeThumbnails = useEpisodeThumbnails,
-                        blurNextUp = blurNextUp,
-                        isAvailableOffline = isAvailableOffline,
-                        isUnavailableOffline = isUnavailableOffline,
-                        onClick = onClick,
-                        onLongClick = onLongClick,
-                    )
-                    ContinueWatchingSectionStyle.Wide -> ContinueWatchingWideCard(
-                        item = item,
-                        layout = layout,
-                        useEpisodeThumbnails = useEpisodeThumbnails,
-                        blurNextUp = blurNextUp,
-                        isAvailableOffline = isAvailableOffline,
-                        isUnavailableOffline = isUnavailableOffline,
-                        onClick = onClick,
-                        onLongClick = onLongClick,
-                    )
-                    ContinueWatchingSectionStyle.Poster -> ContinueWatchingPosterCard(
-                        item = item,
-                        layout = layout,
-                        useEpisodeThumbnails = useEpisodeThumbnails,
-                        blurNextUp = blurNextUp,
-                        isAvailableOffline = isAvailableOffline,
-                        isUnavailableOffline = isUnavailableOffline,
-                        onClick = onClick,
-                        onLongClick = onLongClick,
-                    )
+        Column(modifier = modifier) {
+            if (showFinishWithin) {
+                FinishWithinChip(finishMinutes, onFinishMinutesSelected, Modifier.padding(horizontal = sectionPadding, vertical = 6.dp))
+            }
+            NuvioShelfSection(
+                title = title ?: stringResource(Res.string.compose_settings_page_continue_watching),
+                entries = displayEntries,
+                headerHorizontalPadding = sectionPadding,
+                rowContentPadding = PaddingValues(horizontal = sectionPadding),
+                itemSpacing = layout.itemGap,
+                key = { entry -> entry.key },
+                animatePlacement = true,
+                state = listState,
+            ) { entry ->
+                val item = entry.item
+                val onClick = if (entry.exiting) null else onItemClick?.let { { it(item) } }
+                val onLongClick = if (entry.exiting) null else onItemLongPress?.let { { it(item) } }
+                val isAvailableOffline = !item.isCloudLibraryItem() && offlineIndex.hasFor(
+                    parentMetaId = item.parentMetaId,
+                    seasonNumber = item.seasonNumber,
+                    episodeNumber = item.episodeNumber,
+                    videoId = item.videoId,
+                )
+                val isUnavailableOffline = networkStatus.isNoInternet && !isAvailableOffline
+                DisintegratingContainer(
+                    disintegrating = entry.exiting,
+                    onDisintegrated = { disintegration.onDisintegrated(entry.key) },
+                ) {
+                    Column {
+                        when (style) {
+                            ContinueWatchingSectionStyle.Card -> ContinueWatchingCard(
+                                item = item,
+                                finishTimeText = if (limit != null) finishTimeText(remainingByKey[continueWatchingItemKey(item)]) else null,
+                                useEpisodeThumbnails = useEpisodeThumbnails,
+                                blurNextUp = blurNextUp,
+                                isAvailableOffline = isAvailableOffline,
+                                isUnavailableOffline = isUnavailableOffline,
+                                onClick = onClick,
+                                onLongClick = onLongClick,
+                            )
+                            ContinueWatchingSectionStyle.Wide -> ContinueWatchingWideCard(
+                                item = item,
+                                layout = layout,
+                                useEpisodeThumbnails = useEpisodeThumbnails,
+                                blurNextUp = blurNextUp,
+                                isAvailableOffline = isAvailableOffline,
+                                isUnavailableOffline = isUnavailableOffline,
+                                onClick = onClick,
+                                onLongClick = onLongClick,
+                            )
+                            ContinueWatchingSectionStyle.Poster -> ContinueWatchingPosterCard(
+                                item = item,
+                                layout = layout,
+                                useEpisodeThumbnails = useEpisodeThumbnails,
+                                blurNextUp = blurNextUp,
+                                isAvailableOffline = isAvailableOffline,
+                                isUnavailableOffline = isUnavailableOffline,
+                                onClick = onClick,
+                                onLongClick = onLongClick,
+                            )
+                        }
+                        if (limit != null && style != ContinueWatchingSectionStyle.Card) {
+                            FinishTimeLabel(remainingByKey[continueWatchingItemKey(item)])
+                        }
+                    }
                 }
+            }
+            if (limit != null && visibleItems.isEmpty()) {
+                Text(stringResource(Res.string.finish_within_empty), modifier = Modifier.padding(horizontal = sectionPadding))
             }
         }
     }
@@ -694,6 +742,7 @@ private fun continueWatchingLandscapeCardMetrics(
 @Composable
 private fun ContinueWatchingCard(
     item: ContinueWatchingItem,
+    finishTimeText: String? = null,
     useEpisodeThumbnails: Boolean,
     blurNextUp: Boolean,
     isAvailableOffline: Boolean = false,
@@ -731,7 +780,7 @@ private fun ContinueWatchingCard(
         null
     }
     val episodeTitle = localizedEpisodeTitle(item.episodeTitle, item.episodeNumber) ?: airDateText
-    val badgeText = continueWatchingCardBadgeText(item = item, airDateText = airDateText)
+    val badgeText = finishTimeText ?: continueWatchingCardBadgeText(item = item, airDateText = airDateText)
     val backgroundColor = MaterialTheme.colorScheme.background
     val badgeBackground = continueWatchingBadgeBackground(item)
 
