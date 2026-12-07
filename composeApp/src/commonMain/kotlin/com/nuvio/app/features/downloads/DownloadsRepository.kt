@@ -1797,7 +1797,7 @@ object DownloadsRepository {
                         localUriNormalized
                     }
 
-                _uiState.value = DownloadsUiState(items = normalized, storeProblem = storeProblem)
+                _uiState.value = DownloadsUiState(items = normalized, storeProblem = storeProblem, profileId = profileId)
                 scheduleOfflineIndexRefresh(normalized, force = true)
                 notifyLiveStatusPlatform()
                 // Set once the list is the one just read, and before a hold or a resumed transfer looks at it.

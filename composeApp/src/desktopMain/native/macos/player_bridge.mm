@@ -5968,21 +5968,37 @@ Java_com_nuvio_app_features_downloads_MacTrashNative_trashItem(JNIEnv *env, jobj
 }
 
 // Download alerts use the identity and authorization of the enclosing application bundle.
-static JavaVM *downloadNotificationVm = nullptr;
-static jobject downloadNotificationListener = nullptr;
-static jmethodID downloadNotificationCanPresent = nullptr;
-static jmethodID downloadNotificationOpen = nullptr;
+struct DownloadNotificationSession {
+    JavaVM *vm = nullptr;
+    jobject listener = nullptr;
+    jmethodID canPresent = nullptr;
+    jmethodID open = nullptr;
+    std::atomic<bool> stopped{false};
+    std::atomic<bool> asking{false};
+    uint64_t settingsSerial = 0;
+    std::atomic<bool> cleanupClaimed{false};
+};
+static std::atomic<bool> downloadNotificationClosing{false};
+static std::mutex downloadNotificationLock;
+static std::shared_ptr<DownloadNotificationSession> downloadNotificationSession;
 static std::atomic<int> downloadNotificationAuthorization{-1};
-static std::atomic<bool> downloadNotificationAsked{false};
 
-// Listener ownership changes and all listener calls run on the main queue.
-static bool callDownloadNotificationListener(NSString *identifier) {
-    if (!downloadNotificationVm || !downloadNotificationListener) return false;
+// Copy ownership under a short lock; never keep that lock across a main-queue wait or JNI call.
+static std::shared_ptr<DownloadNotificationSession> downloadNotificationLease() {
+    std::lock_guard<std::mutex> guard(downloadNotificationLock);
+    auto session = downloadNotificationSession;
+    return !downloadNotificationClosing && session && !session->stopped ? session : nullptr;
+}
+
+// Listener ownership and calls are serialized by the main queue. Uninstall drains that queue
+// before releasing the global reference on its JNI caller's thread.
+static bool callDownloadNotificationListener(const std::shared_ptr<DownloadNotificationSession>& session, NSString *identifier) {
+    if (!session || session->stopped || !session->vm || !session->listener) return false;
     JNIEnv *env = nullptr;
     bool attached = false;
-    jint status = downloadNotificationVm->GetEnv((void **)&env, JNI_VERSION_1_6);
+    jint status = session->vm->GetEnv((void **)&env, JNI_VERSION_1_6);
     if (status == JNI_EDETACHED) {
-        if (downloadNotificationVm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) != JNI_OK) return false;
+        if (session->vm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) != JNI_OK) return false;
         attached = true;
     } else if (status != JNI_OK) return false;
     bool allowed = false;
@@ -5991,133 +6007,204 @@ static bool callDownloadNotificationListener(NSString *identifier) {
         [identifier getCharacters:chars.data() range:NSMakeRange(0, identifier.length)];
         jstring value = env->NewString((const jchar *)chars.data(), (jsize)identifier.length);
         if (value) {
-            allowed = env->CallBooleanMethod(downloadNotificationListener, downloadNotificationCanPresent, value);
+            allowed = env->CallBooleanMethod(session->listener, session->canPresent, value);
             env->DeleteLocalRef(value);
         }
     } else {
-        env->CallVoidMethod(downloadNotificationListener, downloadNotificationOpen);
+        env->CallVoidMethod(session->listener, session->open);
     }
     if (env->ExceptionCheck()) { env->ExceptionClear(); allowed = false; }
-    if (attached) downloadNotificationVm->DetachCurrentThread();
+    if (attached) session->vm->DetachCurrentThread();
     return allowed;
 }
 
-@interface DownloadNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
+@interface DownloadNotificationDelegate : NSObject <UNUserNotificationCenterDelegate> {
+@public std::shared_ptr<DownloadNotificationSession> session;
+}
 @end
 @implementation DownloadNotificationDelegate
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)notification
         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    auto owner = session;
     runOnMainAsync(^{
-        bool allowed = callDownloadNotificationListener(notification.request.identifier);
+        bool allowed = callDownloadNotificationListener(owner, notification.request.identifier);
         completionHandler(allowed ? (UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList) : UNNotificationPresentationOptionNone);
     });
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response
         withCompletionHandler:(void (^)(void))completionHandler {
+    auto owner = session;
     runOnMainAsync(^{
-        if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] &&
+        if (owner && !owner->stopped && [response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] &&
                 [response.notification.request.identifier hasPrefix:@"download-"]) {
-            [NSApp activateIgnoringOtherApps:YES];
-            callDownloadNotificationListener(nil);
+            @try {
+                [NSApp activateIgnoringOtherApps:YES];
+                callDownloadNotificationListener(owner, nil);
+            } @catch (NSException *) { /* A stale system response is safe to ignore. */ }
         }
         completionHandler();
     });
 }
 @end
 static DownloadNotificationDelegate *downloadNotificationDelegate = nil;
+static UNUserNotificationCenter *downloadNotificationCenter = nil;
 
 static bool hasDownloadNotificationBundle(NSBundle *bundle = [NSBundle mainBundle]) {
-    return [bundle bundleIdentifier].length > 0 &&
-        [[bundle bundlePath] hasSuffix:@".app"];
+    @try {
+        if (![bundle bundleIdentifier].length || ![[bundle bundlePath] hasSuffix:@".app"] ||
+                ![[bundle objectForInfoDictionaryKey:@"CFBundlePackageType"] isEqual:@"APPL"]) return false;
+        // The public workspace lookup resolves the registered application proxy. A folder merely
+        // named .app, or an identifier registered to a different copy, cannot own these alerts.
+        NSRunningApplication *process = [NSRunningApplication currentApplication];
+        NSURL *bundleURL = bundle.bundleURL.URLByResolvingSymlinksInPath.URLByStandardizingPath;
+        if (![process.bundleIdentifier isEqual:bundle.bundleIdentifier] ||
+                ![process.bundleURL.URLByResolvingSymlinksInPath.URLByStandardizingPath isEqual:bundleURL]) return false;
+        NSURL *registered = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:bundle.bundleIdentifier];
+        return registered && [registered.URLByResolvingSymlinksInPath.URLByStandardizingPath isEqual:bundleURL];
+    } @catch (NSException *) { return false; }
 }
 
-static void refreshDownloadNotificationAuthorization() {
-    if (!hasDownloadNotificationBundle()) { downloadNotificationAuthorization = 3; return; }
-    [[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
-        switch (settings.authorizationStatus) {
-            case UNAuthorizationStatusNotDetermined: downloadNotificationAuthorization = 0; break;
-            case UNAuthorizationStatusDenied: downloadNotificationAuthorization = 1; break;
-            case UNAuthorizationStatusAuthorized:
-            case UNAuthorizationStatusProvisional: downloadNotificationAuthorization = 2; break;
-            default: downloadNotificationAuthorization = 3; break;
-        }
-    }];
+static void refreshDownloadNotificationAuthorization(std::shared_ptr<DownloadNotificationSession> session) {
+    if (!session || session->stopped || session->asking || !downloadNotificationCenter) return;
+    const uint64_t serial = ++session->settingsSerial;
+    @try {
+        [downloadNotificationCenter getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            runOnMainAsync(^{
+                if (session->stopped || serial != session->settingsSerial) return;
+                switch (settings.authorizationStatus) {
+                    case UNAuthorizationStatusNotDetermined: downloadNotificationAuthorization = 0; break;
+                    case UNAuthorizationStatusDenied: downloadNotificationAuthorization = 1; break;
+                    case UNAuthorizationStatusAuthorized:
+                    case UNAuthorizationStatusProvisional: downloadNotificationAuthorization = 2; break;
+                    default: downloadNotificationAuthorization = 3; break;
+                }
+            });
+        }];
+    } @catch (NSException *) { downloadNotificationAuthorization = 3; }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_install(JNIEnv *env, jobject, jobject listener) {
-    if (!hasDownloadNotificationBundle() || !listener) return JNI_FALSE;
-    JavaVM *vm = nullptr;
-    if (env->GetJavaVM(&vm) != JNI_OK) return JNI_FALSE;
+    if (!listener || downloadNotificationClosing) return JNI_FALSE;
+    auto session = std::make_shared<DownloadNotificationSession>();
+    if (env->GetJavaVM(&session->vm) != JNI_OK) return JNI_FALSE;
     jclass cls = env->GetObjectClass(listener);
-    jmethodID canPresent = env->GetMethodID(cls, "canPresent", "(Ljava/lang/String;)Z");
-    jmethodID open = env->GetMethodID(cls, "openDownloads", "()V");
+    session->canPresent = env->GetMethodID(cls, "canPresent", "(Ljava/lang/String;)Z");
+    session->open = env->GetMethodID(cls, "openDownloads", "()V");
     env->DeleteLocalRef(cls);
-    if (!canPresent || !open || env->ExceptionCheck()) return JNI_FALSE;
-    jobject reference = env->NewGlobalRef(listener);
-    if (!reference) return JNI_FALSE;
+    if (!session->canPresent || !session->open || env->ExceptionCheck()) return JNI_FALSE;
+    session->listener = env->NewGlobalRef(listener);
+    if (!session->listener) return JNI_FALSE;
+    __block bool installed = false;
     runOnMainSync(^{
-        if (downloadNotificationListener) {
-            JNIEnv *mainEnv = nullptr;
-            bool attached = vm->GetEnv((void **)&mainEnv, JNI_VERSION_1_6) == JNI_EDETACHED;
-            if (attached) vm->AttachCurrentThreadAsDaemon((void **)&mainEnv, nullptr);
-            if (mainEnv) mainEnv->DeleteGlobalRef(downloadNotificationListener);
-            if (attached) vm->DetachCurrentThread();
+        @try {
+            if (!hasDownloadNotificationBundle()) return;
+            {
+                std::lock_guard<std::mutex> guard(downloadNotificationLock);
+                if (downloadNotificationSession || downloadNotificationClosing) return;
+                downloadNotificationSession = session;
+            }
+            downloadNotificationAuthorization = -1;
+            downloadNotificationCenter = [UNUserNotificationCenter currentNotificationCenter];
+            if (!downloadNotificationCenter) return;
+            downloadNotificationDelegate = [DownloadNotificationDelegate new];
+            downloadNotificationDelegate->session = session;
+            downloadNotificationCenter.delegate = downloadNotificationDelegate;
+            refreshDownloadNotificationAuthorization(session);
+            installed = true;
+        } @catch (NSException *) { downloadNotificationAuthorization = 3; }
+        if (!installed) {
+            session->stopped = true;
+            @try { if (downloadNotificationCenter.delegate == downloadNotificationDelegate) downloadNotificationCenter.delegate = nil; }
+            @catch (NSException *) {}
+            downloadNotificationCenter = nil;
+            downloadNotificationDelegate = nil;
         }
-        downloadNotificationVm = vm;
-        downloadNotificationListener = reference;
-        downloadNotificationCanPresent = canPresent;
-        downloadNotificationOpen = open;
-        downloadNotificationDelegate = [DownloadNotificationDelegate new];
-        [UNUserNotificationCenter currentNotificationCenter].delegate = downloadNotificationDelegate;
-        refreshDownloadNotificationAuthorization();
     });
-    return JNI_TRUE;
+    if (!installed) {
+        session->stopped = true;
+        {
+            std::lock_guard<std::mutex> guard(downloadNotificationLock);
+            if (downloadNotificationSession == session) downloadNotificationSession.reset();
+        }
+        env->DeleteGlobalRef(session->listener);
+        session->listener = nullptr;
+        session->vm = nullptr;
+        downloadNotificationAuthorization = 3;
+    }
+    return installed ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_downloads_MacDownloadNotifications_uninstall(JNIEnv *, jobject) {
-    runOnMainAsync(^{
-        if (downloadNotificationDelegate && [UNUserNotificationCenter currentNotificationCenter].delegate == downloadNotificationDelegate)
-            [UNUserNotificationCenter currentNotificationCenter].delegate = nil;
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_uninstall(JNIEnv *env, jobject) {
+    downloadNotificationClosing = true;
+    std::shared_ptr<DownloadNotificationSession> session;
+    {
+        std::lock_guard<std::mutex> guard(downloadNotificationLock);
+        session = downloadNotificationSession;
+        if (!session || session->cleanupClaimed.exchange(true)) return;
+        session->stopped = true;
+    }
+    runOnMainSync(^{
+        @try {
+            if (downloadNotificationCenter.delegate == downloadNotificationDelegate) downloadNotificationCenter.delegate = nil;
+        } @catch (NSException *) {}
         downloadNotificationDelegate = nil;
-        if (downloadNotificationVm && downloadNotificationListener) {
-            JNIEnv *env = nullptr;
-            bool attached = false;
-            if (downloadNotificationVm->GetEnv((void **)&env, JNI_VERSION_1_6) == JNI_EDETACHED) {
-                attached = downloadNotificationVm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) == JNI_OK;
-            }
-            if (env) env->DeleteGlobalRef(downloadNotificationListener);
-            if (attached) downloadNotificationVm->DetachCurrentThread();
-        }
-        downloadNotificationListener = nullptr;
-        downloadNotificationVm = nullptr;
+        downloadNotificationCenter = nil;
     });
+    // JNI uses this call's live environment. Late native completions retain only a stopped session.
+    env->DeleteGlobalRef(session->listener);
+    session->listener = nullptr;
+    session->vm = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(downloadNotificationLock);
+        if (downloadNotificationSession == session) downloadNotificationSession.reset();
+    }
+    downloadNotificationAuthorization = 3;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_refreshAuthorization(JNIEnv *, jobject) {
-    refreshDownloadNotificationAuthorization();
+    auto session = downloadNotificationLease();
+    if (!session) { downloadNotificationAuthorization = 3; return; }
+    runOnMainAsync(^{ refreshDownloadNotificationAuthorization(session); });
 }
 extern "C" JNIEXPORT jint JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorization(JNIEnv *, jobject) {
     return downloadNotificationAuthorization.load();
 }
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_requestAuthorization(JNIEnv *env, jobject, jstring identifier) {
-    if (!hasDownloadNotificationBundle() || downloadNotificationAuthorization != 0) return;
+    auto session = downloadNotificationLease();
+    if (!session || downloadNotificationAuthorization != 0 || session->asking.exchange(true)) return JNI_FALSE;
     const std::string raw = jstringToString(env, identifier);
     NSString *key = [NSString stringWithUTF8String:raw.c_str()];
     runOnMainAsync(^{
-        if (downloadNotificationAuthorization != 0 || !callDownloadNotificationListener(key) || downloadNotificationAsked.exchange(true)) return;
-        [[UNUserNotificationCenter currentNotificationCenter] requestAuthorizationWithOptions:UNAuthorizationOptionAlert
-            completionHandler:^(BOOL granted, NSError *error) {
-                downloadNotificationAuthorization = granted ? 2 : 1;
-            }];
+        if (session->stopped) return;
+        if (downloadNotificationAuthorization != 0 || !callDownloadNotificationListener(session, key)) { session->asking = false; return; }
+        ++session->settingsSerial;
+        @try {
+            [downloadNotificationCenter requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+                completionHandler:^(BOOL granted, NSError *error) {
+                    runOnMainAsync(^{
+                        if (session->stopped) return;
+                        downloadNotificationAuthorization = error ? 0 : (granted ? 2 : 1);
+                        session->asking = false;
+                    });
+                }];
+        } @catch (NSException *) { downloadNotificationAuthorization = 3; session->asking = false; }
     });
+    return JNI_TRUE;
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorizationRequestPending(JNIEnv *, jobject) {
+    auto session = downloadNotificationLease();
+    return session && session->asking ? JNI_TRUE : JNI_FALSE;
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_post(JNIEnv *env, jobject, jstring identifier, jstring title, jstring body) {
+    auto session = downloadNotificationLease();
+    if (!session) return;
     @autoreleasepool {
         auto text = [env](jstring value) -> NSString * {
             if (!value) return @"";
@@ -6129,12 +6216,14 @@ Java_com_nuvio_app_features_downloads_MacDownloadNotifications_post(JNIEnv *env,
         };
         NSString *key = text(identifier), *heading = text(title), *message = text(body);
         runOnMainAsync(^{
-            if (!hasDownloadNotificationBundle() || downloadNotificationAuthorization != 2 || !callDownloadNotificationListener(key)) return;
-            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-            content.title = heading;
-            content.body = message;
-            UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:nil];
-            [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:request withCompletionHandler:nil];
+            if (session->stopped || downloadNotificationAuthorization != 2 || !callDownloadNotificationListener(session, key)) return;
+            @try {
+                UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+                content.title = heading;
+                content.body = message;
+                UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:nil];
+                [downloadNotificationCenter addNotificationRequest:request withCompletionHandler:nil];
+            } @catch (NSException *) { downloadNotificationAuthorization = 3; }
         });
     }
 }
