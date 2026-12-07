@@ -3707,4 +3707,24 @@
         <item quantity="one">skipped %1$d day ago</item>
         <item quantity="other">skipped %1$d days ago</item>
     </plurals>
+    <string name="download_notification_setting">Download notifications</string>
+    <string name="download_notification_description">Let me know when downloads are held or a season finishes.</string>
+    <string name="download_notification_permission_blocked">Notifications are blocked in macOS. You can allow them in System Settings.</string>
+    <string name="download_notification_unavailable">Notifications need the installed app.</string>
+    <string name="download_notification_held">Downloads are held</string>
+    <string name="download_notification_hotspot">Downloads are paused on a hotspot. They will continue on an unrestricted connection.</string>
+    <string name="download_notification_low_data">Downloads are paused for Low Data Mode.</string>
+    <string name="download_notification_slow">Automatic downloads are waiting for a faster connection.</string>
+    <string name="download_notification_blocked_network">This network is blocking downloads. Check whether you need to sign in to the network.</string>
+    <string name="download_notification_storage">The download storage limit has been reached.</string>
+    <string name="download_notification_disk">There is not enough free disk space for downloads.</string>
+    <string name="download_notification_folder">A download folder is unavailable. Check that its drive is connected and its folder is set up.</string>
+    <string name="download_notification_source">Some downloads could not finish. Open Downloads to retry or choose another file.</string>
+    <string name="download_notification_show">Your show</string>
+    <string name="download_notification_season">%1$s — Season %2$d finished</string>
+    <string name="download_notification_batch">%1$s — Downloads finished</string>
+    <string name="download_notification_episodes_done">%1$d episodes are ready.</string>
+    <string name="download_notification_episodes_failed">%1$d of %2$d episodes are ready; %3$d could not be downloaded.</string>
+    <string name="download_notification_movies_done">%1$d movies are ready.</string>
+    <string name="download_notification_movies_failed">%1$d of %2$d movies are ready; %3$d could not be downloaded.</string>
 </resources>

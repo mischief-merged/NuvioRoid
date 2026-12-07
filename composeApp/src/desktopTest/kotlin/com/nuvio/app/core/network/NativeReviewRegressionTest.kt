@@ -30,7 +30,7 @@ class NativeReviewRegressionTest {
                 val runtime = native.resolve("runtime/$arch")
                 val java = Path.of(System.getProperty("java.home"))
                 val output = directory.resolve(source)
-                val frameworks = listOf("Foundation", "Security", "AppKit", "IOKit", "OpenGL", "QuartzCore", "WebKit", "Metal", "MediaPlayer", "Network")
+                val frameworks = listOf("Foundation", "Security", "AppKit", "IOKit", "OpenGL", "QuartzCore", "WebKit", "Metal", "MediaPlayer", "Network", "UserNotifications")
                 run(listOf("xcrun", "clang++", "-std=c++17", "-fobjc-arc", "-Wno-deprecated-declarations", "-I$native", "-I${native.resolve("include")}", "-I${java.resolve("include")}", "-I${java.resolve("include/darwin")}",
                     app.resolve("src/desktopTest/native/$source.mm").toString(), runtime.resolve("libmpv.2.dylib").toString(), "-Wl,-rpath,$runtime") +
                     frameworks.flatMap { listOf("-framework", it) } + listOf("-o", output.toString()))

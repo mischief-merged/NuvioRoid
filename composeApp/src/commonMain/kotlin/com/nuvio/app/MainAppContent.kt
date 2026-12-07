@@ -364,6 +364,17 @@ internal fun MainAppContent(
     val streamAutoPlayEnabled by PlayerSettingsRepository.uiState.collectMappedAsState(
         StreamAutoPlayPolicy::isEffectivelyEnabled,
     )
+    androidx.compose.runtime.SideEffect {
+        com.nuvio.app.features.downloads.DownloadNotificationVisibility.screen.value =
+            com.nuvio.app.features.downloads.DownloadNotificationScreen(
+                downloads = currentRoute is DownloadsRoute || currentRoute is DownloadShowRoute,
+                fullScreenVideo = playerSessionController.isFullScreen && playerSessionController.hasActivePlayback,
+                playback = playerSessionController.hasActivePlayback,
+            )
+    }
+    DisposableEffect(Unit) {
+        onDispose { com.nuvio.app.features.downloads.DownloadNotificationVisibility.screen.value = com.nuvio.app.features.downloads.DownloadNotificationScreen() }
+    }
     var visiblePlayerEntries by remember { mutableIntStateOf(0) }
     var streamLandscapeLoadingVisible by remember(currentRoute) { mutableStateOf(false) }
     if (playerSessionController.isFullScreen || currentRoute is PlayerRoute || visiblePlayerEntries > 0 || streamLandscapeLoadingVisible) {
