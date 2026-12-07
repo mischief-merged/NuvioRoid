@@ -37,6 +37,12 @@ internal object DesktopStorage {
     val cacheDir: Path
         get() = overrideCacheDir ?: defaultCacheDir
 
+    /** Updater bookkeeping lives outside the account's data folder and survives cache clearing. */
+    internal val updaterPreferencesDir: Path
+        get() = (overrideCacheDir?.resolve("update-preferences") ?: if (System.getProperty("os.name").contains("mac", ignoreCase = true)) {
+            Path.of(System.getProperty("user.home"), "Library", "Preferences", "NuvioRoidUpdater")
+        } else cacheDir.resolve("update-preferences")).also { Files.createDirectories(it) }
+
     internal fun setRootDirForTest(root: Path?, cache: Path? = null) {
         overrideRootDir = root?.also { Files.createDirectories(it) }
         overrideCacheDir = cache?.also { Files.createDirectories(it) }

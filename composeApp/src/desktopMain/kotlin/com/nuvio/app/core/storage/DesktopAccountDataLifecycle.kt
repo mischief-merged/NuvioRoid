@@ -49,6 +49,7 @@ import nuvio.composeapp.generated.resources.account_start_fresh_unresolved_moves
 import nuvio.composeapp.generated.resources.auth_account_owner_conflict
 import nuvio.composeapp.generated.resources.auth_account_owner_mismatch
 import nuvio.composeapp.generated.resources.auth_closing_for_account_change
+import nuvio.composeapp.generated.resources.updates_installing
 import nuvio.composeapp.generated.resources.quit_blocked_title
 import nuvio.composeapp.generated.resources.quit_downloads_finishing_message
 import nuvio.composeapp.generated.resources.quit_save_progress_failed_message
@@ -254,8 +255,8 @@ internal object DesktopAccountDataLifecycle {
             startFreshInternal(allowCancel = true)
     }
 
-    private fun isTransitionQuitPendingLocked(): Boolean =
-        quitCommitted ||
+    private fun isTransitionQuitPendingLocked(includeUpdate: Boolean = true): Boolean =
+        (includeUpdate && com.nuvio.app.features.updater.UpdateInstallReservation.isReserved) || quitCommitted ||
             transitionExitCommitted ||
             executingConfirmedQuit ||
             confirmedQuitScheduled ||
@@ -347,8 +348,10 @@ internal object DesktopAccountDataLifecycle {
         orphanedWaiter?.complete(Result.success(LifecycleQuitOutcome.Cancelled))
     }
 
+    internal fun canStartUpdate(): Boolean = synchronized(stateLock) { !isTransitionQuitPendingLocked(includeUpdate = false) }
+
     internal fun tryScheduleConfirmedQuit(): Boolean = synchronized(stateLock) {
-        if (quitCommitted || executingConfirmedQuit || confirmedQuitScheduled) {
+        if (com.nuvio.app.features.updater.UpdateInstallReservation.blocksQuit || quitCommitted || executingConfirmedQuit || confirmedQuitScheduled) {
             false
         } else {
             confirmedQuitScheduled = true
@@ -811,6 +814,7 @@ internal object DesktopAccountDataLifecycle {
     }
 
     internal suspend fun executeConfirmedQuit(onExitReady: () -> Unit): Result<Unit> {
+        if (com.nuvio.app.features.updater.UpdateInstallReservation.blocksQuit) return Result.failure(IllegalStateException(getString(nuvio.composeapp.generated.resources.Res.string.updates_installing)))
         val alreadyCommitted = synchronized(stateLock) {
             if (quitCommitted) {
                 true
@@ -839,6 +843,7 @@ internal object DesktopAccountDataLifecycle {
         try {
             _quitError.value = null
             _quitErrorTitle.value = null
+            com.nuvio.app.features.updater.UpdatePreferences.shared.awaitPersistence()
 
             // 1. Stop producers before collecting and draining final local saves (off the UI thread).
             val transferStop = try {

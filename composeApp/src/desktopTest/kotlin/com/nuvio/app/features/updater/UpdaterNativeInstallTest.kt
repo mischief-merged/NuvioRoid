@@ -1,0 +1,227 @@
+package com.nuvio.app.features.updater
+
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
+import java.net.InetSocketAddress
+import java.net.http.HttpClient
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.KeyStore
+import java.time.Duration
+import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import kotlin.io.path.createDirectories
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+class UpdaterNativeInstallTest {
+    private val root = Files.createTempDirectory("update-native-test-")
+    @AfterTest fun cleanUp() { MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(root) }
+
+    @Test fun `real image mount copy signature check atomic replacement and detach use temporary folders`() {
+        val installed = bundle(root.resolve("apps/NuvioRoid.app"), "1.1.3902", "old")
+        bundle(root.resolve("payload/NuvioRoid.app"), "1.1.4001", "new")
+        val image = root.resolve("release.dmg")
+        command("/usr/bin/hdiutil", "create", "-srcfolder", root.resolve("payload").toString(), "-volname", "UpdateTest", "-format", "UDZO", image.toString())
+        val stage = root.resolve("temp").createDirectories()
+        var mount: Path? = null
+        var detachRan = false
+        var quitRan = false
+        val native = MacOsUpdateInstaller.defaultCommands()
+        val commands = native.copy(
+            attachDmg = { file, directory -> mount = directory; native.attachDmg(file, directory) },
+            detachDmg = { directory -> native.detachDmg(directory); detachRan = true },
+            moveToTrash = { old -> Files.move(old, root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app")); true },
+            launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = { quitRan = true },
+        )
+        val result = MacOsUpdateInstaller.installVerifiedArtifact(
+            image, MacOsUpdateInstaller.computeSha256Hex(image), installed,
+            appSupportDir = root.resolve("data").createDirectories(), backupRootDir = root.resolve("backups"), tempRoot = stage,
+            expectedVersion = NuvioRoidVersion.parse("1.1.40.1"), installedVersion = NuvioRoidVersion.parse("1.1.39.2"), commands = commands,
+        )
+        assertTrue(result.isSuccess, result.exceptionOrNull()?.stackTraceToString())
+        assertTrue(quitRan)
+        assertTrue(detachRan)
+        assertFalse(Files.exists(mount))
+        assertEquals("new", installed.resolve("Contents/Resources/marker").readText())
+        assertTrue(Files.list(root.resolve("trash")).use { files -> files.anyMatch { it.resolve("Contents/Resources/marker").readText() == "old" } })
+    }
+
+    @Test fun `real signature checks distinguish unsigned ad hoc and a broken seal`() {
+        val app = bundle(root.resolve("signed/NuvioRoid.app"), "1.1.4001", "new")
+        assertEquals("unsigned", MacOsUpdateInstaller.inspectCodeSignature(app).getOrThrow().kind)
+        command("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app.toString())
+        assertEquals("adhoc", MacOsUpdateInstaller.inspectCodeSignature(app).getOrThrow().kind)
+        app.resolve("Contents/Resources/marker").writeText("tampered")
+        assertTrue(MacOsUpdateInstaller.inspectCodeSignature(app).isFailure)
+    }
+
+    @Test fun `signature comparison includes the signing identifier for ad hoc bundles`() {
+        val app = bundle(root.resolve("identity/NuvioRoid.app"), "1.1.4001", "new")
+        command("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", "--identifier", "first.identifier", app.toString())
+        val first = MacOsUpdateInstaller.inspectCodeSignature(app).getOrThrow()
+        command("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", "--identifier", "second.identifier", app.toString())
+        val second = MacOsUpdateInstaller.inspectCodeSignature(app).getOrThrow()
+        assertNotEquals(first, second)
+    }
+
+    @Test fun `real secure download enforces redirects and announced size and sends no account details`() {
+        val context = tlsContext()
+        val server = HttpsServer.create(InetSocketAddress("localhost", 0), 0)
+        server.httpsConfigurator = HttpsConfigurator(context)
+        val seenHeaders = mutableListOf<Map<String, List<String>>>()
+        server.createContext("/good") { exchange ->
+            seenHeaders += exchange.requestHeaders.toMap()
+            exchange.sendResponseHeaders(200, 3)
+            exchange.responseBody.use { it.write(byteArrayOf(1, 2, 3)) }
+        }
+        server.createContext("/redirect") { exchange ->
+            exchange.responseHeaders.add("Location", "http://127.0.0.1:1/blocked")
+            exchange.sendResponseHeaders(302, -1); exchange.close()
+        }
+        server.createContext("/large") { exchange ->
+            exchange.sendResponseHeaders(200, MAX_UPDATE_BYTES + 1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val transfer = UpdateTransfer(HttpClient.newBuilder().sslContext(context).connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build())
+            val base = "https://localhost:${server.address.port}"
+            val result = transfer.download("$base/good", root.resolve("good.dmg")) { _, _ -> }
+            assertEquals(listOf<Byte>(1, 2, 3), Files.readAllBytes(result).toList())
+            assertTrue(runCatching { transfer.download("$base/redirect", root.resolve("redirect.dmg")) { _, _ -> } }.isFailure)
+            assertTrue(runCatching { transfer.download("$base/large", root.resolve("large.dmg")) { _, _ -> } }.isFailure)
+            assertFalse(Files.exists(root.resolve("large.dmg")))
+            assertEquals(1, seenHeaders.size)
+            assertFalse(seenHeaders.single().keys.any { it.equals("Authorization", true) || it.equals("Cookie", true) })
+            assertEquals(listOf("NuvioRoid"), seenHeaders.single().entries.first { it.key.equals("User-Agent", true) }.value)
+        } finally { server.stop(0) }
+    }
+
+    @Test fun `streamed body cap cancels before writing bytes beyond the limit`() {
+        var cancelled = false
+        val bytes = java.net.http.HttpResponse.BodySubscribers.ofByteArray()
+        val bounded = BoundedSubscriber(bytes, 3)
+        bounded.onSubscribe(object : Flow.Subscription {
+            override fun request(n: Long) = Unit
+            override fun cancel() { cancelled = true }
+        })
+        bounded.onNext(listOf(ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4))))
+        assertTrue(cancelled)
+        assertTrue(runCatching { bounded.body.toCompletableFuture().join() }.isFailure)
+    }
+
+    @Test fun `failed reopen restores and reopens the old app without changing data`() {
+        val location = root.resolve("apps with 'quotes").createDirectories()
+        val app = location.resolve("NuvioRoid.app")
+        app.resolve("Contents").createDirectories().resolve("marker").writeText("new")
+        val recovery = location.resolve("backup/recovery.app")
+        recovery.resolve("Contents").createDirectories().resolve("marker").writeText("old")
+        val stage = root.resolve("stage").createDirectories()
+        Files.createFile(stage.resolve("ready"))
+        val opened = root.resolve("opened")
+        val notices = root.resolve("notices")
+        val open = root.resolve("open-test.sh").apply {
+            writeText("""#!/bin/sh
+                |marker=${'$'}(cat "${'$'}1/Contents/marker")
+                |printf '%s\n' "${'$'}marker" >> '${opened}'
+                |[ "${'$'}marker" = old ]
+                |""".trimMargin())
+            toFile().setExecutable(true)
+        }
+        val notify = root.resolve("notify-test.sh").apply {
+            writeText("#!/bin/sh\nprintf '%s\n' \"\$*\" >> '${notices}'\n")
+            toFile().setExecutable(true)
+        }
+        val script = MacOsUpdateInstaller.buildRelaunchScript(
+            app, stage, 2_147_483_647, recoveryApp = recovery,
+            commands = MacOsRelaunchCommands(open = listOf(open.toString()), trash = listOf("/usr/bin/true"), notify = listOf(notify.toString())),
+        )
+        val output = command("/bin/sh", "-c", script)
+        assertEquals("old", app.resolve("Contents/marker").readText(), output)
+        assertEquals(listOf("new", "old"), Files.readAllLines(opened))
+        assertTrue(notices.readText().contains("Nothing was changed"))
+    }
+
+    @Test fun `successful reopen keeps recovery until opening and then moves it to a test Trash folder`() {
+        val app = root.resolve("apps/NuvioRoid.app")
+        app.resolve("Contents").createDirectories().resolve("marker").writeText("new")
+        val recovery = root.resolve("backup/recovery.app")
+        recovery.resolve("Contents").createDirectories().resolve("marker").writeText("old")
+        val stage = root.resolve("stage").createDirectories()
+        Files.createFile(stage.resolve("ready"))
+        val open = root.resolve("open-success.sh").apply {
+            writeText("#!/bin/sh\n[ -d '${recovery}' ]\n")
+            toFile().setExecutable(true)
+        }
+        val testTrash = root.resolve("test-trash")
+        val trash = root.resolve("trash-success.sh").apply {
+            writeText("#!/bin/sh\n/bin/mv \"\$1\" '${testTrash}'\n")
+            toFile().setExecutable(true)
+        }
+        val script = MacOsUpdateInstaller.buildRelaunchScript(
+            app, stage, 2_147_483_647, recoveryApp = recovery,
+            commands = MacOsRelaunchCommands(open = listOf(open.toString()), trash = listOf(trash.toString()), notify = listOf("/usr/bin/true")),
+        )
+        val output = command("/bin/sh", "-c", script)
+        assertEquals("new", app.resolve("Contents/marker").readText())
+        val trashedMarker = root.resolve("test-trash/recovery.app/Contents/marker")
+        assertTrue(Files.exists(trashedMarker), script + "\n" + output + "\n" + Files.walk(root).use { it.toList().joinToString("\n") })
+        assertEquals("old", trashedMarker.readText())
+        assertFalse(Files.exists(stage))
+    }
+
+    private fun bundle(app: Path, version: String, marker: String): Path {
+        val contents = app.resolve("Contents").createDirectories()
+        val executable = contents.resolve("MacOS").createDirectories().resolve("NuvioRoid")
+        Files.copy(Path.of("/usr/bin/true"), executable, StandardCopyOption.COPY_ATTRIBUTES)
+        command("/usr/bin/codesign", "--remove-signature", executable.toString())
+        contents.resolve("Resources").createDirectories().resolve("marker").writeText(marker)
+        contents.resolve("Info.plist").writeText("""<plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>io.github.mischiefmerged.nuvioroid</string>
+            <key>CFBundleExecutable</key><string>NuvioRoid</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            </dict></plist>""")
+        return app
+    }
+
+    private fun tlsContext(): SSLContext {
+        root.resolve("certificate.conf").writeText("""
+            [req]
+            distinguished_name = subject
+            x509_extensions = extensions
+            prompt = no
+            [subject]
+            CN = localhost
+            [extensions]
+            subjectAltName = DNS:localhost
+        """.trimIndent())
+        command("/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", root.resolve("key.pem").toString(), "-out", root.resolve("cert.pem").toString(), "-config", root.resolve("certificate.conf").toString())
+        command("/usr/bin/openssl", "pkcs12", "-export", "-out", root.resolve("test.p12").toString(), "-inkey", root.resolve("key.pem").toString(), "-in", root.resolve("cert.pem").toString(), "-passout", "pass:temporary-test")
+        val password = "temporary-test".toCharArray()
+        val keys = KeyStore.getInstance("PKCS12").apply { Files.newInputStream(root.resolve("test.p12")).use { load(it, password) } }
+        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys, password) }
+        val tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(keys) }
+        return SSLContext.getInstance("TLS").apply { init(km.keyManagers, tm.trustManagers, null) }
+    }
+    private fun command(vararg args: String): String {
+        val output = Files.createTempFile(root, "native-command-", ".log")
+        val process = ProcessBuilder(args.toList()).redirectErrorStream(true).redirectOutput(output.toFile()).start()
+        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Native test command exceeded its time limit")
+        assertEquals(0, process.exitValue(), Files.readString(output))
+        return Files.readString(output)
+    }
+}

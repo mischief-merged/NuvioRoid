@@ -53,6 +53,36 @@ Update and commit these files before running the release tests, candidate DMG bu
 - `downloads-suite` is the default branch and combines the fork's changes under the upstream app name.
 - `nuvioroid` merges `downloads-suite` and carries the NuvioRoid app name, icon, Settings footer attribution, and macOS bundle identifier. Release tags and macOS DMGs are built from `nuvioroid`.
 
+## In-app updates
+
+The updater is **off by default**. An empty or missing build setting keeps checks, prompts and update controls off. Enable it explicitly when building a release:
+
+```text
+-Pnuvioroid.updateFeed=public
+```
+
+The same setting can be supplied as `NUVIOROID_UPDATE_FEED=public` in `local.properties` or the build environment. The Gradle property takes priority; otherwise `local.properties` takes priority over the environment. This is compiled into the app. There is no runtime feed override.
+
+`public` selects only `mischief-merged/NuvioRoid` releases. Both published pre-releases and ordinary releases are eligible, since alpha releases are published as pre-releases. Drafts are excluded. The updater compares fork versions and selects the newest eligible version, with exactly `NuvioRoid-<version>-macos-arm64.dmg` (or `macos-x86_64` on that architecture) and `SHA256SUMS.txt` from that same release. Both asset URLs must belong to that fork and tag. The checksum file must list the exact bare DMG filename, without directory names. Conflicting duplicate checksums are refused.
+
+For a private feed, set the build setting to an HTTPS manifest URL or a trusted local manifest path instead of `public`. A minimal manifest is:
+
+```json
+{
+  "version": "1.1.40.1",
+  "url": "NuvioRoid-1.1.40.1-macos-arm64.dmg",
+  "notes": "## Fixed\n- A plain-English description of the change."
+}
+```
+
+Place `SHA256SUMS.txt` beside the DMG. The optional manifest `sha256` value must agree with that file. Network manifests and artifacts, including redirects, require HTTPS. Local manifests may use local DMGs; source files are read only. App folders, plaintext downloads, credentials in URLs, and parent traversal are refused. Artifact filenames use letters, digits, dots, underscores and hyphens.
+
+Transfers are capped at 1 GiB, feed text at 8 MiB, individual release notes at 65,536 characters, and expanded app contents at 2 GiB and 100,000 entries. The payload must have the fork bundle identifier, the advertised version, a version newer than the running app, and a valid signature state matching the running app. Unsigned must match unsigned, ad hoc must match ad hoc, and certificate-signed builds must match their team and designated requirement; signed builds also keep the same signing identifier. A transition between signing states needs a manual install.
+
+Published notes are bundled from this changelog. Fetched notes are saved locally for offline history and the next launch's one-time What's new sheet. Updater bookkeeping lives under `~/Library/Preferences/NuvioRoidUpdater`, outside the account data folder; notes and settings-backup copies live in the app cache. No existing account data is moved or changed. Notes are displayed as plain text. History is never trimmed to a fixed number of versions. If the fetched history cannot be saved within its 8 MiB cache limit, the update is refused without overwriting the saved history. Full update details open before the user starts an update. Automatic checks, including failed attempts, wait at least a day between attempts; manual checks can run sooner.
+
+Before enabling the release build, run the release checklist below and exercise the actual packaged upgrade on a separate test installation. Verify matching signatures, settings backup, Trash, quit/save gates, reopening, and the once-only What's new sheet. Installation waits for downloads, companion saves and any open player session, including a paused or minimized player. New transfers and playback cannot start during replacement. The normal quit/save gates still run before exit.
+
 ## Release checklist
 
 Every step below must pass in order before publishing. If any check fails or cannot run, stop and do not publish the release.
