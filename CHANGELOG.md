@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Keyboard users can now see which item is selected: a focus ring on cards, rows, dialogs and player controls (#79) ([#174](https://github.com/mischief-merged/NuvioRoid/pull/174)).
 - The auto-download rule dialog now names the download profile it uses and where to change it (#170) ([#172](https://github.com/mischief-merged/NuvioRoid/pull/172)).
 - The account data lifecycle tests no longer fail at random (#162) ([#171](https://github.com/mischief-merged/NuvioRoid/pull/171)).
 
