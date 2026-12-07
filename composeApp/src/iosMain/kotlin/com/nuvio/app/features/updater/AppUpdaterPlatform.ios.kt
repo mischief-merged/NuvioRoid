@@ -51,6 +51,8 @@ actual object AppUpdaterPlatform {
 
     actual suspend fun writeReleaseNotesHistory(text: String) = Unit
 
+    actual suspend fun runningAppSignatureKind(): String? = null
+
     actual fun nowEpochMs(): Long = 0L
 
     actual suspend fun fetchUpdateFeedText(url: String, headers: Map<String, String>): Result<FeedHttpResponse> =

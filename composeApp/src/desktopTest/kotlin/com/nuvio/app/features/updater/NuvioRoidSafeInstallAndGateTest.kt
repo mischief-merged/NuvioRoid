@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import org.junit.Rule
 import java.nio.file.Files
 import java.nio.file.Path
@@ -226,7 +227,7 @@ class NuvioRoidSafeInstallAndGateTest {
     }
 
     @Test
-    fun `controller refuses install on checksum mismatch and surfaces message`() {
+    fun `controller refuses install on checksum mismatch and surfaces message`() = kotlinx.coroutines.runBlocking {
         val stagedDmg = tempDir.resolve("bad.dmg").apply { writeText("corrupt") }
         var installInvoked = false
         val controller = createTestController(
@@ -250,6 +251,9 @@ class NuvioRoidSafeInstallAndGateTest {
         assertTrue(controller.uiState.value.isUpdateAvailable)
 
         controller.downloadUpdate()
+        kotlinx.coroutines.withTimeout(5000) {
+            controller.uiState.first { !it.isDownloading && !it.isVerifying }
+        }
 
         assertFalse(installInvoked)
         assertNull(controller.uiState.value.downloadedUpdatePath)

@@ -1,5 +1,9 @@
 package com.nuvio.app.features.updater
 
+import io.ktor.http.URLBuilder
+import io.ktor.http.Url
+import io.ktor.http.encodedPath
+import io.ktor.http.takeFrom
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import nuvio.composeapp.generated.resources.Res
@@ -68,14 +72,37 @@ internal suspend fun fetchHttpsFeedText(
 ): Result<FeedHttpResponse> = runCatching {
     var address = url
     repeat(6) {
-        require(PrivateManifestUpdateFeed.isHttpsLocation(address)) {
+        val parsed = Url(address)
+        require(PrivateManifestUpdateFeed.isHttpsLocation(address) && parsed.user == null && parsed.password == null && !address.contains('#')) {
             getString(Res.string.updates_secure_feed_required)
         }
         val response = request(address, headers)
         if (response.status !in listOf(301, 302, 303, 307, 308)) return@runCatching response
-        address = response.redirectLocation ?: error(getString(Res.string.updates_secure_feed_required))
+        val location = response.redirectLocation ?: error(getString(Res.string.updates_secure_feed_required))
+        require(!location.contains('#')) { getString(Res.string.updates_secure_feed_required) }
+        address = resolveFeedRedirect(address, location)
     }
     error(getString(Res.string.updates_secure_feed_required))
+}
+
+internal fun resolveFeedRedirect(address: String, location: String): String {
+    // A query-only redirect keeps the complete current path.
+    if (location.startsWith("?")) return address.substringBefore('?') + location
+    if (location.isEmpty()) return address
+    return URLBuilder(address).apply {
+        takeFrom(location)
+        val path = encodedPath
+        val parts = mutableListOf<String>()
+        path.split('/').forEach { part ->
+            when (part) {
+                "." -> Unit
+                ".." -> if (parts.size > 1) parts.removeAt(parts.lastIndex)
+                else -> parts.add(part)
+            }
+        }
+        if (path.endsWith("/.") || path.endsWith("/..")) parts.add("")
+        encodedPath = parts.joinToString("/").ifEmpty { "/" }
+    }.buildString()
 }
 
 internal object UpdateFeedSelector {

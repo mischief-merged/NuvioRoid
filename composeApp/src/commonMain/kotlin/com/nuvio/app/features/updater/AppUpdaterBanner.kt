@@ -408,7 +408,7 @@ private fun AppUpdateBanner(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun UpdateDetailsSheet(
+internal fun UpdateDetailsSheet(
     state: AppUpdaterUiState,
     update: AppUpdate,
     onUpdate: () -> Unit,
@@ -497,11 +497,13 @@ private fun UpdateDetailsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ReleaseNotesVersionList(entries = entries)
-            Text(
-                text = stringResource(Res.string.updates_quarantine_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (state.runningSignatureKind in setOf("unsigned", "adhoc")) {
+                Text(
+                    text = stringResource(Res.string.updates_quarantine_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
         DialogButtons {

@@ -113,7 +113,7 @@ class NuvioRoidUpdaterHardeningTest {
         }
 
         val httpManifestWithFileUrl = """
-            {"version": "0.1.36.5", "url": "file:///Users/victim/secret.dmg", "sha256": "$hash"}
+            {"version": "0.1.36.5", "url": "file:///Users/test/secret.dmg", "sha256": "$hash"}
         """.trimIndent()
         assertFails("HTTP LAN feed must not point to local file:// URL") {
             PrivateManifestUpdateFeed.parseManifest(httpManifestWithFileUrl, "https://192.168.1.50/manifest.json")
@@ -274,23 +274,23 @@ class NuvioRoidUpdaterHardeningTest {
     }
 
     @Test
-    fun `deleteDownloadedUpdate never follows directory symlinks inside tempUpdatesDir`() {
+    fun `deleteDownloadedUpdate never follows directory symlinks inside tempUpdatesDir`() = kotlinx.coroutines.runBlocking {
         val userDataDir = tempDir.resolve("user-data-2").createDirectories()
         val userFile = userDataDir.resolve("keep.mkv").apply { writeText("keep me") }
-
-        val tempRoot = MacOsUpdateInstaller.tempUpdatesDir()
-        val stagedDir = Files.createTempDirectory(tempRoot, "nuvioroid-test-del-")
+        val source = tempDir.resolve("source.dmg").apply { writeText("image") }
+        val downloaded = Path.of(AppUpdaterPlatform.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
+        val stagedDir = downloaded.parent
         Files.createSymbolicLink(stagedDir.resolve("linked"), userDataDir)
         try {
-            AppUpdaterPlatform.deleteDownloadedUpdate(stagedDir.toString())
+            AppUpdaterPlatform.deleteDownloadedUpdate(downloaded.toString())
             assertTrue(userFile.exists(), "deleteDownloadedUpdate must not follow symlinks")
-            assertFalse(stagedDir.exists(), "Staged directory should be deleted")
+            assertEquals("keep me", userFile.readText())
+            assertFalse(downloaded.exists(), "The updater-created image should be removed")
+            assertTrue(Files.isSymbolicLink(stagedDir.resolve("linked")), "Unexpected wrapper content must be retained")
         } finally {
             MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(stagedDir)
         }
     }
-
-    // --- Finding 3 ---
 
     @Test
     fun `uncompressed app directory without sha256 is refused by verification and installer`() = runTest {

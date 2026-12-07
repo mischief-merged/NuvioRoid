@@ -61,10 +61,15 @@ internal data class AppUpdaterUiState(
     val currentBuildNumber: Int = AppUpdaterPlatform.currentBuildNumber,
     val pendingUpdateNotes: List<ReleaseNoteEntry> = emptyList(),
     val showWhatsNew: Boolean = false,
+    val runningSignatureKind: String? = null,
     val whatsNewEntries: List<ReleaseNoteEntry> = emptyList(),
 )
 
 internal val LocalAppUpdaterController = staticCompositionLocalOf<AppUpdaterController?> { null }
+
+internal open class UpdateInstallException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+internal class UpdateImageMissingException(message: String) : UpdateInstallException(message)
+internal class UpdateRecoveryRequiredException(message: String, cause: Throwable) : UpdateInstallException(message, cause)
 
 internal const val DAILY_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
 private const val DAILY_CHECK_POLL_INTERVAL_MS = 60L * 60L * 1000L
@@ -98,6 +103,7 @@ class AppUpdaterController internal constructor(
     internal val updaterEnabled: Boolean = AppFeaturePolicy.inAppUpdaterEnabled,
     private val localReleaseNotes: List<ReleaseNoteEntry> = emptyList(),
     private val notesArchive: ReleaseNotesArchive = ReleaseNotesArchive(),
+    private val readSignatureKind: suspend () -> String? = AppUpdaterPlatform::runningAppSignatureKind,
 ) {
     private val initialWhatsNew = computeInitialWhatsNew()
 
@@ -144,7 +150,7 @@ class AppUpdaterController internal constructor(
                     downloadJob?.cancel()
                     installJob?.cancel()
                     pendingInstallWhenReady = false
-                    _uiState.value.downloadedUpdatePath?.let(AppUpdaterPlatform::deleteDownloadedUpdate)
+                    _uiState.value.downloadedUpdatePath?.let { path -> scope.launch { discardDownloadedUpdate(path) } }
                     _uiState.value = AppUpdaterUiState(
                         updateChannel = channel,
                         feedInfo = feedInfoProvider(),
@@ -154,6 +160,7 @@ class AppUpdaterController internal constructor(
                         currentBuildNumber = currentBuildNumber,
                         showWhatsNew = _uiState.value.showWhatsNew,
                         whatsNewEntries = _uiState.value.whatsNewEntries,
+                        runningSignatureKind = _uiState.value.runningSignatureKind,
                     )
                     if (!AppUpdaterPlatform.isDebugBuild) {
                         checkForUpdates(force = true, showNoUpdateFeedback = false)
@@ -162,6 +169,10 @@ class AppUpdaterController internal constructor(
             }
         }
         if (usesForkFeed && updaterEnabled) {
+            scope.launch {
+                val kind = runCatching { readSignatureKind() }.getOrNull()
+                _uiState.update { it.copy(runningSignatureKind = kind) }
+            }
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 preferences.lastWhatsNewVersion.collect { seen ->
                     if (!UpdatePreferences.shouldShowWhatsNewForVersion(currentVersionDisplay, seen)) {
@@ -287,7 +298,12 @@ class AppUpdaterController internal constructor(
                 }
                 val ignored = ignoredTag != null && ignoredTag == update.tag
                 val shouldShowDialog = remoteNewer && (force || !ignored)
-                val sameUpdateStaged = remoteNewer && _uiState.value.update?.tag == update.tag
+                val previous = _uiState.value.update
+                val sameUpdateStaged = remoteNewer && previous?.tag == update.tag &&
+                    previous.assetUrl == update.assetUrl && previous.expectedSha256 == update.expectedSha256 &&
+                    previous.versionDisplay == update.versionDisplay
+                if (!sameUpdateStaged) _uiState.value.downloadedUpdatePath?.let { discardDownloadedUpdate(it) }
+                currentCoroutineContext().ensureActive()
                 val pendingNotes = if (remoteNewer && usesForkFeed) {
                     computePendingUpdateNotes(update)
                 } else {
@@ -317,6 +333,8 @@ class AppUpdaterController internal constructor(
                     NuvioToastController.show(noUpdateMessage(channel))
                 }
             }.onFailure { error ->
+                _uiState.value.downloadedUpdatePath?.let { discardDownloadedUpdate(it) }
+                currentCoroutineContext().ensureActive()
                 if (usesForkFeed && error is NoChannelReleaseException) {
                     preferences.recordCheckCompleted(nowEpochMs())
                 }
@@ -464,61 +482,74 @@ class AppUpdaterController internal constructor(
                     if (state.updateChannel == channel) state.copy(downloadProgress = progress) else state
                 }
             }
-            currentCoroutineContext().ensureActive()
-            if (channel != preferences.channel.value) return@launch
-
-            val downloadedPath = result.getOrElse { error ->
-                _uiState.update { state ->
-                    state.copy(
-                        isDownloading = false,
-                        isVerifying = false,
-                        downloadProgress = null,
-                        downloadedUpdatePath = null,
-                        errorMessage = getString(Res.string.updates_transfer_failed),
-                        showDialog = true,
-                    )
-                }
-                return@launch
-            }
-
-            if (usesForkFeed) {
-                _uiState.update { state ->
-                    state.copy(
-                        isDownloading = false,
-                        isVerifying = true,
-                        downloadProgress = 1f,
-                        errorMessage = null,
-                    )
-                }
-                val verification = verifyAsset(downloadedPath, update.expectedSha256)
+            var retained = false
+            try {
                 currentCoroutineContext().ensureActive()
                 if (channel != preferences.channel.value) return@launch
-                if (verification.isFailure) {
-                    val error = verification.exceptionOrNull()
+
+                val downloadedPath = result.getOrElse { error ->
                     _uiState.update { state ->
                         state.copy(
                             isDownloading = false,
                             isVerifying = false,
                             downloadProgress = null,
                             downloadedUpdatePath = null,
-                            errorMessage = error?.message ?: getString(Res.string.updates_download_failed),
+                            errorMessage = getString(Res.string.updates_transfer_failed),
                             showDialog = true,
                         )
                     }
                     return@launch
                 }
-            }
 
-            _uiState.update { state ->
-                state.copy(
-                    isDownloading = false,
-                    isVerifying = false,
-                    downloadProgress = 1f,
-                    downloadedUpdatePath = downloadedPath,
-                    errorMessage = null,
-                )
+                if (usesForkFeed) {
+                    _uiState.update { state ->
+                        state.copy(
+                            isDownloading = false,
+                            isVerifying = true,
+                            downloadProgress = 1f,
+                            errorMessage = null,
+                        )
+                    }
+                    val verification = verifyAsset(downloadedPath, update.expectedSha256)
+                    currentCoroutineContext().ensureActive()
+                    if (channel != preferences.channel.value) return@launch
+                    if (verification.isFailure) {
+                        val error = verification.exceptionOrNull()
+                        discardDownloadedUpdate(downloadedPath)
+                        _uiState.update { state ->
+                            state.copy(
+                                isDownloading = false,
+                                isVerifying = false,
+                                downloadProgress = null,
+                                downloadedUpdatePath = null,
+                                errorMessage = error?.message ?: getString(Res.string.updates_download_failed),
+                                showDialog = true,
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                _uiState.update { state ->
+                    state.copy(
+                        isDownloading = false,
+                        isVerifying = false,
+                        downloadProgress = 1f,
+                        downloadedUpdatePath = downloadedPath,
+                        errorMessage = null,
+                    )
+                }
+                retained = true
+                installDownloadedUpdate()
+            } finally {
+                if (!retained) result.getOrNull()?.let { discardDownloadedUpdate(it) }
             }
-            installDownloadedUpdate()
+        }
+    }
+
+    private suspend fun discardDownloadedUpdate(path: String) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+            AppUpdaterPlatform.deleteDownloadedUpdate(path)
         }
     }
 
@@ -600,10 +631,15 @@ class AppUpdaterController internal constructor(
                     }
                     return@onFailure
                 }
-                val fallbackMessage = getString(Res.string.updates_install_failed_unchanged)
+                val missing = error is UpdateImageMissingException
+                if (missing) discardDownloadedUpdate(updatePath)
+                val fallbackMessage = if (error is UpdateInstallException) error.message
+                    ?: getString(Res.string.updates_install_failed_unchanged)
+                else getString(Res.string.updates_install_failed_unchanged)
                 _uiState.update { state ->
                     state.copy(
                         isInstalling = false,
+                        downloadedUpdatePath = state.downloadedUpdatePath.takeUnless { missing },
                         errorMessage = fallbackMessage,
                         showDialog = true,
                     )

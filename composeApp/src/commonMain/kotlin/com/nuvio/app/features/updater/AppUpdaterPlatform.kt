@@ -57,6 +57,8 @@ expect object AppUpdaterPlatform {
 
     suspend fun writeReleaseNotesHistory(text: String)
 
+    suspend fun runningAppSignatureKind(): String?
+
     fun nowEpochMs(): Long
 
     fun deleteDownloadedUpdate(path: String)

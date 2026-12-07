@@ -60,6 +60,8 @@ actual object AppUpdaterPlatform {
 
     actual suspend fun writeReleaseNotesHistory(text: String) = Unit
 
+    actual suspend fun runningAppSignatureKind(): String? = null
+
     actual fun nowEpochMs(): Long = System.currentTimeMillis()
 
     actual fun deleteDownloadedUpdate(path: String) {

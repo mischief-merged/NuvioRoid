@@ -3766,4 +3766,7 @@
     <string name="updates_notes_known_issues">Known issues</string>
     <string name="updates_update_stopped_title">Update stopped</string>
     <string name="updates_recovery_help">The app could not reopen, and the earlier copy could not be put back. It is safe at %1$s. Open it from there.</string>
+    <string name="updates_install_from_image">This app is running from a disk image. Move it into your Applications folder before updating.</string>
+    <string name="updates_install_folder_not_writable">The app does not have permission to update in %1$s. Move it to a writable Applications folder and try again.</string>
+    <string name="updates_install_recovery_needed">The update stopped after the apps were exchanged, and the previous app could not be put back. Your previous app is safe at %1$s. Keep it there until you can restore it.</string>
 </resources>

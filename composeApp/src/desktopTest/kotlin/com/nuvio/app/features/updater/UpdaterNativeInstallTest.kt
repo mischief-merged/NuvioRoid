@@ -109,6 +109,27 @@ class UpdaterNativeInstallTest {
         } finally { server.stop(0) }
     }
 
+    @Test fun `real secure feed transport follows a relative redirect through the feed checker`() = kotlinx.coroutines.runBlocking {
+        val context = tlsContext()
+        val server = HttpsServer.create(InetSocketAddress("localhost", 0), 0)
+        server.httpsConfigurator = HttpsConfigurator(context)
+        server.createContext("/releases/feed") { exchange ->
+            exchange.responseHeaders.add("Location", "../checks/sums")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/checks/sums") { exchange ->
+            exchange.sendResponseHeaders(200, 3)
+            exchange.responseBody.use { it.write("sum".toByteArray()) }
+        }
+        server.start()
+        try {
+            val transfer = UpdateTransfer(HttpClient.newBuilder().sslContext(context).followRedirects(HttpClient.Redirect.NEVER).build())
+            val result = fetchHttpsFeedText("https://localhost:${server.address.port}/releases/feed", emptyMap()) { address, headers -> transfer.text(address, headers) }
+            assertEquals("sum", result.getOrThrow().body)
+        } finally { server.stop(0) }
+    }
+
     @Test fun `streamed body cap cancels before writing bytes beyond the limit`() {
         var cancelled = false
         val bytes = java.net.http.HttpResponse.BodySubscribers.ofByteArray()
@@ -123,7 +144,7 @@ class UpdaterNativeInstallTest {
     }
 
     @Test fun `failed reopen restores and reopens the old app without changing data`() {
-        val location = root.resolve("apps with 'quotes").createDirectories()
+        val location = root.resolve("apps with 'quotes $(touch ${root.resolve("escaped")})\n").createDirectories()
         val app = location.resolve("NuvioRoid.app")
         app.resolve("Contents").createDirectories().resolve("marker").writeText("new")
         val recovery = location.resolve("backup/recovery.app")
@@ -152,6 +173,7 @@ class UpdaterNativeInstallTest {
         assertEquals("old", app.resolve("Contents/marker").readText(), output)
         assertEquals(listOf("new", "old"), Files.readAllLines(opened))
         assertTrue(notices.readText().contains("Nothing was changed"))
+        assertFalse(Files.exists(root.resolve("escaped")))
     }
 
     @Test fun `successful reopen keeps recovery until opening and then moves it to a test Trash folder`() {
@@ -180,6 +202,76 @@ class UpdaterNativeInstallTest {
         assertTrue(Files.exists(trashedMarker), script + "\n" + output + "\n" + Files.walk(root).use { it.toList().joinToString("\n") })
         assertEquals("old", trashedMarker.readText())
         assertFalse(Files.exists(stage))
+    }
+
+    @Test fun `writable image mounted outside standard volume folder is refused with specific guidance`() {
+        bundle(root.resolve("running-source/NuvioRoid.app"), "1.1.3902", "old")
+        val image = root.resolve("running.dmg")
+        command("/usr/bin/hdiutil", "create", "-srcfolder", root.resolve("running-source").toString(), "-volname", "RunningTest", "-format", "UDRW", image.toString())
+        val mount = root.resolve("custom-mount").createDirectories()
+        command("/usr/bin/hdiutil", "attach", "-nobrowse", "-mountpoint", mount.toString(), image.toString())
+        try {
+            val app = mount.resolve("NuvioRoid.app")
+            assertTrue(Files.isWritable(mount))
+            val native = MacOsUpdateInstaller.defaultCommands()
+            var payloadOpened = false
+            val result = MacOsUpdateInstaller.installVerifiedArtifact(
+                image, MacOsUpdateInstaller.computeSha256Hex(image), app,
+                appSupportDir = root.resolve("data"), backupRootDir = root.resolve("backups"), tempRoot = root.resolve("temp").createDirectories(),
+                commands = native.copy(attachDmg = { _, _ -> payloadOpened = true; Result.failure(IllegalStateException("stop")) }, scheduleExit = {}),
+            )
+            val message = result.exceptionOrNull()!!.message!!
+            assertTrue(message.contains("disk image"), message)
+            assertTrue(message.contains("Nothing was changed"), message)
+            assertFalse(payloadOpened)
+            assertEquals("old", app.resolve("Contents/Resources/marker").readText())
+        } finally { command("/usr/bin/hdiutil", "detach", "-force", mount.toString()) }
+    }
+
+    @Test fun `default exchange command handles hostile folder names as literal arguments`() {
+        val first = root.resolve("first ' \" ; $(touch escaped)\n.app").createDirectories()
+        val second = root.resolve("second ' \" ; $(touch escaped)\n.app").createDirectories()
+        first.resolve("marker").writeText("old")
+        second.resolve("marker").writeText("new")
+        val args = MacOsRelaunchCommands().swap + listOf(first.toString(), second.toString())
+        command(*args.toTypedArray())
+        assertEquals("new", first.resolve("marker").readText())
+        assertEquals("old", second.resolve("marker").readText())
+        assertFalse(Files.exists(root.resolve("escaped")))
+    }
+
+    @Test fun `default Trash command handles hostile names and returns only the test item for removal`() {
+        val canary = root.resolve("escaped-${System.nanoTime()}")
+        val app = bundle(root.resolve("trash-${System.nanoTime()} ' ; $(touch $canary)\n.app"), "1.1.4001", "temporary")
+        val output = command(*(MacOsUpdateInstaller.defaultTrashCommand + app.toString()).toTypedArray()).trim()
+        val trashed = Path.of(output)
+        val trashRoot = Path.of(System.getProperty("user.home"), ".Trash").toRealPath()
+        assertEquals(trashRoot, trashed.parent.toRealPath(), output)
+        assertEquals(app.fileName, trashed.fileName)
+        try {
+            assertFalse(Files.exists(app))
+            assertEquals("temporary", trashed.resolve("Contents/Resources/marker").readText())
+            assertFalse(Files.exists(canary))
+        } finally {
+            // Remove this uniquely named fixture only, at the exact path returned by the system.
+            MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(trashed)
+        }
+        assertFalse(Files.exists(trashed))
+    }
+
+    @Test fun `helper keeps a stage marked as mounted and default notice does not wait for dismissal`() {
+        val app = root.resolve("app.app").createDirectories()
+        val stage = root.resolve("mounted-stage").createDirectories()
+        Files.createFile(stage.resolve("ready"))
+        Files.createFile(stage.resolve("mount-active"))
+        stage.resolve("canary").writeText("keep")
+        val script = MacOsUpdateInstaller.buildRelaunchScript(app, stage, 2_147_483_647,
+            commands = MacOsRelaunchCommands(open = listOf("/usr/bin/true"), notify = listOf("/usr/bin/true")))
+        command("/bin/sh", "-c", script)
+        assertEquals("keep", stage.resolve("canary").readText())
+        val notice = MacOsUpdateInstaller.buildRelaunchScript(app, stage, 2_147_483_647,
+            commands = MacOsRelaunchCommands(open = listOf("/usr/bin/false")))
+        assertTrue(notice.contains("|| true) & "))
     }
 
     private fun bundle(app: Path, version: String, marker: String): Path {

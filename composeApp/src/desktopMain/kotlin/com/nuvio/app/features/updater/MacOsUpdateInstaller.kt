@@ -47,6 +47,10 @@ internal data class MacOsInstallCommands(
     val scheduleExit: () -> Unit,
     val swapApps: (Path, Path) -> Unit = MacOsUpdateInstaller::exchangeApps,
     val inspectSignature: (Path) -> Result<BundleSignature> = MacOsUpdateInstaller::inspectCodeSignature,
+    val moveApp: (Path, Path) -> Unit = { source, target -> Files.move(source, target, StandardCopyOption.ATOMIC_MOVE); Unit },
+    val isWritable: (Path) -> Boolean = Files::isWritable,
+    val isOnDiskImage: (Path) -> Boolean = MacOsUpdateInstaller::isOnMountedDiskImage,
+    val log: (String) -> Unit = { text -> co.touchlab.kermit.Logger.withTag("Updater").w { text } },
 )
 
 internal data class BundleSignature(val kind: String, val team: String? = null, val requirement: String? = null, val identifier: String? = null)
@@ -331,6 +335,9 @@ internal object MacOsUpdateInstaller {
         tempRoot: Path, currentPid: Long, timestampMs: Long, expectedVersion: NuvioRoidVersion?, installedVersion: NuvioRoidVersion?,
         canCommitInstall: () -> InstallBlockReason?, commands: MacOsInstallCommands,
     ): Result<Unit> = runCatching {
+        if (!Files.exists(stagedArtifact, LinkOption.NOFOLLOW_LINKS)) {
+            throw UpdateImageMissingException(message(Res.string.updates_image_missing) + " " + message(Res.string.updates_install_failed_unchanged))
+        }
         val targetApp = runningAppBundle
             ?: error(
                 "Automatic updates only work from an installed NuvioRoid.app bundle. " +
@@ -344,14 +351,11 @@ internal object MacOsUpdateInstaller {
         val runningSignature = commands.inspectSignature(normalizedTarget).getOrThrow()
         val runningVersion = installedVersion ?: readPayloadVersion(normalizedTarget)
         require(runningVersion != null && runningVersion.build > 0) { "installed-version-missing" }
-        if (normalizedTarget.startsWith(Path.of("/Volumes"))) {
-            error("Move NuvioRoid into your Applications folder before updating.")
+        if (normalizedTarget.startsWith(Path.of("/Volumes")) || commands.isOnDiskImage(normalizedTarget)) {
+            throw UpdateInstallException(message(Res.string.updates_install_from_image) + " " + message(Res.string.updates_install_failed_unchanged))
         }
-        if (!Files.isWritable(targetParent)) {
-            error(
-                "NuvioRoid doesn't have permission to update in $targetParent. " +
-                    "Move it to a writable Applications folder and try again.",
-            )
+        if (!commands.isWritable(targetParent)) {
+            throw UpdateInstallException(runBlocking { getString(Res.string.updates_install_folder_not_writable, targetParent.toString()) } + " " + message(Res.string.updates_install_failed_unchanged))
         }
 
         ensurePrivateDirectory(tempRoot)
@@ -359,7 +363,12 @@ internal object MacOsUpdateInstaller {
         var stagingParentInApps: Path? = null
         var backupParentInApps: Path? = null
         var keepStageDirForRelaunchHelper = false
+        var exchangeAttempted = false
         var mountDetached = true
+        var pendingMount: Path? = null
+        fun detachMount(mount: Path): Boolean = runCatching { commands.detachDmg(mount) }
+            .onFailure { runCatching { commands.log("Could not eject update image at $mount; eject this mount point when it is no longer busy.") } }
+            .isSuccess
 
         try {
             val verifiedDmg = stageDir.resolve("verified.dmg")
@@ -372,6 +381,8 @@ internal object MacOsUpdateInstaller {
             val expectedBundleFiles: Map<String, String>
             val mountDir = createPrivateTempDirectory(stageDir, "mount-")
             mountDetached = false
+            pendingMount = mountDir
+            Files.createFile(stageDir.resolve("mount-active"))
             try {
                 commands.attachDmg(verifiedDmg, mountDir).getOrThrow()
                 require(computeSha256Hex(verifiedDmg) == validateExpectedSha256(expectedSha256)) {
@@ -382,9 +393,12 @@ internal object MacOsUpdateInstaller {
                 expectedBundleFiles = snapshotBundleFiles(appInsideDmg)
                 commands.copyApp(appInsideDmg, stagedApp).getOrThrow()
             } finally {
-                commands.detachDmg(mountDir)
-                mountDetached = true
-                deletePathWithoutFollowingSymlinks(mountDir)
+                mountDetached = detachMount(mountDir)
+                if (mountDetached) {
+                    Files.deleteIfExists(stageDir.resolve("mount-active"))
+                    deletePathWithoutFollowingSymlinks(mountDir)
+                    pendingMount = null
+                }
             }
 
             if (!isValidAppBundle(stagedApp)) {
@@ -446,9 +460,10 @@ internal object MacOsUpdateInstaller {
             var oldMoved = false
             try {
                 canCommitInstall()?.let { throw InstallDeferredException(it) }
+                exchangeAttempted = true
                 commands.swapApps(normalizedTarget, stagedInTargetParent)
                 oldMoved = true
-                Files.move(stagedInTargetParent, backupApp, StandardCopyOption.ATOMIC_MOVE)
+                commands.moveApp(stagedInTargetParent, backupApp)
                 require(isValidAppBundle(normalizedTarget) && snapshotBundleFiles(normalizedTarget) == expectedBundleFiles) { "installed-bundle-invalid" }
                 require(commands.moveToTrash(backupApp) && !Files.exists(backupApp, LinkOption.NOFOLLOW_LINKS)) { "trash-unavailable" }
                 Files.writeString(stageDir.resolve("recovery-location"), recoveryApp.toAbsolutePath().normalize().toString(), java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)
@@ -461,15 +476,27 @@ internal object MacOsUpdateInstaller {
                 backupParentInApps = null
             } catch (error: Throwable) {
                 UpdateInstallReservation.blockExit()
-                Files.deleteIfExists(stageDir.resolve("ready"))
+                runCatching { Files.deleteIfExists(stageDir.resolve("ready")) }
                 if (oldMoved) {
                     val restore = when {
                         Files.exists(backupApp, LinkOption.NOFOLLOW_LINKS) -> backupApp
                         Files.exists(stagedInTargetParent, LinkOption.NOFOLLOW_LINKS) -> stagedInTargetParent
                         else -> recoveryApp
                     }
-                    commands.swapApps(normalizedTarget, restore)
-                    require(snapshotBundleFiles(normalizedTarget) == oldSnapshot) { "restore-verification-failed" }
+                    try {
+                        commands.swapApps(normalizedTarget, restore)
+                        require(snapshotBundleFiles(normalizedTarget) == oldSnapshot) { "restore-verification-failed" }
+                    } catch (restoreError: Throwable) {
+                        // These folders can contain the original bundle. Preserve both without cleanup.
+                        stagingParentInApps = null
+                        backupParentInApps = null
+                        val preserved = listOf(stagedInTargetParent, backupApp, recoveryApp).firstOrNull {
+                            runCatching { snapshotBundleFiles(it) == oldSnapshot }.getOrDefault(false)
+                        } ?: recoveryApp
+                        throw UpdateRecoveryRequiredException(
+                            runBlocking { getString(Res.string.updates_install_recovery_needed, preserved.toString()) }, error,
+                        ).apply { addSuppressed(restoreError) }
+                    }
                 }
                 throw error
             }
@@ -477,17 +504,21 @@ internal object MacOsUpdateInstaller {
             Unit
 
         } finally {
-            stagingParentInApps?.let { runCatching { deletePathWithoutFollowingSymlinks(it) } }
-            backupParentInApps?.let { backupDir ->
-                runCatching {
-                    Files.list(backupDir).use { entries -> entries.forEach { commands.moveToTrash(it) } }
-                }
-                // Only remove the wrapper directory when it is empty (the previous app was moved or restored).
-                val isEmpty = runCatching {
-                    Files.list(backupDir).use { !it.findFirst().isPresent }
-                }.getOrDefault(false)
-                if (isEmpty) {
-                    runCatching { Files.deleteIfExists(backupDir) }
+            // A wrapper may still hold the original bundle after a failed native operation.
+            // Trash its contents or retain them; only an empty wrapper may be unlinked.
+            if (!exchangeAttempted) {
+                stagingParentInApps?.let { runCatching { deletePathWithoutFollowingSymlinks(it) } }
+                stagingParentInApps = null
+            }
+            listOfNotNull(stagingParentInApps, backupParentInApps).forEach { wrapper ->
+                runCatching { Files.list(wrapper).use { entries -> entries.forEach { commands.moveToTrash(it) } } }
+                runCatching { Files.deleteIfExists(wrapper) }
+            }
+            pendingMount?.let { mount ->
+                mountDetached = detachMount(mount)
+                if (mountDetached) {
+                    runCatching { Files.deleteIfExists(stageDir.resolve("mount-active")) }
+                    runCatching { deletePathWithoutFollowingSymlinks(mount) }
                 }
             }
             if (!keepStageDirForRelaunchHelper && mountDetached) {
@@ -495,7 +526,7 @@ internal object MacOsUpdateInstaller {
             }
         }
     }.recoverCatching { error ->
-        if (error is InstallDeferredException) throw error
+        if (error is InstallDeferredException || error is UpdateInstallException) throw error
         throw IllegalStateException(message(Res.string.updates_install_failed_unchanged), error)
     }
 
@@ -735,42 +766,69 @@ internal object MacOsUpdateInstaller {
     internal fun hasEscapingSymlinks(bundleRoot: Path): Boolean {
         val normalizedRoot = bundleRoot.toAbsolutePath().normalize()
         val realRoot = runCatching { normalizedRoot.toRealPath() }.getOrNull() ?: return true
-        var escaping = false
-        Files.walkFileTree(
-            normalizedRoot,
-            EnumSet.noneOf(FileVisitOption::class.java),
-            Int.MAX_VALUE,
-            object : SimpleFileVisitor<Path>() {
+        if (Files.isSymbolicLink(normalizedRoot)) return true
+        return runCatching {
+            var escaping = false
+            Files.walkFileTree(normalizedRoot, object : SimpleFileVisitor<Path>() {
                 override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (Files.isSymbolicLink(file)) {
-                        val target = runCatching { Files.readSymbolicLink(file) }.getOrNull()
-                        if (target == null || target.isAbsolute) {
+                    if (attrs.isSymbolicLink) {
+                        val realTarget = resolveBundleLink(realRoot, normalizedRoot.relativize(file))
+                        if (realTarget == null || !realTarget.startsWith(realRoot)) {
                             escaping = true
                             return FileVisitResult.TERMINATE
-                        }
-                        val resolvedLexical = file.parent.resolve(target).normalize()
-                        if (!resolvedLexical.startsWith(normalizedRoot)) {
-                            escaping = true
-                            return FileVisitResult.TERMINATE
-                        }
-                        val realParent = runCatching { file.parent.toRealPath() }.getOrNull()
-                        if (realParent == null || !realParent.startsWith(realRoot)) {
-                            escaping = true
-                            return FileVisitResult.TERMINATE
-                        }
-                        if (Files.exists(resolvedLexical)) {
-                            val realTarget = runCatching { resolvedLexical.toRealPath() }.getOrNull()
-                            if (realTarget == null || !realTarget.startsWith(realRoot)) {
-                                escaping = true
-                                return FileVisitResult.TERMINATE
-                            }
                         }
                     }
                     return FileVisitResult.CONTINUE
                 }
-            },
-        )
-        return escaping
+            })
+            escaping
+        }.getOrDefault(true)
+    }
+
+    /** Resolve each component before applying parent segments, with a shared bound for all links. */
+    private fun resolveBundleLink(root: Path, relative: Path): Path? = runCatching {
+        val remaining = java.util.ArrayDeque<Path>()
+        relative.forEach { remaining.addLast(it) }
+        var current = root
+        var depth = 0
+        while (remaining.isNotEmpty()) {
+            val part = remaining.removeFirst()
+            when (part.toString()) {
+                "", "." -> Unit
+                ".." -> current = current.parent ?: error("bundle-link-invalid")
+                else -> {
+                    val next = current.resolve(part)
+                    val attrs = Files.readAttributes(next, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                    if (attrs.isSymbolicLink) {
+                        require(++depth <= 40) { "bundle-link-depth" }
+                        val target = Files.readSymbolicLink(next)
+                        require(!target.isAbsolute) { "bundle-link-absolute" }
+                        require(next.parent.resolve(target).normalize().startsWith(root)) { "bundle-link-invalid" }
+                        target.toList().asReversed().forEach { remaining.addFirst(it) }
+                    } else {
+                        require(remaining.isEmpty() || attrs.isDirectory) { "bundle-link-invalid" }
+                        current = next
+                    }
+                }
+            }
+            require(current.startsWith(root)) { "bundle-link-invalid" }
+        }
+        root.resolve(relative).toRealPath().also {
+            require(it == current.toRealPath()) { "bundle-link-invalid" }
+        }
+    }.getOrNull()
+
+    internal fun isOnMountedDiskImage(app: Path): Boolean {
+        val result = commandOutput(listOf("/usr/bin/hdiutil", "info", "-plist"))
+        require(result.first == 0) { "volume-information-unavailable" }
+        val realApp = app.toRealPath()
+        val volume = Files.getFileStore(realApp)
+        return readCommandPlist(result.second).mapNotNull { it["mount-point"] }.any { point ->
+            runCatching {
+                val mount = Path.of(point).toRealPath()
+                realApp.startsWith(mount) && Files.getFileStore(mount) == volume
+            }.getOrDefault(false)
+        }
     }
 
     internal fun buildRelaunchScript(
@@ -787,12 +845,12 @@ internal object MacOsUpdateInstaller {
             if (commands.notify != null) return "${commandPrefix(commands.notify)} ${singleQuote(textMessage)} >/dev/null 2>&1 || true; "
             fun appleString(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r") + "\""
             val alert = "display alert ${appleString(message(Res.string.updates_update_stopped_title))} message ${appleString(textMessage)}"
-            return "/usr/bin/osascript -e ${singleQuote(alert)} >/dev/null 2>&1 || true; "
+            return "(/usr/bin/osascript -e ${singleQuote(alert)} >/dev/null 2>&1 || true) & "
         }
         return buildString {
             append("while kill -0 $currentPid 2>/dev/null; do sleep 0.1; done; ")
             append("[ -f $stageQuoted/ready ] || exit 0; ")
-            append("if $openPrefix $appQuoted; then ")
+            append("if $openPrefix $appQuoted; then :; ")
             recoveryApp?.let {
                 append("${commandPrefix(commands.trash ?: defaultTrashCommand)} ${singleQuote(it.parent.toString())} >/dev/null 2>&1 || true; ")
             }
@@ -810,16 +868,17 @@ internal object MacOsUpdateInstaller {
                 append(notice(message(Res.string.updates_relaunch_blocked)))
             }
             append("fi; ")
-            append("rm -rf -- $stageQuoted >/dev/null 2>&1 || true")
+            append("[ -e $stageQuoted/mount-active ] || rm -rf -- $stageQuoted >/dev/null 2>&1 || true")
         }
     }
 
-    private val defaultTrashCommand = listOf(
+    internal val defaultTrashCommand = listOf(
         "/usr/bin/osascript", "-l", "JavaScript", "-e",
         """function run(argv) {
             ObjC.import("Foundation");
-            var result = Ref(), error = Ref();
+            var result = $(), error = $();
             if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(argv[0]), result, error)) throw new Error("Trash unavailable");
+            return ObjC.unwrap(result.path);
         }""".trimIndent(),
     )
 
