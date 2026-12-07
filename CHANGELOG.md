@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Added
 
+- A Finish within filter (30, 60 or 120 minutes) on Downloads and Continue watching; items of unknown length are marked, not hidden (#90) ([#176](https://github.com/mischief-merged/NuvioRoid/pull/176)).
 - A notification when downloads are held and when a season or collection finishes downloading, with a switch in Settings, Media, Downloads (#86) ([#175](https://github.com/mischief-merged/NuvioRoid/pull/175)).
 
 ### Changed
