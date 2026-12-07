@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,12 @@ import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloadMix
 import com.nuvio.app.features.downloads.AutoDownloadRule
 import com.nuvio.app.features.downloads.AutoDownloadScope
+import com.nuvio.app.features.downloads.DownloadKind
+import com.nuvio.app.features.downloads.DownloadProfile
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.downloadProfileName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import com.nuvio.app.features.settings.SettingsSwitchRow
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.pluralStringResource
@@ -71,6 +78,20 @@ internal fun AutoDownloadDialog(
     var mix by remember { mutableStateOf(rule?.mix) }
     var shuffle by remember { mutableStateOf(false) }
     var deleteAfterWatching by remember { mutableStateOf(rule?.deleteAfterWatching ?: false) }
+    // The same profile the auto-download check uses: the Auto-downloads choice, or the default
+    // profile when that choice is left on "Use default profile".
+    var automaticProfile by remember(profileId) { mutableStateOf<DownloadProfile?>(null) }
+    LaunchedEffect(profileId) {
+        automaticProfile = try {
+            withContext(DownloadProfilesRepository.dispatcher) {
+                DownloadProfilesRepository.load(profileId).defaultProfile(DownloadKind.Automatic)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     DialogSurface(
         onDismissRequest = onDismiss,
@@ -153,11 +174,13 @@ internal fun AutoDownloadDialog(
                     }
                 }
             }
-            Text(
-                text = stringResource(Res.string.downloads_auto_choices_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.colors.textMuted,
-            )
+            automaticProfile?.let { profile ->
+                Text(
+                    text = stringResource(Res.string.downloads_auto_choices_note, downloadProfileName(profile)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                )
+            }
             NuvioSectionLabel(
                 text = stringResource(Res.string.downloads_auto_delete_heading),
                 modifier = Modifier

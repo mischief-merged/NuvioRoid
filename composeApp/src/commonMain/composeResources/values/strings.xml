@@ -2335,7 +2335,7 @@
     <string name="downloads_auto_scope_heading">Which episodes</string>
     <string name="downloads_auto_scope_next">Next unwatched episodes</string>
     <string name="downloads_auto_scope_latest">Latest released episodes</string>
-    <string name="downloads_auto_choices_note">Uses your saved quality, maximum bitrate and language preferences. Change them in Settings, Playback, Quality and language preferences.</string>
+    <string name="downloads_auto_choices_note">Uses the %1$s profile. Change it in Settings, Media, Downloads.</string>
     <string name="downloads_auto_delete_heading">After watching</string>
     <string name="downloads_auto_delete_after">Delete episodes 24 hours after I watch them</string>
     <string name="downloads_auto_delete_note">This applies to episodes from this rule. Delete after watching in Settings can turn all removals off. Use Keep in Downloads to hold on to an episode.</string>
