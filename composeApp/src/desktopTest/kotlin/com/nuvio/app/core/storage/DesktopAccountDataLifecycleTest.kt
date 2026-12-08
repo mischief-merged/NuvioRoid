@@ -4811,6 +4811,138 @@ class DesktopAccountDataLifecycleTest {
         }
     }
 
+    @Test
+    fun a_start_fresh_whose_exit_step_throws_wakes_the_caller_and_still_has_to_leave(): Unit = runBlocking {
+        val harness = installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-exit-throws"))
+        val exits = installDesktopLifecycle(harness)
+        AuthRepository.initialize()
+        awaitAuthenticatedUser("user-a")
+        WatchProgressRepository.ensureLoaded()
+        assertTrue(AuthRepository.signOut().isSuccess)
+
+        val exitFailure = CompletableDeferred<Throwable?>()
+        DesktopAccountDataLifecycle.bindWindowRequestQuitHandler { _ ->
+            launch(Dispatchers.Default) {
+                exitFailure.complete(
+                    runCatching {
+                        DesktopAccountDataLifecycle.executeConfirmedQuit { throw IllegalStateException("exit failed") }
+                    }.exceptionOrNull(),
+                )
+            }
+        }
+        try {
+            val started = withTimeoutOrNull(15_000L) { AuthRepository.startFresh() }
+            assertNotNull(started, "The caller must be told when the exit step fails")
+            assertTrue(started.isFailure)
+            assertNotNull(withTimeout(15_000L) { exitFailure.await() })
+            val journal = rootDir.resolve(DesktopStorage.TransitionJournalFileName)
+            assertTrue(journal.exists(), "The account change reached the disk before the exit step")
+            assertFalse(DesktopAccountDataLifecycle.isConfirmedQuitLatched())
+            assertTrue(AccountDataLifecycle.isTransitionQuitPending(), "The app still has to leave")
+
+            DesktopAccountDataLifecycle.cancelPendingQuit()
+            assertTrue(journal.exists(), "Keep open must leave the journal of an account change already on disk")
+            assertTrue(AccountDataLifecycle.isTransitionQuitPending())
+
+            assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit(), "The quit can be tried again")
+            assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() }.isSuccess)
+            assertEquals(1, exits.get())
+            assertTrue(DesktopAccountDataLifecycle.isConfirmedQuitLatched())
+            assertTrue(journal.exists())
+        } finally {
+            DesktopAccountDataLifecycle.bindWindowRequestQuitHandler(null)
+        }
+    }
+
+    @Test
+    fun keep_open_during_a_running_quit_leaves_the_account_change_to_that_quit(): Unit = runBlocking {
+        val harness = installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-keep-open"))
+        val exits = installDesktopLifecycle(harness)
+        AuthRepository.initialize()
+        awaitAuthenticatedUser("user-a")
+        WatchProgressRepository.ensureLoaded()
+        assertTrue(AuthRepository.signOut().isSuccess)
+
+        val insideGates = CompletableDeferred<Unit>()
+        val releaseGates = CountDownLatch(1)
+        val unregister = WatchProgressRepository.registerActivePlayerFlushHook {
+            insideGates.complete(Unit)
+            releaseGates.await(15, TimeUnit.SECONDS)
+        }
+        DesktopAccountDataLifecycle.bindWindowRequestQuitHandler { _ ->
+            launch(Dispatchers.Default) {
+                DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() }
+            }
+        }
+        try {
+            val fresh = async(Dispatchers.Default) { AuthRepository.startFresh() }
+            withTimeout(15_000L) { insideGates.await() }
+            DesktopAccountDataLifecycle.cancelPendingQuit()
+            releaseGates.countDown()
+            val started = withTimeout(15_000L) { fresh.await() }
+            assertTrue(started.isSuccess, "The running quit finishes the start fresh it was asked for")
+            assertEquals(1, exits.get())
+            assertTrue(
+                rootDir.resolve(DesktopStorage.TransitionJournalFileName).exists(),
+                "Keep open must not take the account change away from a quit that is already running",
+            )
+            assertTrue(AccountDataLifecycle.isTransitionQuitPending())
+        } finally {
+            releaseGates.countDown()
+            unregister()
+            DesktopAccountDataLifecycle.bindWindowRequestQuitHandler(null)
+        }
+    }
+
+    @Test
+    fun a_cancelled_quit_drops_the_pending_account_change_and_wakes_the_caller(): Unit = runBlocking {
+        val harness = installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-cancelled"))
+        val exits = installDesktopLifecycle(harness)
+        AuthRepository.initialize()
+        awaitAuthenticatedUser("user-a")
+        WatchProgressRepository.ensureLoaded()
+        assertTrue(AuthRepository.signOut().isSuccess)
+
+        val insideGates = CompletableDeferred<Unit>()
+        val releaseGates = CountDownLatch(1)
+        val unregister = WatchProgressRepository.registerActivePlayerFlushHook {
+            insideGates.complete(Unit)
+            releaseGates.await(15, TimeUnit.SECONDS)
+        }
+        val quitJob = AtomicReference<kotlinx.coroutines.Job?>(null)
+        DesktopAccountDataLifecycle.bindWindowRequestQuitHandler { _ ->
+            quitJob.set(
+                launch(Dispatchers.Default) {
+                    DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() }
+                },
+            )
+        }
+        try {
+            val fresh = async(Dispatchers.Default) { runCatching { AuthRepository.startFresh() } }
+            withTimeout(15_000L) { insideGates.await() }
+            val job = assertNotNull(quitJob.get())
+            job.cancel()
+            releaseGates.countDown()
+            withTimeout(15_000L) { job.join() }
+            val started = withTimeoutOrNull(15_000L) { fresh.await() }
+            assertNotNull(started, "The caller must be told when the quit is cancelled")
+            assertTrue(started.isFailure || started.getOrThrow().isFailure)
+            assertEquals(0, exits.get())
+            assertFalse(DesktopAccountDataLifecycle.isConfirmedQuitLatched())
+            assertFalse(
+                AccountDataLifecycle.isTransitionQuitPending(),
+                "A cancelled quit must not leave the start fresh waiting for the next quit",
+            )
+            assertFalse(rootDir.resolve(DesktopStorage.TransitionJournalFileName).exists())
+            assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit(), "A later close is accepted")
+            DesktopAccountDataLifecycle.cancelPendingQuit()
+        } finally {
+            releaseGates.countDown()
+            unregister()
+            DesktopAccountDataLifecycle.bindWindowRequestQuitHandler(null)
+        }
+    }
+
     @OptIn(ExperimentalTestApi::class)
     @Test
     fun the_window_stays_closed_after_quit_gates_return_and_a_failed_quit_opens_again() {
