@@ -14,9 +14,9 @@ class PlayerSnapshotPollingTest {
     fun native_snapshot_reads_run_off_the_window_thread() = runBlocking {
         var readOnWindow = false
         val backend = object : NativePlayerBackend by NoOpNativePlayerBackend {
-            override fun positionMs(handle: Long): Long {
+            override fun positionSample(handle: Long): LongArray {
                 readOnWindow = SwingUtilities.isEventDispatchThread()
-                return 250L
+                return longArrayOf(250L, 0L)
             }
         }
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
@@ -37,10 +37,10 @@ class PlayerSnapshotPollingTest {
         val finish = CountDownLatch(1)
         val disposed = CountDownLatch(1)
         val backend = object : NativePlayerBackend by NoOpNativePlayerBackend {
-            override fun positionMs(handle: Long): Long {
+            override fun positionSample(handle: Long): LongArray {
                 entered.countDown()
                 finish.await(5, TimeUnit.SECONDS)
-                return 250L
+                return longArrayOf(250L, 0L)
             }
         }
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
@@ -56,4 +56,24 @@ class PlayerSnapshotPollingTest {
             assertTrue(disposed.await(2, TimeUnit.SECONDS))
         } finally { finish.countDown(); reader.join(2_000); controller.dispose() }
     }
+    @Test
+    fun native_snapshot_keeps_eof_with_the_position_that_reported_it() {
+        for (ended in listOf(false, true)) {
+            var separateEndedReads = 0
+            val backend = object : NativePlayerBackend by NoOpNativePlayerBackend {
+                override fun isEnded(handle: Long): Boolean { separateEndedReads++; return !ended }
+                override fun positionSample(handle: Long): LongArray = longArrayOf(600L, 3L, 41L, 0L, if (ended) 1L else 0L)
+            }
+            val controller = NativePlayerController(NativePlayerHost(), backend = backend,
+                isHostDisplayable = { false }, nativeDispose = {})
+            controller.assignNativeHandleForTest(1L)
+            try {
+                val sample = controller.snapshot()
+                assertEquals(ended, sample.isEnded)
+                assertEquals(!ended, sample.isPlaying)
+                assertEquals(0, separateEndedReads, "EOF must come from the same native read as the playhead")
+            } finally { controller.dispose() }
+        }
+    }
+
 }

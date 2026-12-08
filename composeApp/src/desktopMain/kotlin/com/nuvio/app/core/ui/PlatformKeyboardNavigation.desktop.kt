@@ -271,6 +271,17 @@ actual fun PlatformKeyboardNavigationHost() {
                         return@KeyEventDispatcher true
                     }
                 }
+                if (
+                    event.keyCode == KeyEvent.VK_R &&
+                    !event.isShiftDown &&
+                    !event.isControlDown &&
+                    !event.isMetaDown &&
+                    !event.isAltDown
+                ) {
+                    if (PlayerControllerBridge.dispatch(PlayerCommand.ReplayWithCaptions)) {
+                        return@KeyEventDispatcher true
+                    }
+                }
             }
 
             // Keyboard equivalents of the controller hint-bar actions. They mirror the gamepad

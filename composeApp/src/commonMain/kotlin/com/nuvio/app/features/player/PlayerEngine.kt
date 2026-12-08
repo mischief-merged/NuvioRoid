@@ -14,6 +14,11 @@ interface PlayerEngineController {
         return true
     }
     fun seekBy(offsetMs: Long)
+    val confirmsCaptionReplaySeeks: Boolean get() = false
+    /** Requires request acknowledgements and working subtitle visibility restoration. */
+    val supportsCaptionReplay: Boolean get() = confirmsCaptionReplaySeeks
+    fun seekToForCaptionReplay(positionMs: Long, requestId: Long) { seekTo(positionMs) }
+    fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) { seekBy(offsetMs) }
     fun retry()
     fun setPlaybackSpeed(speed: Float)
     fun setMuted(muted: Boolean) {}
@@ -30,6 +35,13 @@ interface PlayerEngineController {
     fun selectAudioTrack(index: Int)
     fun selectSubtitleTrack(index: Int)
     fun setSubtitleUri(url: String)
+    /** Temporary selection must leave the person's pending subtitle load and sync running. */
+    fun selectSubtitleTrackForCaptionReplay(index: Int) { selectSubtitleTrack(index) }
+    /** True once the engine has processed the latest temporary or restored selection. */
+    val captionReplaySubtitleSelectionConfirmed: Boolean get() = true
+    /** Restores that same choice without treating it as a new manual selection. */
+    fun restoreSubtitleUriAfterCaptionReplay(url: String) { setSubtitleUri(url) }
+    fun externalSubtitleAttachment(): PlayerSubtitleAttachment? = null
     fun clearExternalSubtitle()
     fun clearExternalSubtitleAndSelect(trackIndex: Int)
     fun setOnExternalSubtitleLoadFailed(listener: ((String) -> Unit)?) {}
@@ -75,6 +87,9 @@ interface PlayerEngineController {
     suspend fun getChapters(): List<PlayerChapter> = emptyList()
 }
 
+/** The address actually being attached, including a local file with adjusted timing. */
+data class PlayerSubtitleAttachment(val url: String, val loadedTrackIndex: Int = -1)
+
 enum class PlayerControlsAction {
     ToggleChrome,
     RevealLockedOverlay,
@@ -102,6 +117,7 @@ enum class PlayerControlsAction {
     VideoSettings,
     DoubleTapSeekBack,
     DoubleTapSeekForward,
+    ReplayWithCaptions,
 }
 
 data class PlayerControlSubtitleFont(
@@ -127,6 +143,8 @@ data class PlayerControlInfoSection(
     val description: String? = null,
     val items: List<PlayerControlInfoItem> = emptyList(),
 )
+
+data class PlayerControlSubtitleDisplay(val visible: Boolean = true, val menuReadyToken: Long = 0)
 
 data class PlayerControlsState(
     val title: String = "",
@@ -360,7 +378,14 @@ data class PlayerControlsState(
     val shortcutsGroupPlaybackLabel: String = "Playback",
     val shortcutsGroupNavigationLabel: String = "Navigation",
     val shortcutsItems: List<PlayerControlShortcutItem> = emptyList(),
-)
+    val seekBackLabel: String = "Seek backward 10 seconds",
+    val replayCaptionsLabel: String = "Replay with captions",
+    val canReplayCaptions: Boolean = false,
+    val subtitleDisplay: PlayerControlSubtitleDisplay = PlayerControlSubtitleDisplay(),
+) {
+    val subtitlesVisible: Boolean get() = subtitleDisplay.visible
+    val subtitleMenuReadyToken: Long get() = subtitleDisplay.menuReadyToken
+}
 
 data class PlayerControlShortcutItem(
     val keys: String = "",

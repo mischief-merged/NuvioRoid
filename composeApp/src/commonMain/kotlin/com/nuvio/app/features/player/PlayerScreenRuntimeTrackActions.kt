@@ -114,6 +114,8 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
 
     restorePersistedAudioPreference(preference)
 
+    if (captionReplayHolding) return true
+
     when (preference.subtitleType) {
         PersistedSubtitleSelectionType.DISABLED -> {
             playerController?.selectSubtitleTrack(-1)
@@ -205,7 +207,21 @@ internal fun PlayerScreenRuntime.refreshTracks() {
     val selectedAudio = audioTracks.firstOrNull { it.isSelected }
     if (selectedAudio != null) selectedAudioIndex = selectedAudio.index
     val selectedSub = subtitleTracks.firstOrNull { it.isSelected }
-    if (selectedSub != null && !useCustomSubtitles) selectedSubtitleIndex = selectedSub.index
+    if (selectedSub != null && !useCustomSubtitles && !subtitleSelectionOwnedByApp) {
+        selectedSubtitleIndex = selectedSub.index
+    }
+    if (subtitleSelectionOwnedByApp && !captionReplayHolding && ctrl.captionReplaySubtitleSelectionConfirmed) {
+        // A pending add and the replay's deselect can cross on the engine queue. Once the
+        // chosen file is published, tell the engine our choice without changing load/sync ownership.
+        val loadedIndex = if (useCustomSubtitles) ctrl.externalSubtitleAttachment()?.loadedTrackIndex ?: -1 else selectedSubtitleIndex
+        val restored = if (useCustomSubtitles) loadedIndex >= 0 && selectedSub?.index == loadedIndex
+            else (selectedSub?.index ?: -1) == selectedSubtitleIndex
+        if (restored) {
+            subtitleSelectionOwnedByApp = false
+        } else if (useCustomSubtitles && loadedIndex >= 0) {
+            ctrl.selectSubtitleTrackForCaptionReplay(loadedIndex)
+        }
+    }
     if (!playbackSnapshot.isLoading) {
         hasScannedTextTracksOnce = true
     }
@@ -231,6 +247,7 @@ internal fun PlayerScreenRuntime.refreshTracks() {
 private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTracks(
     preferredAudioTargets: List<String>,
 ) {
+    if (captionReplayHolding) return
     if (isUserExplicitSubtitleSelection) return
 
     val preferredSubtitleLanguage = normalizeLanguageCode(

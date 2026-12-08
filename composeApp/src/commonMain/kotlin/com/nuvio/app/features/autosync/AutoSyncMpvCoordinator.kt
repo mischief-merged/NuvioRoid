@@ -41,6 +41,7 @@ internal class AutoSyncMpvCoordinator(
     private val getSubtitleHeaders: (String) -> Map<String, String>,
     private val getPreferredLanguage: () -> String?,
     private val platform: AutoSyncMpvPlatform,
+    private val analyzeTimeline: (suspend (AutoSyncCandidateScope) -> AutoSyncResolvedTimeline?)? = null,
 ) {
     private var job: Job? = null
     private var operationToken = 0L
@@ -102,13 +103,14 @@ internal class AutoSyncMpvCoordinator(
         val subtitleHeaders = getSubtitleHeaders(url)
         val subtitleLanguage = candidates.firstOrNull { it.url == url }?.language
             ?.takeIf { it.isNotBlank() } ?: getPreferredLanguage()
-        EmbeddedSubtitleTimelineLoader.prefetch(scope, sourceUrl, sourceHeaders)
+        if (analyzeTimeline == null) EmbeddedSubtitleTimelineLoader.prefetch(scope, sourceUrl, sourceHeaders)
 
         job = scope.launch {
             try {
                 var outcome: AutoSyncAnalysisOutcome? = null
-                suspend fun search(searchScope: AutoSyncCandidateScope) =
-                    AutomaticSubtitleSync.findTimelineRetime(
+                suspend fun search(searchScope: AutoSyncCandidateScope): AutoSyncResolvedTimeline? {
+                    analyzeTimeline?.let { return it(searchScope) }
+                    return AutomaticSubtitleSync.findTimelineRetime(
                         sourceKey = sourceUrl,
                         sourceHeaders = sourceHeaders,
                         selectedSubtitleUrl = url,
@@ -121,6 +123,7 @@ internal class AutoSyncMpvCoordinator(
                         onAnalysisOutcome = { outcome = it },
                         allowLiveReference = false,
                     )
+                }
                 var resolved = search(candidateScope)
                 // The restored subtitle does not fit: look for another one that does.
                 if (
@@ -235,6 +238,12 @@ internal open class AutoSyncMpvEngineController(
         coordinator.cancel()
         base.selectSubtitleTrack(index)
     }
+
+    override fun selectSubtitleTrackForCaptionReplay(index: Int) =
+        base.selectSubtitleTrackForCaptionReplay(index)
+
+    override fun restoreSubtitleUriAfterCaptionReplay(url: String) =
+        base.restoreSubtitleUriAfterCaptionReplay(url)
 
     override fun clearExternalSubtitle() {
         coordinator.cancel()

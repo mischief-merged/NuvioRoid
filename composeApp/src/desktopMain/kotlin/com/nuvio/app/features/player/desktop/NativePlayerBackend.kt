@@ -144,6 +144,21 @@ internal class NativePlayerLifecycleCoordinator {
     }
 }
 
+internal fun readDesktopCaptionPosition(
+    hostOs: DesktopHostOs,
+    legacyPosition: () -> Long,
+    replaySample: () -> LongArray,
+): LongArray {
+    if (hostOs == DesktopHostOs.MACOS) {
+        try { return replaySample() } catch (_: UnsatisfiedLinkError) { }
+    }
+    return longArrayOf(legacyPosition(), 0L)
+}
+
+internal fun sendDesktopCaptionSeek(hostOs: DesktopHostOs, legacySeek: () -> Unit, replaySeek: () -> Unit) {
+    if (hostOs == DesktopHostOs.MACOS) replaySeek() else legacySeek()
+}
+
 internal interface NativePlayerBackend {
     fun controlsPageUrl(): String
     fun create(
@@ -174,11 +189,16 @@ internal interface NativePlayerBackend {
     fun setPaused(handle: Long, paused: Boolean)
     fun seekTo(handle: Long, positionMs: Long)
     fun seekBy(handle: Long, offsetMs: Long)
+    val supportsCaptionReplay: Boolean get() = DesktopHostOs.current == DesktopHostOs.MACOS
+    fun seekToForCaptionReplay(handle: Long, positionMs: Long, requestId: Long) { seekTo(handle, positionMs) }
+    fun seekByForCaptionReplay(handle: Long, offsetMs: Long, requestId: Long) { seekBy(handle, offsetMs) }
     fun setSpeed(handle: Long, speed: Float)
     fun setVolume(handle: Long, level: Float)
     fun setResizeMode(handle: Long, mode: Int)
     fun durationMs(handle: Long): Long
     fun positionMs(handle: Long): Long
+    /** Position, seek serial, completed id, cancelled id, and EOF from one cache read. Legacy backends can omit trailing fields. */
+    fun positionSample(handle: Long): LongArray = longArrayOf(positionMs(handle), 0L)
     fun bufferedPositionMs(handle: Long): Long
     fun isLoading(handle: Long): Boolean
     fun isEnded(handle: Long): Boolean
@@ -190,6 +210,8 @@ internal interface NativePlayerBackend {
     fun selectAudioTrack(handle: Long, trackId: Int)
     fun setAudioLanguages(handle: Long, languages: String)
     fun selectSubtitleTrack(handle: Long, trackId: Int)
+    val confirmsSubtitleSelections: Boolean get() = false
+    fun confirmSubtitleSelection(handle: Long, requestId: Long) = Unit
     fun addSubtitleUrl(handle: Long, url: String)
     fun clearExternalSubtitles(handle: Long)
     fun clearExternalSubtitlesAndSelect(handle: Long, trackId: Int)
@@ -412,6 +434,10 @@ internal object RealNativePlayerBackend : NativePlayerBackend {
 
     override fun layoutNativeSubviews(handle: Long) = NativePlayerBridge.layoutNativeSubviews(handle)
     override fun setPaused(handle: Long, paused: Boolean) = NativePlayerBridge.setPaused(handle, paused)
+    override fun seekToForCaptionReplay(handle: Long, positionMs: Long, requestId: Long) = sendDesktopCaptionSeek(DesktopHostOs.current,
+        legacySeek = { seekTo(handle, positionMs) }, replaySeek = { NativePlayerBridge.seekToForCaptionReplay(handle, positionMs, requestId) })
+    override fun seekByForCaptionReplay(handle: Long, offsetMs: Long, requestId: Long) = sendDesktopCaptionSeek(DesktopHostOs.current,
+        legacySeek = { seekBy(handle, offsetMs) }, replaySeek = { NativePlayerBridge.seekByForCaptionReplay(handle, offsetMs, requestId) })
     override fun seekTo(handle: Long, positionMs: Long) = NativePlayerBridge.seekTo(handle, positionMs)
     override fun seekBy(handle: Long, offsetMs: Long) = NativePlayerBridge.seekBy(handle, offsetMs)
     override fun setSpeed(handle: Long, speed: Float) = NativePlayerBridge.setSpeed(handle, speed)
@@ -419,6 +445,8 @@ internal object RealNativePlayerBackend : NativePlayerBackend {
     override fun setResizeMode(handle: Long, mode: Int) = NativePlayerBridge.setResizeMode(handle, mode)
     override fun durationMs(handle: Long): Long = NativePlayerBridge.durationMs(handle)
     override fun positionMs(handle: Long): Long = NativePlayerBridge.positionMs(handle)
+    override fun positionSample(handle: Long): LongArray = readDesktopCaptionPosition(DesktopHostOs.current,
+        legacyPosition = { positionMs(handle) }, replaySample = { NativePlayerBridge.positionSample(handle) })
     override fun bufferedPositionMs(handle: Long): Long = NativePlayerBridge.bufferedPositionMs(handle)
     override fun isLoading(handle: Long): Boolean = NativePlayerBridge.isLoading(handle)
     override fun isEnded(handle: Long): Boolean = NativePlayerBridge.isEnded(handle)
@@ -437,6 +465,11 @@ internal object RealNativePlayerBackend : NativePlayerBackend {
 
     override fun selectSubtitleTrack(handle: Long, trackId: Int) =
         NativePlayerBridge.selectSubtitleTrack(handle, trackId)
+
+    override val confirmsSubtitleSelections: Boolean get() = DesktopHostOs.current == DesktopHostOs.MACOS
+    override fun confirmSubtitleSelection(handle: Long, requestId: Long) {
+        if (confirmsSubtitleSelections) NativePlayerBridge.confirmSubtitleSelection(handle, requestId)
+    }
 
     override fun addSubtitleUrl(handle: Long, url: String) = NativePlayerBridge.addSubtitleUrl(handle, url)
     override fun clearExternalSubtitles(handle: Long) = NativePlayerBridge.clearExternalSubtitles(handle)

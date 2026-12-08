@@ -23,7 +23,7 @@ internal class PlayerSnapshotState {
         set(value) {
             Snapshot.withMutableSnapshot {
                 latest = value
-                chrome = value.copy(positionMs = 0L, bufferedPositionMs = 0L)
+                chrome = value.copy(positionMs = 0L, bufferedPositionMs = 0L, seekSerial = 0L, completedReplaySeekId = 0L, cancelledReplaySeekId = 0L, sampledAtMs = 0L)
             }
         }
 }

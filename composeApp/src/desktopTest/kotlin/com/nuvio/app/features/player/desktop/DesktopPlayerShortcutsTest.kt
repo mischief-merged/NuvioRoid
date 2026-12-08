@@ -193,4 +193,36 @@ class DesktopPlayerShortcutsTest {
             assertTrue(expected in keyBindings, "Missing shortcut entry for $expected")
         }
     }
+
+    @Test
+    fun `r replays the last ten seconds with captions and is listed in the help`() {
+        assertEquals(
+            DesktopPlayerShortcutCommand.REPLAY_WITH_CAPTIONS,
+            resolveDesktopPlayerShortcut(DesktopPlayerKeyInput(code = "KeyR", key = "r"),
+                DesktopPlayerShortcutContext(canReplayCaptions = true)),
+        )
+        assertNull(
+            resolveDesktopPlayerShortcut(
+                DesktopPlayerKeyInput(code = "KeyR", key = "r", shift = true),
+            ),
+        )
+        assertNull(
+            resolveDesktopPlayerShortcut(
+                DesktopPlayerKeyInput(code = "KeyR", key = "r"),
+                DesktopPlayerShortcutContext(hasOpenModal = true, activeModal = "audio"),
+            ),
+        )
+        assertTrue(defaultDesktopPlayerShortcuts(canReplayCaptions = true).any { it.keys == "R" })
+    }
+
+    @Test
+    fun unavailableReplayIsAbsentFromHelpAndLeavesTheKeyAlone() {
+        for (error in listOf(false, true)) {
+            assertNull(resolveDesktopPlayerShortcut(DesktopPlayerKeyInput("KeyR", "r"),
+                DesktopPlayerShortcutContext(canReplayCaptions = false, hasPlaybackError = error)))
+        }
+        assertNull(resolveDesktopPlayerShortcut(DesktopPlayerKeyInput("KeyR", "r"),
+            DesktopPlayerShortcutContext(canReplayCaptions = true, hasPlaybackError = true)))
+        assertTrue(defaultDesktopPlayerShortcuts(canReplayCaptions = false).none { it.keys == "R" })
+    }
 }

@@ -3430,6 +3430,9 @@
     <string name="player_shortcut_episodes">Episodes</string>
     <string name="player_shortcut_sources">Sources</string>
     <string name="player_shortcut_pip">Picture-in-Picture</string>
+    <string name="player_shortcut_replay_captions">Replay the last 10 seconds with captions</string>
+    <string name="player_replay_with_captions">Replay with captions</string>
+    <string name="player_replay_no_captions">No captions are available</string>
     <string name="network_home_server_blocked">This address is on a private network. Add its host to Trusted home servers in Plugins settings to allow it.</string>
     <string name="network_https_required">Plugin downloads need a secure HTTPS address.</string>
     <string name="network_trusted_servers">Trusted home servers</string>

@@ -457,6 +457,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     val sleepTimerClockLabel = sleepTimerRemainingLabel.ifBlank {
         if (sleepTimer.stopAfterEpisode) sleepTimerStopAfterText else ""
     }
+    captionReplayNoCaptionsText = stringResource(Res.string.player_replay_no_captions)
     val playerControlsState = PlayerControlsState(
         chapters = controlChapters,
         chapterTitleEnabled = playerSettingsUiState.chapterTitleEnabled,
@@ -473,6 +474,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             listOf(
                 PlayerControlShortcutItem("Space / K", stringResource(Res.string.player_shortcut_play_pause), "playback"),
                 PlayerControlShortcutItem("Left / Right", stringResource(Res.string.player_shortcut_seek_back_forward), "playback"),
+                PlayerControlShortcutItem("R", stringResource(Res.string.player_shortcut_replay_captions), "playback"),
                 PlayerControlShortcutItem("Up / Down", stringResource(Res.string.player_shortcut_volume_up_down), "playback"),
                 PlayerControlShortcutItem("M", stringResource(Res.string.player_shortcut_mute), "playback"),
                 PlayerControlShortcutItem("F", stringResource(Res.string.player_shortcut_fullscreen), "navigation"),
@@ -487,7 +489,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                 PlayerControlShortcutItem("E", stringResource(Res.string.player_shortcut_episodes), "navigation"),
                 PlayerControlShortcutItem("Q", stringResource(Res.string.player_shortcut_sources), "navigation"),
                 PlayerControlShortcutItem("P", stringResource(Res.string.player_shortcut_pip), "navigation"),
-            )
+            ).filter { it.keys != "R" || canReplayCaptions }
         } else {
             emptyList()
         },
@@ -744,6 +746,10 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         sleepTimerRemainingLabel = sleepTimerClockLabel,
         sleepTimerFading = sleepTimer.phase == SleepTimerPhase.Fading,
         sleepTimerActive = sleepTimer.phase != SleepTimerPhase.Idle || sleepTimer.stopAfterEpisode,
+        seekBackLabel = stringResource(Res.string.compose_player_seek_back_10),
+        replayCaptionsLabel = stringResource(Res.string.player_replay_with_captions),
+        canReplayCaptions = canReplayCaptions,
+        subtitleDisplay = PlayerControlSubtitleDisplay(subtitlesVisible, subtitleMenuReadyToken),
     )
     val gestureCallbacks = rememberSurfaceGestureCallbacks()
     val fold = LocalFold.current?.takeIf { !isInPip }
@@ -874,6 +880,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     }
                 },
                 onError = { message ->
+                    if (message != null) endCaptionReplay(restore = true)
                     if (message != null && tryRefreshExpiredLinkAfterError(message)) {
                         return@PlatformPlayerSurface
                     }
@@ -1071,9 +1078,12 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             onTogglePlayback = { togglePlayback() },
             onSeekBack = { seekBy(-10_000L) },
             onSeekForward = { seekBy(10_000L) },
+            onReplayWithCaptions = { replayMissedLineWithCaptions() },
+            showCaptionReplay = canReplayCaptions,
             onResizeModeClick = { cycleResizeMode() },
             onSpeedClick = { cyclePlaybackSpeed() },
             onSubtitleClick = {
+                endCaptionReplay(restore = true)
                 refreshTracks()
                 showSubtitleModal = true
             },
@@ -1244,6 +1254,7 @@ internal fun PlayerScreenRuntime.requestClose(
     exitTarget: PlayerExitTarget? = null,
     afterClosed: (() -> Unit)? = null,
 ) {
+    endCaptionReplay(restore = true)
     cancelSourceFailoverOnExit()
     seekProgressSyncJob?.cancel()
     seekProgressSyncJob = null
@@ -1295,7 +1306,7 @@ internal fun PlayerScreenRuntime.requestBack(exitTarget: PlayerExitTarget? = nul
     requestClose(exitTarget)
 }
 
-private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControlsAction): Boolean {
+internal fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControlsAction): Boolean {
     playerControlsLog.d { "action=$action ${playerControlLogContext()}" }
     when (action) {
         PlayerControlsAction.ToggleChrome -> {
@@ -1322,6 +1333,7 @@ private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControl
         PlayerControlsAction.ResizeMode -> cycleResizeMode()
         PlayerControlsAction.Speed -> cyclePlaybackSpeed()
         PlayerControlsAction.Subtitles -> {
+            endCaptionReplay(restore = true)
             refreshTracks()
             showSubtitleModal = true
         }
@@ -1359,6 +1371,11 @@ private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControl
             prepareDoubleTapSeekForNativeFallback(PlayerSeekDirection.Forward)
             return false
         }
+        PlayerControlsAction.ReplayWithCaptions -> {
+            if (!canReplayCaptions) return false
+            replayMissedLineWithCaptions()
+            return true
+        }
     }
     return true
 }
@@ -1370,11 +1387,89 @@ private fun PlayerScreenRuntime.seekAfterDeclinedDownload(offsetMs: Long) {
     }
 }
 
+private fun PlayerScreenRuntime.selectBuiltInSubtitleFromControls(index: Int) {
+    val wasCustom = useCustomSubtitles
+    playerControlsLog.d {
+        "selectBuiltInSubtitleTrack index=$index wasCustom=$wasCustom tracks=${subtitleTracks.size} ${playerControlLogContext()}"
+    }
+    isUserExplicitSubtitleSelection = true
+    preferredSubtitleSelectionApplied = true
+    selectedSubtitleIndex = index
+    selectedAddonSubtitleId = null
+    useCustomSubtitles = false
+    subtitlesVisible = index >= 0
+    playerController?.setSubtitleVisible(subtitlesVisible)
+    persistInternalSubtitlePreference(subtitleTracks.firstOrNull { it.index == index })
+    if (wasCustom) {
+        playerController?.clearExternalSubtitleAndSelect(index)
+    } else {
+        playerController?.selectSubtitleTrack(index)
+    }
+}
+
+private fun PlayerScreenRuntime.selectAddonSubtitleFromControls(index: Int) {
+    val addon = visibleAddonSubtitles.getOrNull(index) ?: return
+    playerControlsLog.d {
+        "selectAddonSubtitle index=$index addonId=${addon.id} language=${addon.language} ${playerControlLogContext()}"
+    }
+    isUserExplicitSubtitleSelection = true
+    selectedAddonSubtitleId = addon.selectionKey
+    selectedSubtitleIndex = -1
+    useCustomSubtitles = true
+    preferredSubtitleSelectionApplied = true
+    subtitlesVisible = true
+    playerController?.setSubtitleVisible(true)
+    persistAddonSubtitlePreference(addon)
+    attachSelectedAddonSubtitleWithAutoSync(addon.url)
+}
+
+private fun PlayerScreenRuntime.applyRuntimeSubtitleToggle() {
+    val trackSelected = selectedSubtitleIndex >= 0 || !selectedAddonSubtitleId.isNullOrBlank()
+    when (
+        nextSubtitleToggle(
+            replayActive = captionReplayWindow != null,
+            visible = subtitlesVisible,
+            trackSelected = trackSelected,
+        )
+    ) {
+        SubtitleToggle.Hide -> {
+            if (captionReplayWindow != null) endCaptionReplay(restore = true)
+            subtitlesVisible = false
+            playerController?.setSubtitleVisible(false)
+        }
+        SubtitleToggle.Show -> {
+            if (captionReplayWindow != null) endCaptionReplay(restore = true)
+            subtitlesVisible = true
+            playerController?.setSubtitleVisible(true)
+        }
+        SubtitleToggle.SelectTrack -> {
+            when (
+                val option = firstSubtitleToggleSelection(
+                    tracks = subtitleTracks,
+                    addons = visibleAddonSubtitles,
+                    preferredLanguage = playerSettingsUiState.preferredSubtitleLanguage,
+                    secondaryPreferredLanguage = playerSettingsUiState.secondaryPreferredSubtitleLanguage,
+                    showOnlyPreferredLanguages = subtitleStyle.showOnlyPreferredLanguages,
+                )
+            ) {
+                is SubtitleSelectionOption.BuiltIn -> selectBuiltInSubtitleFromControls(option.track.index)
+                is SubtitleSelectionOption.Addon ->
+                    selectAddonSubtitleFromControls(visibleAddonSubtitles.indexOf(option.subtitle))
+                null -> Unit
+            }
+        }
+    }
+}
+
 internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: Double): Boolean {
     if (type.shouldLogPlayerControlsEvent()) {
         playerControlsLog.d { "event type=$type value=$value ${playerControlLogContext()}" }
     }
+    captionReplayBeforeSubtitleEvent(type)
     when (type) {
+        "subtitleMenuOpened" -> subtitleMenuReadyToken += 1
+        "playbackStopped" -> endCaptionReplay(restore = true)
+        "replaySeekCancelled" -> cancelCaptionReplaySeek(value.toLong())
         "tracksChanged" -> refreshTracks()
         "cursorActivity" -> {
             if (!playerControlsLocked && !args.isMinimized) {
@@ -1522,24 +1617,8 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
                 else -> SubtitleTab.BuiltIn
             }
         }
-        "selectBuiltInSubtitleTrack" -> {
-            val index = value.toInt()
-            val wasCustom = useCustomSubtitles
-            playerControlsLog.d {
-                "selectBuiltInSubtitleTrack index=$index wasCustom=$wasCustom tracks=${subtitleTracks.size} ${playerControlLogContext()}"
-            }
-            isUserExplicitSubtitleSelection = true
-            preferredSubtitleSelectionApplied = true
-            selectedSubtitleIndex = index
-            selectedAddonSubtitleId = null
-            useCustomSubtitles = false
-            persistInternalSubtitlePreference(subtitleTracks.firstOrNull { it.index == index })
-            if (wasCustom) {
-                playerController?.clearExternalSubtitleAndSelect(index)
-            } else {
-                playerController?.selectSubtitleTrack(index)
-            }
-        }
+        "selectBuiltInSubtitleTrack" -> selectBuiltInSubtitleFromControls(value.toInt())
+        "toggleSubtitles" -> applyRuntimeSubtitleToggle()
         "selectAudioTrack" -> {
             // The controls webview sends the track id (trackIdValue); map it back
             // to the logical index that selectAudioTrack() expects (falling back to
@@ -1556,20 +1635,12 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
             playerController?.selectAudioTrack(index)
         }
         "fetchAddonSubtitles" -> fetchAddonSubtitlesForActiveItem()
-        "selectAddonSubtitle" -> {
-            val addon = visibleAddonSubtitles.getOrNull(value.toInt()) ?: return true
-            playerControlsLog.d {
-                "selectAddonSubtitle index=${value.toInt()} addonId=${addon.id} language=${addon.language} ${playerControlLogContext()}"
-            }
-            isUserExplicitSubtitleSelection = true
-            selectedAddonSubtitleId = addon.selectionKey
-            selectedSubtitleIndex = -1
-            useCustomSubtitles = true
-            preferredSubtitleSelectionApplied = true
-            persistAddonSubtitlePreference(addon)
-            attachSelectedAddonSubtitleWithAutoSync(addon.url)
+        "selectAddonSubtitle" -> selectAddonSubtitleFromControls(value.toInt())
+        "subtitleVisibility" -> {
+            val visible = value != 0.0
+            subtitlesVisible = visible
+            playerController?.setSubtitleVisible(visible)
         }
-        "subtitleVisibility" -> playerController?.setSubtitleVisible(value != 0.0)
         "subtitleDelayDelta" -> setSubtitleDelay((subtitleDelayMs + value.toInt()).coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS))
         "subtitleDelayReset" -> setSubtitleDelay(0)
         "subtitleAutoSyncCapture" -> captureSubtitleAutoSyncTime()
@@ -1695,6 +1766,7 @@ internal fun PlayerScreenRuntime.handlePlayerControllerCommand(command: PlayerCo
             true
         }
         PlayerCommand.Subtitles -> {
+            endCaptionReplay(restore = true)
             refreshTracks()
             showAudioModal = false
             showSourcesPanel = false
@@ -1731,6 +1803,11 @@ internal fun PlayerScreenRuntime.handlePlayerControllerCommand(command: PlayerCo
         PlayerCommand.NativeModalLeft -> dispatchNativeModalNavigation("left")
         PlayerCommand.NativeModalRight -> dispatchNativeModalNavigation("right")
         PlayerCommand.NativeModalSelect -> dispatchNativeModalNavigation("select")
+        PlayerCommand.ReplayWithCaptions -> {
+            if (!canReplayCaptions) return false
+            replayMissedLineWithCaptions()
+            true
+        }
     }
 
 private fun PlayerScreenRuntime.dispatchNativeModalNavigation(action: String): Boolean {
@@ -1906,7 +1983,7 @@ private fun PlayerScreenRuntime.dismissOpenPlayerOverlayNow(includeLocalHandlers
 }
 
 /** Seeks through the current engine, showing the same +/-10s feedback as the keyboard shortcut. */
-private fun PlayerScreenRuntime.seekPlayerBy(offsetMs: Long): Boolean {
+internal fun PlayerScreenRuntime.seekPlayerBy(offsetMs: Long): Boolean {
     if (isPartySynced) {
         seekBy(offsetMs)
         return true
@@ -2574,7 +2651,7 @@ private fun BoxScope.RenderPlaybackOverlays(
 }
 
 @Composable
-private fun PlayerScreenRuntime.RenderPlayerModals() {
+internal fun PlayerScreenRuntime.RenderPlayerModals() {
     // These time displays own their fast subscription only while they are open.
     val displayedPositionMs = if (!isDesktop || showChaptersPanel || showSubmitIntroModal) {
         scrubbingPositionMs ?: playbackSnapshot.positionMs
@@ -2630,6 +2707,7 @@ private fun PlayerScreenRuntime.RenderPlayerModals() {
         centerMixLevelDb = centerMixLevelDb,
         onCenterMixLevelChanged = { db -> setCenterMixLevel(db) },
         showSubtitleModal = showSubtitleModal,
+        subtitleSelectionOwnedByApp = subtitleSelectionOwnedByApp && serverSubtitleTracks.isEmpty(),
         subtitleTracks = serverSubtitleTracks.ifEmpty { subtitleTracks },
         selectedSubtitleIndex = if (serverSubtitleTracks.isEmpty()) {
             selectedSubtitleIndex
@@ -2644,6 +2722,7 @@ private fun PlayerScreenRuntime.RenderPlayerModals() {
         selectedAddonSubtitle = selectedAddonSubtitle,
         subtitleAutoSyncState = subtitleAutoSyncState,
         onBuiltInSubtitleTrackSelected = { index ->
+            endCaptionReplay(restore = false)
             if (serverSubtitleTracks.isNotEmpty() && index >= 0) {
                 selectServerSubtitleTrack(index)
             } else {
@@ -2653,6 +2732,8 @@ private fun PlayerScreenRuntime.RenderPlayerModals() {
                 selectedSubtitleIndex = index
                 selectedAddonSubtitleId = null
                 useCustomSubtitles = false
+                subtitlesVisible = index >= 0
+                playerController?.setSubtitleVisible(subtitlesVisible)
                 persistInternalSubtitlePreference(subtitleTracks.firstOrNull { it.index == index })
                 if (wasCustom) {
                     playerController?.clearExternalSubtitleAndSelect(index)
@@ -2663,25 +2744,35 @@ private fun PlayerScreenRuntime.RenderPlayerModals() {
             }
         },
         onAddonSubtitleSelected = { addon ->
+            endCaptionReplay(restore = false)
             isUserExplicitSubtitleSelection = true
             selectedAddonSubtitleId = addon.selectionKey
             selectedSubtitleIndex = -1
             useCustomSubtitles = true
             preferredSubtitleSelectionApplied = true
+            subtitlesVisible = true
+            playerController?.setSubtitleVisible(true)
             persistAddonSubtitlePreference(addon)
             attachSelectedAddonSubtitleWithAutoSync(addon.url) // AutoSync hook
             if (hasBurnedInServerSubtitle) clearServerSubtitleTrack()
         },
         onFetchAddonSubtitles = { fetchAddonSubtitlesForActiveItem() },
         onSubtitleStyleChanged = { style ->
+            endCaptionReplay(restore = true)
             if (isAssSubtitleStyleActive) {
                 PlayerSettingsRepository.setAssSubtitleStyle(style)
             } else {
                 PlayerSettingsRepository.setSubtitleStyle(style)
             }
         },
-        onSubtitleDelayChanged = { delayMs -> setSubtitleDelay(delayMs) },
-        onSubtitleDelayReset = { setSubtitleDelay(0) },
+        onSubtitleDelayChanged = { delayMs ->
+            endCaptionReplay(restore = true)
+            setSubtitleDelay(delayMs)
+        },
+        onSubtitleDelayReset = {
+            endCaptionReplay(restore = true)
+            setSubtitleDelay(0)
+        },
         onAutoSyncCapture = { captureSubtitleAutoSyncTime() },
         onAutoSyncCueSelected = { cue -> applySubtitleAutoSyncCue(cue) },
         onAutoSyncReload = { loadSubtitleAutoSyncCues(force = true) },

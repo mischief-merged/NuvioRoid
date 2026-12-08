@@ -4,6 +4,7 @@ import com.nuvio.app.core.memory.BoundedCache
 import com.nuvio.app.features.player.PlayerControlEpisodeItem
 import com.nuvio.app.features.player.PlayerControlSeasonItem
 import com.nuvio.app.features.player.PlayerControlsState
+import com.nuvio.app.features.player.PlayerControlSubtitleDisplay
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -15,6 +16,34 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class NativeControlsDeliveryTest {
+    @Test
+    fun subtitleMenuAcknowledgementAndReplayAvailabilityReachThePage() {
+        val scheduled = java.util.ArrayDeque<() -> Unit>()
+        val payloads = mutableListOf<JsonObject>()
+        val backend = object : NativePlayerBackend by NoOpNativePlayerBackend {
+            override fun updateControls(handle: Long, controlsJson: String) {
+                payloads += Json.parseToJsonElement(controlsJson).jsonObject
+            }
+        }
+        val controller = NativePlayerController(NativePlayerHost(), backend = backend, nativeDispose = {},
+            controlsScheduler = { scheduled.add(it) })
+        controller.assignNativeHandleForTest(42)
+        fun send(state: PlayerControlsState) {
+            SwingUtilities.invokeAndWait { controller.updateControls(state) }
+            scheduled.removeFirst().invoke()
+        }
+        try {
+            send(PlayerControlsState(canReplayCaptions = false))
+            send(PlayerControlsState(canReplayCaptions = false,
+                subtitleDisplay = PlayerControlSubtitleDisplay(menuReadyToken = 1)))
+            assertEquals(2, payloads.size, "an unchanged choice must still acknowledge the menu")
+            assertEquals(1, payloads.last().getValue("subtitleMenuReadyToken").jsonPrimitive.int)
+            assertTrue(payloads.last().getValue("shortcutsItems").jsonArray.none { it.jsonObject["keys"]?.jsonPrimitive?.content == "R" })
+            send(PlayerControlsState(canReplayCaptions = true))
+            assertTrue(payloads.last().getValue("shortcutsItems").jsonArray.any { it.jsonObject["keys"]?.jsonPrimitive?.content == "R" })
+        } finally { controller.dispose() }
+    }
+
     @Test
     fun four_hundred_episodes_never_put_image_bytes_in_the_controls_document() {
         @Suppress("UNCHECKED_CAST")
@@ -53,6 +82,41 @@ class NativeControlsDeliveryTest {
             images.clear()
         }
     }
+    @Test
+    fun subtitle_visibility_is_part_of_the_controls_document() {
+        val scheduled = java.util.ArrayDeque<() -> Unit>()
+        val payloads = mutableListOf<String>()
+        val backend = object : NativePlayerBackend by NoOpNativePlayerBackend {
+            override fun updateControls(handle: Long, controlsJson: String) {
+                payloads += controlsJson
+            }
+        }
+        val controller = NativePlayerController(
+            NativePlayerHost(),
+            backend = backend,
+            nativeDispose = {},
+            controlsScheduler = { scheduled.add(it) },
+        )
+        controller.assignNativeHandleForTest(3L)
+        try {
+            SwingUtilities.invokeAndWait {
+                controller.updateControls(PlayerControlsState(subtitleDisplay = PlayerControlSubtitleDisplay(visible = false)))
+            }
+            assertEquals(1, scheduled.size)
+            scheduled.removeFirst().invoke()
+            SwingUtilities.invokeAndWait {
+                controller.updateControls(PlayerControlsState(subtitleDisplay = PlayerControlSubtitleDisplay(visible = true)))
+            }
+            assertEquals(1, scheduled.size)
+            scheduled.removeFirst().invoke()
+            assertEquals(2, payloads.size)
+            assertTrue(payloads[0].contains("\"subtitlesVisible\":false"))
+            assertTrue(payloads[1].contains("\"subtitlesVisible\":true"))
+        } finally {
+            controller.dispose()
+        }
+    }
+
     @Test
     fun slow_images_and_identical_states_do_not_resend_the_document_and_seasons_remain_reachable() {
         val scheduled = java.util.ArrayDeque<() -> Unit>()

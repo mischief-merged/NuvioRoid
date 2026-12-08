@@ -253,11 +253,26 @@ internal class PlayerScreenRuntime(
             }
         }
     var playbackSnapshotKey by mutableStateOf<PlaybackKey?>(null)
-    var playerController by mutableStateOf<PlayerEngineController?>(null)
+    private var currentPlayerController by mutableStateOf<PlayerEngineController?>(null)
+    var playerController: PlayerEngineController?
+        get() = currentPlayerController
+        set(value) {
+            if (currentPlayerController !== value) {
+                endCaptionReplay(restore = true)
+                subtitleSelectionOwnedByApp = false
+            }
+            currentPlayerController = value
+        }
     var playerLifecycleController by mutableStateOf<PlayerEngineController?>(null)
     val playerReleaseSurfaceRetention = PlayerReleaseSurfaceRetention()
     var playerControllerSourceUrl by mutableStateOf<String?>(null)
-    var errorMessage by mutableStateOf<String?>(null)
+    private var currentErrorMessage by mutableStateOf<String?>(null)
+    var errorMessage: String?
+        get() = currentErrorMessage
+        set(value) {
+            if (value != null) endCaptionReplay(restore = true)
+            currentErrorMessage = value
+        }
     var isScrubbingTimeline by mutableStateOf(false)
     var scrubbingPositionMs by mutableStateOf<Long?>(null)
     var pausedOverlayVisible by mutableStateOf(false)
@@ -480,6 +495,15 @@ internal class PlayerScreenRuntime(
     var autoFetchedAddonSubtitlesForKey by mutableStateOf<String?>(null)
     var trackPreferenceRestoreApplied by mutableStateOf(false)
     var subtitleDelayMs by mutableStateOf(0)
+    /** Temporary caption replay. Plain fields so arming the window does not redraw the controls. */
+    val captionReplay = CaptionReplayMachine()
+    var subtitleSelectionOwnedByApp by mutableStateOf(false)
+    var subtitleMenuReadyToken by mutableStateOf(0L)
+    var captionReplaySeekTimeoutJob: Job? = null
+    val captionReplayWindow: CaptionReplayWindow? get() = captionReplay.window
+    val captionReplayHolding: Boolean get() = captionReplay.holding
+    var subtitlesVisible by mutableStateOf(true)
+    var captionReplayNoCaptionsText: String = "No captions are available"
     var subtitleFontImportToken by mutableStateOf(0)
     var subtitleFontsRevision by mutableStateOf(0)
     var subtitleFontImportFailed by mutableStateOf(false)

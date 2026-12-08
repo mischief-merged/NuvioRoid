@@ -1948,6 +1948,7 @@ private class NuvioLibmpvView(
     }
 
     private fun readSnapshotNow(): PlayerPlaybackSnapshot {
+        val sampledAtMs = playerSampleTimeMs()
         val paused = mpv.getPropertyBoolean("pause") ?: true
         val pausedForCache = mpv.getPropertyBoolean("paused-for-cache") ?: false
         val idle = mpv.getPropertyBoolean("core-idle") ?: false
@@ -1976,6 +1977,7 @@ private class NuvioLibmpvView(
             ?: mpv.getPropertyInt("video-params/dh")
             ?: 0
         return PlayerPlaybackSnapshot(
+            sampledAtMs = sampledAtMs,
             isLoading = isLoading,
             isOpening = !fileLoaded,
             isPlaying = !paused && !isLoading && !idle && !ended,
@@ -2360,9 +2362,11 @@ private const val MPV_SUBTITLE_FONT_SIZE_MAX = 183
 private const val MPV_SUBTITLE_OUTLINE_SIZE_SCALE = 1.5
 
 private fun ExoPlayer.snapshot(): PlayerPlaybackSnapshot {
+    val sampledAtMs = playerSampleTimeMs()
     val (videoWidth, videoHeight) = videoDimensions()
     val isLoading = playbackState == Player.STATE_IDLE || playbackState == Player.STATE_BUFFERING
     return PlayerPlaybackSnapshot(
+        sampledAtMs = sampledAtMs,
         isLoading = isLoading,
         // Tracks are known once the source is opened and its container read.
         isOpening = isLoading && currentTracks.isEmpty,

@@ -51,6 +51,7 @@ internal fun PlayerScreenRuntime.updatePlaybackSnapshot(
     }
     playbackSnapshotKey = playbackKey
     playbackSnapshotMark = TimeSource.Monotonic.markNow()
+    advanceCaptionReplayFromPosition(playbackSnapshot.positionMs)
     if (
         awaitingPausedSeekSnapshot &&
         !shouldPlay &&
@@ -183,6 +184,7 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         playbackSnapshotEpoch = PlaybackClearEpochs.currentEpoch()
         pendingSeekScrobbleRestart = false
         awaitingPausedSeekSnapshot = false
+        endCaptionReplay(restore = true)
         resetTrackSelectionState()
     }
 
@@ -197,6 +199,7 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         pendingSeekScrobbleRestart = false
         hasSentCompletionScrobbleForCurrentItem = false
         currentTrackingMedia = null
+        endCaptionReplay(restore = true)
         resetTrackSelectionState()
     }
     noteSleepTimerEpisode()
@@ -215,6 +218,9 @@ private fun PlayerScreenRuntime.resetTrackSelectionState() {
     selectedSubtitleIndex = -1
     selectedAddonSubtitleId = null
     useCustomSubtitles = false
+    subtitleSelectionOwnedByApp = false
+    // A replacement player shows the saved track. A hide on the previous player is not kept.
+    subtitlesVisible = true
 }
 
 internal fun PlayerScreenRuntime.resetAddonSubtitlesIfSourceChanged() {
@@ -644,6 +650,7 @@ private fun PlayerScreenRuntime.reportLocalPlaybackCompleted() {
 }
 
 internal fun PlayerScreenRuntime.stopPlaybackAndFlushForQuit() {
+    endCaptionReplay(restore = true)
     // Taken before playback is forced off. An armed minute timer uses that to decide whether
     // it would pause before the file ends, and a sleep stop already holding stays held.
     val holdIncomplete = playbackHoldIncomplete()

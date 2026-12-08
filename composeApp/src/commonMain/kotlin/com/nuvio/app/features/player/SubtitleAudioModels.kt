@@ -26,6 +26,7 @@ data class SubtitleTrack(
     val isSelected: Boolean = false,
     val isForced: Boolean = false,
     val formatBadge: SubtitleFormatBadge? = null,
+    val isExternal: Boolean = false,
 )
 
 enum class SubtitleFormatBadge(val label: String) {

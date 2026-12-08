@@ -98,6 +98,31 @@ internal fun buildSubtitleLanguageItems(
         sortedEntries.map { SubtitleLanguageItem(it.key, it.value) }
 }
 
+/**
+ * The first subtitle V would turn on when nothing is selected. Language order matches the
+ * controls list, and a track that the list filtered out still falls back to the first embedded track.
+ */
+internal fun firstSubtitleToggleSelection(
+    tracks: List<SubtitleTrack>,
+    addons: List<AddonSubtitle>,
+    preferredLanguage: String,
+    secondaryPreferredLanguage: String?,
+    showOnlyPreferredLanguages: Boolean,
+): SubtitleSelectionOption? {
+    val languages = buildSubtitleLanguageItems(
+        subtitleTracks = tracks,
+        addonSubtitles = addons,
+        preferredLanguage = preferredLanguage,
+        secondaryPreferredLanguage = secondaryPreferredLanguage,
+        showOnlyPreferredLanguages = showOnlyPreferredLanguages,
+        selectedLanguageKey = SubtitleOffLanguageKey,
+    )
+    languages.firstNotNullOfOrNull { language ->
+        buildSubtitleSelectionOptions(language.key, tracks, addons).firstOrNull()
+    }?.let { return it }
+    return tracks.firstOrNull()?.let(SubtitleSelectionOption::BuiltIn)
+}
+
 internal fun buildSubtitleSelectionOptions(
     languageKey: String,
     subtitleTracks: List<SubtitleTrack>,
@@ -136,12 +161,13 @@ internal fun selectedSubtitleLanguageKey(
     subtitleTracks: List<SubtitleTrack>,
     selectedSubtitleIndex: Int,
     selectedAddonSubtitle: AddonSubtitle?,
+    selectionOwnedByApp: Boolean = false,
 ): String {
     selectedAddonSubtitle?.let { return subtitleLanguageKey(it.language) }
     return subtitleTracks
         .firstOrNull { it.index == selectedSubtitleIndex }
         ?.subtitleLanguageKey()
-        ?: subtitleTracks.firstOrNull { it.isSelected }?.subtitleLanguageKey()
+        ?: subtitleTracks.firstOrNull { !selectionOwnedByApp && it.isSelected }?.subtitleLanguageKey()
         ?: SubtitleOffLanguageKey
 }
 
@@ -149,6 +175,7 @@ internal fun selectedSubtitleOptionId(
     subtitleTracks: List<SubtitleTrack>,
     selectedSubtitleIndex: Int,
     selectedAddonSubtitle: AddonSubtitle?,
+    selectionOwnedByApp: Boolean = false,
 ): String? {
     selectedAddonSubtitle?.let { subtitle -> return SubtitleSelectionOption.Addon(subtitle).id }
     return subtitleTracks
@@ -156,7 +183,7 @@ internal fun selectedSubtitleOptionId(
         ?.let { SubtitleSelectionOption.BuiltIn(it) }
         ?.id
         ?: subtitleTracks
-            .firstOrNull { it.isSelected }
+            .firstOrNull { !selectionOwnedByApp && it.isSelected }
             ?.let { SubtitleSelectionOption.BuiltIn(it) }
             ?.id
 }

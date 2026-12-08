@@ -104,6 +104,12 @@ internal object NativePlayerBridge {
     external fun activeSyncTimerIntervalSecondsForTest(handle: Long): Double
     external fun attemptedInitialFocusForTest(handle: Long): Boolean
     external fun lastNowPlayingRateForTest(handle: Long): Double
+    external fun setPositionReadFailureForTest(handle: Long, failed: Boolean)
+    external fun failedPositionPollsForTest(handle: Long): Long
+    external fun controlsSyncQueueCountsForTest(handle: Long): LongArray
+    /** Headless only: 0 reads, 1 replies, 2 starts seeking, 3 restarts playback. */
+    external fun replayLandingForTest(handle: Long, targetMs: Long, positionMs: Long, requestId: Long, phase: Int): LongArray
+    external fun shutdownForTest(handle: Long)
 
     /**
      * macOS only. Takes 32 by 32 grey pictures of the local video [path] at [fractions] of its duration
@@ -145,6 +151,8 @@ internal object NativePlayerBridge {
     external fun setPaused(handle: Long, paused: Boolean)
     external fun seekTo(handle: Long, positionMs: Long)
     external fun seekBy(handle: Long, offsetMs: Long)
+    external fun seekToForCaptionReplay(handle: Long, positionMs: Long, requestId: Long)
+    external fun seekByForCaptionReplay(handle: Long, offsetMs: Long, requestId: Long)
     external fun setSpeed(handle: Long, speed: Float)
     external fun adjustVolume(handle: Long, delta: Float)
     external fun setVolume(handle: Long, level: Float)
@@ -152,6 +160,7 @@ internal object NativePlayerBridge {
     external fun setResizeMode(handle: Long, mode: Int)
     external fun durationMs(handle: Long): Long
     external fun positionMs(handle: Long): Long
+    external fun positionSample(handle: Long): LongArray
     external fun bufferedPositionMs(handle: Long): Long
     external fun isLoading(handle: Long): Boolean
     external fun isEnded(handle: Long): Boolean
@@ -163,6 +172,7 @@ internal object NativePlayerBridge {
     external fun selectAudioTrack(handle: Long, trackId: Int)
     external fun setAudioLanguages(handle: Long, languages: String)
     external fun selectSubtitleTrack(handle: Long, trackId: Int)
+    external fun confirmSubtitleSelection(handle: Long, requestId: Long)
     external fun addSubtitleUrl(handle: Long, url: String)
     external fun addSubtitleTrack(
         handle: Long,

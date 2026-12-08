@@ -263,6 +263,7 @@ internal fun PlayerScreenRuntime.switchToP2pSourceStream(stream: StreamItem) {
         pendingP2pSwitch = PendingPlayerP2pSwitch(stream = stream, episode = null, isAutoPlay = false)
         return
     }
+    endCaptionReplay(restore = true)
     val currentPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
     flushWatchProgress()
     stopActiveP2pStream()
@@ -311,6 +312,7 @@ internal fun PlayerScreenRuntime.switchToP2pEpisodeStream(
         pendingP2pSwitch = PendingPlayerP2pSwitch(stream = stream, episode = episode, isAutoPlay = isAutoPlay)
         return
     }
+    endCaptionReplay(restore = true)
     resetEpisodePanelAndNextEpisodeState()
     flushProgressForEpisodeChange(episode)
     stopActiveP2pStream()
@@ -390,6 +392,7 @@ internal fun PlayerScreenRuntime.switchToSource(
         }
         return
     }
+    endCaptionReplay(restore = true)
     val currentPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
     flushWatchProgress()
     stopActiveP2pStream()
@@ -504,6 +507,7 @@ internal fun PlayerScreenRuntime.switchToEpisodeStream(
         }
         return
     }
+    endCaptionReplay(restore = true)
     resetEpisodePanelAndNextEpisodeState()
     flushProgressForEpisodeChange(episode)
     stopActiveP2pStream()
@@ -556,6 +560,7 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(
         // keeps playing, and the subtitles prepared for the old address are never used with another one.
         if (playableDownloadedUri(downloadItem) != localFileUri) return@launch
         restartSourceFailoverAfterUserChoice(newVideo = true)
+        endCaptionReplay(restore = true)
         resetEpisodePanelAndNextEpisodeState()
         flushProgressForEpisodeChange(episode)
         stopActiveP2pStream()

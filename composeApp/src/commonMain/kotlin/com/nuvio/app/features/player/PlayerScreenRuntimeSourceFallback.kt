@@ -58,6 +58,7 @@ internal fun PlayerScreenRuntime.playReplacementSource(
     byFailover: Boolean = false,
     preparedSubtitles: PreparedStartupSubtitles? = null,
 ) {
+    endCaptionReplay(restore = true)
     if (playerSettingsUiState.streamReuseLastLinkEnabled) {
         saveDirectStreamForReuse(stream, url, videoId, activeSeasonNumber, activeEpisodeNumber)
     }
@@ -526,7 +527,8 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
  * that the sources tried did not play. When the device is offline, the original error stays: the
  * sources were not at fault.
  */
-private suspend fun PlayerScreenRuntime.finishSourceFailover(message: String?, reason: SourceFailoverStop) {
+internal suspend fun PlayerScreenRuntime.finishSourceFailover(message: String?, reason: SourceFailoverStop) {
+    endCaptionReplay(restore = true)
     // The last source that failed may have been saved for reuse.
     removeFailedStreamFromCache()
     sourceFailoverTryingName = null
