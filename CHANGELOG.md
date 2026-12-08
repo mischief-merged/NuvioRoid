@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Closing the player can no longer reset your place on a home server, restarting the same item no longer stops its new session, and player controls can no longer reach the player while it is being closed (#180) ([#192](https://github.com/mischief-merged/NuvioRoid/pull/192)).
 - The navigation selection always matches the screen shown, tab switches no longer snap back, and tooltips match their action and stay off disabled controls (#184) ([#191](https://github.com/mischief-merged/NuvioRoid/pull/191)).
 - The keyboard focus ring now always matches what Enter acts on, player controls hide again while one has focus, arrow keys adjust a focused slider, and Tab cannot reach hidden player controls (#181) ([#186](https://github.com/mischief-merged/NuvioRoid/pull/186)).
 - Download notifications no longer risk a crash at quit, are skipped safely in an unregistered copy of the app, follow the right profile, and do not announce a season as ready while an episode is still downloading (#182) ([#185](https://github.com/mischief-merged/NuvioRoid/pull/185)).
