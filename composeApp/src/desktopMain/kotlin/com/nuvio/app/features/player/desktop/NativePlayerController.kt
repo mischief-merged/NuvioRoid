@@ -651,12 +651,14 @@ internal class NativePlayerController(
                                 "initialPositionMs=${pending.initialPositionMs}"
                         }
                         val currentHostViewPtr = runCatching { resolveEffectiveHostViewPtr() }.getOrNull()
-                        if (currentHostViewPtr != null && currentHostViewPtr != hostViewPtr) {
-                            backend.reparentSurface(created, currentHostViewPtr)
-                        }
-                        backend.setRemoteCommandsEnabled(created, remoteCommandsEnabled)
-                        if (miniPlayerMode) {
-                            backend.setMiniPlayerMode(created, true)
+                        withNativeHandle(created, pending) {
+                            if (currentHostViewPtr != null && currentHostViewPtr != hostViewPtr) {
+                                backend.reparentSurface(created, currentHostViewPtr)
+                            }
+                            backend.setRemoteCommandsEnabled(created, remoteCommandsEnabled)
+                            if (miniPlayerMode) {
+                                backend.setMiniPlayerMode(created, true)
+                            }
                         }
                         applyRememberedVolume()
                         updateControls(controlsState)
@@ -792,7 +794,7 @@ internal class NativePlayerController(
     fun setRemoteCommandsEnabled(enabled: Boolean) {
         remoteCommandsEnabled = enabled
         handle.takeIf { it != 0L }?.let { current ->
-            backend.setRemoteCommandsEnabled(current, enabled)
+            withNativeHandle(current) { backend.setRemoteCommandsEnabled(current, enabled) }
         }
     }
 
@@ -801,7 +803,7 @@ internal class NativePlayerController(
         if (miniPlayerMode == inMiniPlayer) return
         miniPlayerMode = inMiniPlayer
         handle.takeIf { it != 0L }?.let { current ->
-            backend.setMiniPlayerMode(current, inMiniPlayer)
+            withNativeHandle(current) { backend.setMiniPlayerMode(current, inMiniPlayer) }
         }
     }
 
@@ -847,7 +849,7 @@ internal class NativePlayerController(
             handle to (!releaseRequested && (pendingSource != null || createsInFlight.isNotEmpty()))
         }
         if (current != 0L) {
-            if (!backend.reparentSurface(current, pointer)) return false
+            if (withNativeHandle(current) { backend.reparentSurface(current, pointer) } != true) return false
             surfaceHostOverride = nextOverride
             return true
         }
@@ -860,7 +862,7 @@ internal class NativePlayerController(
 
     fun layoutNativeSubviews() {
         val current = handle.takeIf { it != 0L } ?: return
-        backend.layoutNativeSubviews(current)
+        withNativeHandle(current) { backend.layoutNativeSubviews(current) }
     }
 
     fun requestKeyboardFocus() {
@@ -868,12 +870,12 @@ internal class NativePlayerController(
             val current = handle.takeIf { it != 0L } ?: return@invokeLater
             if (DesktopPlayerPictureInPicture.isEnabled) {
                 DesktopPlayerPictureInPicture.pipWindow?.videoHolderPanel?.requestFocusInWindow()
-                backend.requestFocus(current)
+                withNativeHandle(current) { backend.requestFocus(current) }
                 return@invokeLater
             }
             if (controlsState.isInMiniPlayer || !isHostDisplayable()) return@invokeLater
             host.requestFocusInWindow()
-            backend.requestFocus(current)
+            withNativeHandle(current) { backend.requestFocus(current) }
         }
     }
 
@@ -918,13 +920,16 @@ internal class NativePlayerController(
                     }
                 }
             }
-            if (!releaseRequested && handle != 0L) {
-                backend.setNowPlayingMetadata(
-                    handle,
-                    currentNowPlayingTitle,
-                    currentNowPlayingSubtitle,
-                    image,
-                )
+            val current = handle
+            if (!releaseRequested && current != 0L) {
+                withNativeHandle(current) {
+                    backend.setNowPlayingMetadata(
+                        current,
+                        currentNowPlayingTitle,
+                        currentNowPlayingSubtitle,
+                        image,
+                    )
+                }
             }
         }
     }
@@ -947,15 +952,17 @@ internal class NativePlayerController(
     private fun applyResizeMode() {
         val mode = desktopEffectiveResizeMode(rememberedResizeMode, pictureInPictureActive)
         handle.takeIf { it != 0L }?.let { current ->
-            backend.setResizeMode(
-                handle = current,
-                mode = when (mode) {
-                    PlayerResizeMode.Fit -> 0
-                    PlayerResizeMode.Fill -> 1
-                    PlayerResizeMode.Zoom -> 2
-                    PlayerResizeMode.Stretch -> 3
-                },
-            )
+            withNativeHandle(current) {
+                backend.setResizeMode(
+                    handle = current,
+                    mode = when (mode) {
+                        PlayerResizeMode.Fit -> 0
+                        PlayerResizeMode.Fill -> 1
+                        PlayerResizeMode.Zoom -> 2
+                        PlayerResizeMode.Stretch -> 3
+                    },
+                )
+            }
         }
     }
 
@@ -1151,10 +1158,12 @@ internal class NativePlayerController(
         pendingSource?.startupWantsToPlay = play
         val current = handle
         if (current == 0L) return
-        if (play && NativePlayerBridge.isEnded(current)) {
-            NativePlayerBridge.seekTo(current, 0L)
+        withNativeHandle(current) {
+            if (play && backend.isEnded(current)) {
+                nativeSeekTo(current, 0L)
+            }
+            backend.setPaused(current, !play)
         }
-        NativePlayerBridge.setPaused(current, !play)
     }
 
     @Synchronized
@@ -1170,13 +1179,15 @@ internal class NativePlayerController(
             PlayerControlsAction.KeyboardTogglePlayback -> {
                 val current = handle
                 if (current == 0L) return
-                val isEnded = backend.isEnded(current)
-                val isPaused = backend.isPaused(current)
-                if (isEnded) {
-                    nativeSeekTo(current, 0L)
-                    backend.setPaused(current, false)
-                } else {
-                    backend.setPaused(current, !isPaused)
+                withNativeHandle(current) {
+                    val isEnded = backend.isEnded(current)
+                    val isPaused = backend.isPaused(current)
+                    if (isEnded) {
+                        nativeSeekTo(current, 0L)
+                        backend.setPaused(current, false)
+                    } else {
+                        backend.setPaused(current, !isPaused)
+                    }
                 }
             }
             PlayerControlsAction.SeekBack,
@@ -1222,7 +1233,7 @@ internal class NativePlayerController(
             rememberedVolumeLevel = nextLevel
             currentVolumeLevel = nextLevel
             DesktopPlayerVolumeStorage.saveVolumeLevel(nextLevel)
-            backend.setVolume(current, nextLevel)
+            withNativeHandle(current) { backend.setVolume(current, nextLevel) }
             controlsState = controlsState.copy(volumeLevel = nextLevel)
             updateControls(controlsState)
         }
@@ -1234,7 +1245,7 @@ internal class NativePlayerController(
         if (current != 0L) {
             val nextLevel = level.coerceDesktopPlayerVolumeLevel()
             currentVolumeLevel = nextLevel
-            backend.setVolume(current, nextLevel)
+            withNativeHandle(current) { backend.setVolume(current, nextLevel) }
             controlsState = controlsState.copy(volumeLevel = nextLevel)
             updateControls(controlsState)
         }
@@ -1254,7 +1265,7 @@ internal class NativePlayerController(
             rememberedLevel = rememberedVolumeLevel,
             fraction = fraction,
         )
-        NativePlayerBridge.setVolume(current, scaled)
+        withNativeHandle(current) { backend.setVolume(current, scaled) }
     }
 
     @Synchronized
@@ -1263,7 +1274,7 @@ internal class NativePlayerController(
         if (current == 0L) return
         val level = rememberedVolumeLevel.coerceDesktopPlayerVolumeLevel()
         currentVolumeLevel = level
-        backend.setVolume(current, level)
+        withNativeHandle(current) { backend.setVolume(current, level) }
         controlsState = controlsState.copy(volumeLevel = level)
         log.d { "applied remembered volume level=$level handle=$current" }
     }
@@ -1280,9 +1291,11 @@ internal class NativePlayerController(
         val current = handle
         if (current == 0L) return
         val speeds = listOf(1f, 1.25f, 1.5f, 2f)
-        val currentSpeed = backend.speed(current)
-        val next = speeds.firstOrNull { it > currentSpeed + 0.01f } ?: speeds.first()
-        backend.setSpeed(current, next)
+        withNativeHandle(current) {
+            val currentSpeed = backend.speed(current)
+            val next = speeds.firstOrNull { it > currentSpeed + 0.01f } ?: speeds.first()
+            backend.setSpeed(current, next)
+        }
     }
 
     private fun <T> withNativeHandle(target: Long, owner: Any? = pendingSource, action: () -> T): T? {
@@ -1727,14 +1740,14 @@ internal class NativePlayerController(
     override fun play() {
         pendingSource?.startupWantsToPlay = true
         log.d { "play handle=$handle" }
-        handle.takeIf { it != 0L }?.let { backend.setPaused(it, false) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setPaused(current, false) } }
         _manualRefreshTick.update { it + 1L }
     }
 
     override fun pause() {
         pendingSource?.startupWantsToPlay = false
         log.d { "pause handle=$handle" }
-        handle.takeIf { it != 0L }?.let { backend.setPaused(it, true) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setPaused(current, true) } }
         _manualRefreshTick.update { it + 1L }
     }
 
@@ -1788,7 +1801,7 @@ internal class NativePlayerController(
 
     override fun setPlaybackSpeed(speed: Float) {
         log.d { "setPlaybackSpeed speed=$speed handle=$handle" }
-        handle.takeIf { it != 0L }?.let { backend.setSpeed(it, speed) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setSpeed(current, speed) } }
         _manualRefreshTick.update { it + 1L }
     }
 

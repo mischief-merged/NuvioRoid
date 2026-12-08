@@ -1418,11 +1418,17 @@ static char kPlayerUiQueueKey;
 }
 
 - (void)runOnUiAsync:(dispatch_block_t)block {
-    if (!block) return;
+    // Shutdown sets the flag first, then drains this queue with a synchronous block, then destroys
+    // the engine off this queue. A block that checks the flag when it runs therefore either finishes
+    // before that drain or does nothing, so no queued work can touch the engine while it is destroyed.
+    if (!block || _shuttingDown.load()) return;
     if (!_headlessForTest && [NSThread isMainThread]) {
         block();
     } else if (_uiQueue) {
-        dispatch_async(_uiQueue, block);
+        dispatch_async(_uiQueue, ^{
+            if (self->_shuttingDown.load()) return;
+            block();
+        });
     }
 }
 
@@ -1574,7 +1580,7 @@ static char kPlayerUiQueueKey;
         _attemptedInitialFocus = YES;
         if (!_headlessForTest) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self focusControlsWebViewIfNeeded];
+                if (!self->_shuttingDown.load()) [self focusControlsWebViewIfNeeded];
             });
         }
     }
@@ -2849,7 +2855,8 @@ static constexpr uint64_t kObserveEofUserdata = 4;
                         _certificatePromptSent = YES;
                         // A failed segment or subtitle can otherwise be skipped without an end-file event.
                         dispatch_async(dispatch_get_main_queue(), ^{
-                            if (!self->_mpv) return;
+                            // Queued from the event thread: it can run after shutdown has drained this queue.
+                            if (self->_shuttingDown.load() || !self->_mpv) return;
                             const char *stop[] = {"stop", nullptr};
                             mpv_command_async(self->_mpv, 0, stop);
                             [self sendPlayerEvent:@"certificateFailure" value:0];
@@ -2896,7 +2903,7 @@ static constexpr uint64_t kObserveEofUserdata = 4;
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR && _certificateFailureSeen && !_certificatePromptSent) {
                     _certificatePromptSent = YES;
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        if (self->_mpv) [self sendPlayerEvent:@"certificateFailure" value:0];
+                        if (!self->_shuttingDown.load() && self->_mpv) [self sendPlayerEvent:@"certificateFailure" value:0];
                     });
                 }
                 break;

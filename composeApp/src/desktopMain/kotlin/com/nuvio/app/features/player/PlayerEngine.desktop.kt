@@ -381,7 +381,11 @@ private fun NativePlayerSurface(
         while (true) {
             val tickBeforeSnapshot = controller.manualRefreshTick.value
             val snapshot = if (!controller.isReleasing) {
-                readDesktopPlayerSnapshot(controller, includeVideoSize).also(onSnapshot)
+                // The read runs off the window thread, so a close can begin while it is in flight.
+                // A read that finishes after that carries no position and must not be delivered.
+                readDesktopPlayerSnapshot(controller, includeVideoSize)
+                    .takeIf { !controller.isReleasing }
+                    ?.also(onSnapshot)
             } else {
                 null
             }
