@@ -121,7 +121,7 @@ fun CommentDetailSheet(
                             )
                             .nuvioFocusBorder(CircleShape)
                             .nuvioTooltip(stringResource(Res.string.action_previous))
-                            .then(if (canGoBack) Modifier.clickable(onClick = onPrevious) else Modifier),
+                            .clickable(enabled = canGoBack, onClick = onPrevious),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -149,7 +149,7 @@ fun CommentDetailSheet(
                             )
                             .nuvioFocusBorder(CircleShape)
                             .nuvioTooltip(stringResource(Res.string.action_next))
-                            .then(if (canGoForward) Modifier.clickable(onClick = onNext) else Modifier),
+                            .clickable(enabled = canGoForward, onClick = onNext),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(

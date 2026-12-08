@@ -21,7 +21,6 @@ import org.jetbrains.compose.resources.stringResource
 private val applicationMenuDispatcher = Dispatchers.IO.limitedParallelism(1)
 
 internal val desktopNavigationShortcuts = mapOf(
-    DesktopMenuCommand.Settings to KeyShortcut(Key.Comma, meta = true),
     DesktopMenuCommand.Search to KeyShortcut(Key.F, meta = true),
     DesktopMenuCommand.Back to KeyShortcut(Key.LeftBracket, meta = true),
 )
@@ -36,20 +35,20 @@ internal fun FrameWindowScope.MacosAppMenuBar(
 ) {
     if (DesktopHostOs.current != DesktopHostOs.MACOS) return
     DisposableEffect(Unit) {
-        val desktop = Desktop.getDesktop()
-        if (desktop.isSupported(Desktop.Action.APP_ABOUT)) {
+        val desktop = applicationDesktop()
+        if (desktop?.isSupported(Desktop.Action.APP_ABOUT) == true) {
             desktop.setAboutHandler {
                 SwingUtilities.invokeLater { DesktopMenuActions.invoke(DesktopMenuCommand.About) }
             }
         }
-        if (desktop.isSupported(Desktop.Action.APP_PREFERENCES)) {
+        if (desktop?.isSupported(Desktop.Action.APP_PREFERENCES) == true) {
             desktop.setPreferencesHandler {
                 SwingUtilities.invokeLater { DesktopMenuActions.invoke(DesktopMenuCommand.Settings) }
             }
         }
         onDispose {
-            if (desktop.isSupported(Desktop.Action.APP_ABOUT)) desktop.setAboutHandler(null)
-            if (desktop.isSupported(Desktop.Action.APP_PREFERENCES)) desktop.setPreferencesHandler(null)
+            if (desktop?.isSupported(Desktop.Action.APP_ABOUT) == true) desktop.setAboutHandler(null)
+            if (desktop?.isSupported(Desktop.Action.APP_PREFERENCES) == true) desktop.setPreferencesHandler(null)
         }
     }
 
@@ -117,3 +116,8 @@ internal fun FrameWindowScope.MacosAppMenuBar(
         }
     }
 }
+
+internal fun applicationDesktop(
+    supported: () -> Boolean = Desktop::isDesktopSupported,
+    desktop: () -> Desktop = Desktop::getDesktop,
+): Desktop? = if (supported()) desktop() else null

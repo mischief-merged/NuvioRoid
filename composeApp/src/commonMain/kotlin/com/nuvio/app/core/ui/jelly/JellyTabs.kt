@@ -49,6 +49,7 @@ import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.gradientMask
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.themePalette
+import com.nuvio.app.core.ui.activateJellyTab
 import com.nuvio.app.core.ui.visualNavIndex
 import org.jetbrains.compose.resources.painterResource
 import kotlin.math.abs
@@ -114,8 +115,7 @@ internal fun JellyTabTargets(
         items.forEachIndexed { index, item ->
             val visualIndex = visualNavIndex(index, items.size, isRtl)
             val onClick = {
-                motion.select(visualIndex)
-                item.onClick()
+                activateJellyTab(motion, items, index, isRtl)
             }
             Box(
                 modifier = Modifier.weight(1f).fillMaxHeight()

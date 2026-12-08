@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
+import com.nuvio.app.core.ui.nuvioTooltip
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.accentBrush
@@ -55,7 +56,6 @@ import nuvio.composeapp.generated.resources.media_movie
 import nuvio.composeapp.generated.resources.media_series
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
-import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 internal fun ActiveDownloadRow(
@@ -235,11 +235,16 @@ private fun TransferButton(
     onClick: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
-    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.action_retry))) {
+    val label = stringResource(when (item.status) {
+        DownloadStatus.Downloading -> Res.string.compose_action_pause
+        DownloadStatus.Failed -> Res.string.action_retry
+        else -> Res.string.action_resume
+    })
+    IconButton(onClick = onClick, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(label)) {
         if (item.status == DownloadStatus.Failed) {
             Icon(
                 imageVector = Icons.Rounded.Refresh,
-                contentDescription = stringResource(Res.string.action_retry),
+                contentDescription = label,
                 tint = tokens.colors.danger,
             )
         } else {
@@ -288,9 +293,7 @@ private fun TransferButton(
                 }
                 Icon(
                     imageVector = if (isDownloading) Icons.Rounded.Pause else Icons.Rounded.Download,
-                    contentDescription = stringResource(
-                        if (isDownloading) Res.string.compose_action_pause else Res.string.action_resume,
-                    ),
+                    contentDescription = label,
                     tint = tokens.colors.textPrimary,
                     modifier = Modifier.size(NuvioTokens.Icon.sm),
                 )

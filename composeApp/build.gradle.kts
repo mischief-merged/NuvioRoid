@@ -688,6 +688,7 @@ val buildMacosPlayerBridge = tasks.register<Exec>("buildMacosPlayerBridge") {
     inputs.file(macosPlayerBridgeSource)
     inputs.file("src/desktopMain/native/macos/network_trust.h")
     inputs.file("src/desktopMain/native/macos/navigation_menu.h")
+    inputs.file("src/desktopMain/native/macos/navigation_menu_text.h")
     inputs.file(bundledMacosLibmpvDylib)
     inputs.dir(macosLibmpvHeaders)
     outputs.file(macosPlayerBridgeOutput)
@@ -1216,6 +1217,7 @@ kotlin {
             }
         }
         val androidHostTest by getting {
+            kotlin.srcDir("src/jvmTest/kotlin")
             dependencies {
                 implementation("org.robolectric:robolectric:4.16")
                 implementation("androidx.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
@@ -1267,6 +1269,7 @@ kotlin {
             implementation(libs.reorderable)
         }
         val desktopTest by getting {
+            kotlin.srcDir("src/jvmTest/kotlin")
             dependencies {
                 implementation(compose.desktop.uiTestJUnit4)
             }

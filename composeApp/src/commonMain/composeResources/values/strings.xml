@@ -3747,4 +3747,5 @@
     <string name="keyboard_lists_hint">Choose lists: Menu or Shift-F10</string>
     <string name="navigation_enter_full_screen">Enter Full Screen</string>
     <string name="navigation_exit_full_screen">Exit Full Screen</string>
+    <string name="keyboard_action_with_hint">%1$s\n%2$s</string>
 </resources>
