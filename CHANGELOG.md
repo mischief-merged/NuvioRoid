@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- A quit that fails or is cancelled part-way no longer leaves a start fresh or server switch stuck, the app refusing downloads, or the screen waiting forever (#190) ([#193](https://github.com/mischief-merged/NuvioRoid/pull/193)).
 - Closing the player can no longer reset your place on a home server, restarting the same item no longer stops its new session, and player controls can no longer reach the player while it is being closed (#180) ([#192](https://github.com/mischief-merged/NuvioRoid/pull/192)).
 - The navigation selection always matches the screen shown, tab switches no longer snap back, and tooltips match their action and stay off disabled controls (#184) ([#191](https://github.com/mischief-merged/NuvioRoid/pull/191)).
 - The keyboard focus ring now always matches what Enter acts on, player controls hide again while one has focus, arrow keys adjust a focused slider, and Tab cannot reach hidden player controls (#181) ([#186](https://github.com/mischief-merged/NuvioRoid/pull/186)).
