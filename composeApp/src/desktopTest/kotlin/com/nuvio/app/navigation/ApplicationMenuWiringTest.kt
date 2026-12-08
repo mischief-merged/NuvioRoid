@@ -18,7 +18,8 @@ import org.junit.Rule
 import kotlin.test.*
 
 class ApplicationMenuWiringTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule(order = 0) val state = NavigationTestState()
+    @get:Rule(order = 1) val compose = createComposeRule()
 
     @Test fun real_window_menus_follow_shell_gate_player_modal_and_profile_state() {
         org.junit.Assume.assumeTrue(System.getProperty("os.name").contains("Mac"))
@@ -67,9 +68,10 @@ class ApplicationMenuWiringTest {
             assertFalse(menuItem("Downloads")!!.isEnabled)
             compose.runOnIdle { DesktopMenuActions.platformModalOpen = false; busy.value = true }
             compose.waitUntil { !menuItem("Back")!!.isEnabled }
-            compose.runOnIdle { busy.value = false; shell.value = false }
-            compose.waitUntil { DesktopMenuActions.actions.isEmpty() }
-            assertFalse(nativeMenuState().settings)
+            compose.runOnIdle { busy.value = false }
+            compose.waitUntil(30_000) { nativeMenuState().settings }
+            compose.runOnIdle { shell.value = false }
+            compose.waitUntil(30_000) { DesktopMenuActions.actions.isEmpty() && !nativeMenuState().settings && !nativeMenuState().about }
         } finally {
             compose.runOnIdle { shown.value = false; DesktopMenuActions.platformModalOpen = false }
         }
@@ -88,8 +90,16 @@ class ApplicationMenuWiringTest {
             compose.waitUntil(30_000) { nativeMenuState().settingsTitle == "Settings…" }
             NativePlayerBridge.ensureLoaded()
             NativePlayerBridge.updateApplicationMenu("Settings \uD83C\uDFAC", false, false)
+            compose.waitUntil(30_000) { nativeMenuState().settingsTitle == "Settings \uD83C\uDFAC" }
             assertEquals("Settings \uD83C\uDFAC", nativeMenuState().settingsTitle)
-        } finally { compose.runOnIdle { shown.value = false } }
+        } finally {
+            try {
+                NativePlayerBridge.updateApplicationMenu("Settings…", false, false)
+                compose.waitUntil(30_000) { nativeMenuState().settingsTitle == "Settings…" }
+            } finally {
+                compose.runOnIdle { shown.value = false }
+            }
+        }
     }
 }
 

@@ -186,12 +186,14 @@ internal fun MainTabsDestination(
         ) + if (isDesktop) listOf(
             FloatingNavigationItem(
                 selected = false,
+                selectsTab = false,
                 onClick = onDownloadsClick,
                 icon = Icons.Filled.Download,
                 label = stringResource(Res.string.compose_settings_root_downloads_title),
             ),
             FloatingNavigationItem(
                 selected = false,
+                selectsTab = false,
                 onClick = onProfilesClick,
                 icon = Icons.Filled.People,
                 label = stringResource(Res.string.navigation_profiles),

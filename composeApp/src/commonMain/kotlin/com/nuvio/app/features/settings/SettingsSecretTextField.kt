@@ -68,7 +68,7 @@ internal fun SettingsSecretTextField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = imeAction),
         keyboardActions = keyboardActions,
         trailingIcon = {
-            IconButton(modifier = Modifier.nuvioTooltip(stringResource(
+            IconButton(enabled = enabled, modifier = Modifier.nuvioTooltip(stringResource(
                         if (visible) Res.string.settings_hide_secret else Res.string.settings_show_secret,
                     )), onClick = { visible = !visible }) {
                 Icon(

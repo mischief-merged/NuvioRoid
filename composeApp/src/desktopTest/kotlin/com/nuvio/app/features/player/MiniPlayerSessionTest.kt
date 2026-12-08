@@ -15,6 +15,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
@@ -44,6 +47,7 @@ import com.nuvio.app.PlayerSessionHost
 import com.nuvio.app.core.i18n.localizedPlayLabel
 import com.nuvio.app.core.ui.DesktopMenuActions
 import com.nuvio.app.core.ui.DesktopMenuCommand
+import com.nuvio.app.features.settings.NavBarStyle
 import com.nuvio.app.features.settings.DesktopNavigationLayout
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import nuvio.composeapp.generated.resources.navigation_profiles
@@ -1195,6 +1199,7 @@ class MiniPlayerSessionTest {
         val previousSettings = PlayerSettingsRepository.uiState.value
         ThemeSettingsRepository.ensureLoaded()
         val previousNavigationLayout = ThemeSettingsRepository.desktopNavigationLayout.value
+        val previousNavBarStyle = ThemeSettingsRepository.navBarStyle.value
         val activeProfileId = ProfileRepository.activeProfileId
         val previousSeasonDefaults = SeasonDownloadDefaultsStorage.loadPayload(activeProfileId).orEmpty()
 
@@ -1501,18 +1506,45 @@ class MiniPlayerSessionTest {
 
             // The separate top-bar entry and the menu use the same existing profile-picker hook.
             ThemeSettingsRepository.setDesktopNavigationLayout(DesktopNavigationLayout.TopBar)
+            ThemeSettingsRepository.setNavBarStyle(NavBarStyle.COMPACT)
             compose.waitForIdle()
             // Exercise the published callbacks from the real shell, including route history.
             compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Home) }
             compose.waitForIdle()
             compose.onNodeWithContentDescription(text(Res.string.compose_nav_home)).assertIsSelected()
-            compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Downloads) }
-            compose.waitForIdle()
-            assertTrue(DesktopMenuActions.enabled(DesktopMenuCommand.Back))
-            compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Back) }
-            compose.waitForIdle()
-            compose.onNodeWithContentDescription(text(Res.string.compose_nav_home)).assertIsSelected()
-            assertFalse(DesktopMenuActions.enabled(DesktopMenuCommand.Back))
+            for (drag in listOf(false, true)) {
+                val home = compose.onNodeWithContentDescription(text(Res.string.compose_nav_home))
+                val downloads = compose.onNodeWithContentDescription(text(Res.string.compose_settings_root_downloads_title))
+                if (drag) {
+                    val delta = downloads.fetchSemanticsNode().boundsInRoot.center - home.fetchSemanticsNode().boundsInRoot.center
+                    home.performMouseInput {
+                        val start = center
+                        moveTo(start)
+                        press()
+                        for (step in 1..10) moveTo(start + delta * (step / 10f))
+                        release()
+                    }
+                } else downloads.performMouseInput { moveTo(center); click() }
+                compose.waitForIdle()
+                assertTrue(DesktopMenuActions.enabled(DesktopMenuCommand.Back))
+                compose.onNodeWithContentDescription(text(Res.string.action_back)).performClick()
+                compose.waitForIdle()
+                home.assertIsSelected()
+                fun brightPixels(label: String): Int {
+                    val pixels = compose.onNodeWithContentDescription(label).captureToImage().toPixelMap()
+                    var count = 0
+                    for (y in (pixels.height / 2 - 10).coerceAtLeast(0)..(pixels.height / 2 + 10).coerceAtMost(pixels.height - 1))
+                        for (x in (pixels.width / 2 - 10).coerceAtLeast(0)..(pixels.width / 2 + 10).coerceAtMost(pixels.width - 1)) {
+                            val pixel = pixels[x, y]
+                            if (pixel.red > 0.85f && pixel.green > 0.85f && pixel.blue > 0.85f) count++
+                        }
+                    return count
+                }
+                assertTrue(brightPixels(text(Res.string.compose_nav_home)) >
+                    brightPixels(text(Res.string.compose_settings_root_downloads_title)) + 10,
+                    "Returning from top-bar Downloads must restore the visible Home highlight")
+                assertFalse(DesktopMenuActions.enabled(DesktopMenuCommand.Back))
+            }
             compose.onNodeWithContentDescription(text(Res.string.navigation_profiles)).performClick()
             waitForStep("direct-profile-picker") { switchProfileCount.get() == 2 }
             compose.runOnIdle { DesktopMenuActions.invoke(DesktopMenuCommand.Profiles) }
@@ -1520,6 +1552,7 @@ class MiniPlayerSessionTest {
             assertEquals(1, backend.createCount)
             assertEquals(1, backend.disposeCount)
         } finally {
+            ThemeSettingsRepository.setNavBarStyle(previousNavBarStyle)
             ThemeSettingsRepository.setDesktopNavigationLayout(previousNavigationLayout)
             PlayerSettingsRepository.setExternalPlayerEnabled(previousSettings.externalPlayerEnabled)
             PlayerSettingsRepository.setStreamReuseLastLinkEnabled(previousSettings.streamReuseLastLinkEnabled)

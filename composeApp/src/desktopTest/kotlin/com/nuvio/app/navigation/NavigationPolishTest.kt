@@ -22,19 +22,20 @@ import org.junit.Rule
 import kotlin.test.*
 
 class NavigationPolishTest {
-    @get:Rule val compose = createComposeRule()
-    @org.junit.After fun clearModal() { DesktopMenuActions.platformModalOpen = false }
+    @get:Rule(order = 0) val state = NavigationTestState()
+    @get:Rule(order = 1) val compose = createComposeRule()
 
     @Test fun action_click_returns_the_visible_pill_to_the_selected_screen() = checkPill(false)
     @Test fun action_drag_returns_the_visible_pill_to_the_selected_screen() = checkPill(true)
+    @Test fun action_spatial_activation_returns_the_visible_pill_to_the_selected_screen() = checkPill(false, spatial = true)
 
-    private fun checkPill(drag: Boolean) {
+    private fun checkPill(drag: Boolean, spatial: Boolean = false) {
         var opened = 0
         compose.setContent {
             NuvioTheme {
                 DesktopNavigationBar(
                     items = listOf("Home", "Search", "Library", "Settings", "Downloads", "Profiles").mapIndexed { i, label ->
-                        FloatingNavigationItem(label = label, icon = Icons.Default.Home, selected = i == 0,
+                        FloatingNavigationItem(label = label, icon = Icons.Default.Home, selected = i == 0, selectsTab = i < 4,
                             onClick = { opened++ })
                     },
                     modifier = Modifier.width(800.dp).testTag("bar"),
@@ -45,7 +46,13 @@ class NavigationPolishTest {
         }
         compose.waitForIdle()
 
-        if (drag) {
+        if (spatial) {
+            compose.runOnIdle {
+                com.nuvio.app.controller.ControllerManager.notifyNavigationInput()
+                assertTrue(com.nuvio.app.controller.ControllerFocusEngine.focusNavigationItem("top_nav_downloads"))
+                assertTrue(com.nuvio.app.controller.ControllerManager.dispatchKeyboardSelect())
+            }
+        } else if (drag) {
             val home = compose.onNodeWithContentDescription("Home").fetchSemanticsNode().boundsInRoot.center
             val downloads = compose.onNodeWithContentDescription("Downloads").fetchSemanticsNode().boundsInRoot.center
             compose.onRoot().performTouchInput { swipe(home, downloads, 400) }
@@ -55,10 +62,11 @@ class NavigationPolishTest {
         fun brightPixels(label: String): Int {
             val pixels = compose.onNodeWithContentDescription(label).captureToImage().toPixelMap()
             var bright = 0
-            for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
-                val pixel = pixels[x, y]
-                if (pixel.red > 0.85f && pixel.green > 0.85f && pixel.blue > 0.85f) bright++
-            }
+            for (y in (pixels.height / 2 - 10).coerceAtLeast(0)..(pixels.height / 2 + 10).coerceAtMost(pixels.height - 1))
+                for (x in (pixels.width / 2 - 10).coerceAtLeast(0)..(pixels.width / 2 + 10).coerceAtMost(pixels.width - 1)) {
+                    val pixel = pixels[x, y]
+                    if (pixel.red > 0.85f && pixel.green > 0.85f && pixel.blue > 0.85f) bright++
+                }
             return bright
         }
         val home = brightPixels("Home")
@@ -130,6 +138,75 @@ class NavigationPolishTest {
         }
         compose.onNodeWithContentDescription("Unmute").performMouseInput { enter(center) }
         compose.onNodeWithText("Unmute").assertDoesNotExist()
+    }
+
+    @OptIn(androidx.compose.runtime.InternalComposeTracingApi::class)
+    @Test fun trailer_fade_does_not_recompose_hero_content_each_frame() {
+        val ready = mutableStateOf(false)
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+        androidx.compose.runtime.Composer.setTracer(object : androidx.compose.runtime.CompositionTracer {
+            override fun isTraceInProgress() = true
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
+                if (info.contains("DesktopDetailHero")) events += info
+            }
+            override fun traceEventEnd() {}
+        })
+        try {
+            compose.setContent {
+                NuvioTheme {
+                    com.nuvio.app.features.details.components.DesktopDetailHero(
+                        meta = com.nuvio.app.features.details.MetaDetails(id = "one", type = "movie", name = "Film"),
+                        showOverallRatings = false, isMdbListActive = false, playButtonLabel = "Play", isPrimaryPlayEnabled = true,
+                        isSaved = false, isWatched = false, onHeightChanged = {}, heroTrailerSourceUrl = "trailer",
+                        heroTrailerReady = ready.value, heroTrailerMuted = true, onHeroTrailerMuteToggle = {},
+                        onPlayClick = {}, onPlayLongClick = null, onShuffleClick = null, shuffleEnabled = false,
+                        onWatchedClick = {}, onSaveClick = {}, onSaveLongClick = null,
+                    )
+                }
+            }
+            compose.waitForIdle()
+            assertTrue(events.isNotEmpty(), "The trace must observe the production hero")
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { ready.value = true }
+            compose.mainClock.advanceTimeBy(64)
+            compose.waitForIdle()
+            events.clear()
+            repeat(6) { compose.mainClock.advanceTimeByFrame(); compose.waitForIdle() }
+            assertTrue(events.isEmpty(), "Fade frames recomposed hero content: $events")
+        } finally {
+            androidx.compose.runtime.Composer.setTracer(null)
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun collapsing_secondary_actions_stop_showing_tooltips_before_unmounting() {
+        compose.setContent {
+            NuvioTheme {
+                com.nuvio.app.features.details.components.DetailActionButtons(
+                    modifier = Modifier.width(480.dp),
+                    secondaryActions = listOf(com.nuvio.app.features.details.components.DetailSecondaryAction(
+                        label = "Save", icon = Icons.Default.Add,
+                    )),
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("More actions").performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { com.nuvio.app.controller.KeyboardFocus.arm() }
+        compose.onNodeWithContentDescription("Save").requestFocus()
+        compose.onNodeWithText("Save").assertExists()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithContentDescription("More actions").performClick()
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithContentDescription("Save").assertExists().assertIsNotEnabled()
+                .performMouseInput { enter(center) }
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithText("Save").assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     @Test fun compact_navigation_exposes_hidden_labels_on_hover_and_spatial_focus() {

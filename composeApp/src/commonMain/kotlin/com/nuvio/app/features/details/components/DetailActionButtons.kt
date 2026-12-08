@@ -233,6 +233,7 @@ fun DetailActionButtons(
                                 icon = action.icon,
                                 active = action.isActive,
                                 progress = menuProgress,
+                                enabled = actionsExpanded,
                                 size = iconButtonSize,
                                 onClick = {
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -367,7 +368,9 @@ internal fun DetailIconAction(
     modifier: Modifier = Modifier,
     size: Dp,
     onLongClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
+    val secondaryAction = onLongClick.takeIf { enabled }
     Surface(
         modifier = modifier.graphicsLayer {
             alpha = progress
@@ -392,13 +395,14 @@ internal fun DetailIconAction(
                 .size(size)
                 .nuvioFocusBorder(CircleShape)
                 .then(if (onLongClick == null) Modifier.nuvioTooltip(label) else Modifier)
-                .keyboardSecondaryAction(onLongClick, stringResource(Res.string.keyboard_action_with_hint, label, stringResource(Res.string.keyboard_lists_hint)))
+                .keyboardSecondaryAction(secondaryAction, stringResource(Res.string.keyboard_action_with_hint, label, stringResource(Res.string.keyboard_lists_hint)))
                 .combinedClickable(
+                    enabled = enabled,
                     onClick = onClick,
-                    onLongClick = onLongClick,
+                    onLongClick = secondaryAction,
                     role = Role.Button,
                 )
-                .secondaryClick(onLongClick),
+                .secondaryClick(secondaryAction),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

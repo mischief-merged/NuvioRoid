@@ -1217,6 +1217,7 @@ kotlin {
             }
         }
         val androidHostTest by getting {
+            kotlin.srcDir("src/jvmTest/kotlin")
             dependencies {
                 implementation("org.robolectric:robolectric:4.16")
                 implementation("androidx.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
@@ -1268,6 +1269,7 @@ kotlin {
             implementation(libs.reorderable)
         }
         val desktopTest by getting {
+            kotlin.srcDir("src/jvmTest/kotlin")
             dependencies {
                 implementation(compose.desktop.uiTestJUnit4)
             }

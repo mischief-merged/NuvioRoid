@@ -120,8 +120,8 @@ fun CommentDetailSheet(
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                             )
                             .nuvioFocusBorder(CircleShape)
-                            .nuvioTooltip(stringResource(Res.string.action_previous), enabled = canGoBack)
-                            .then(if (canGoBack) Modifier.clickable(onClick = onPrevious) else Modifier),
+                            .nuvioTooltip(stringResource(Res.string.action_previous))
+                            .clickable(enabled = canGoBack, onClick = onPrevious),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -148,8 +148,8 @@ fun CommentDetailSheet(
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                             )
                             .nuvioFocusBorder(CircleShape)
-                            .nuvioTooltip(stringResource(Res.string.action_next), enabled = canGoForward)
-                            .then(if (canGoForward) Modifier.clickable(onClick = onNext) else Modifier),
+                            .nuvioTooltip(stringResource(Res.string.action_next))
+                            .clickable(enabled = canGoForward, onClick = onNext),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(

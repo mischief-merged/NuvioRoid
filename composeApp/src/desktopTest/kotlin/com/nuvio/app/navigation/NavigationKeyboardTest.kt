@@ -18,7 +18,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class NavigationKeyboardTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule(order = 0) val state = NavigationTestState()
+    @get:Rule(order = 1) val compose = createComposeRule()
     private val originalManager = KeyboardFocusManager.getCurrentKeyboardFocusManager()
     private val manager = SceneKeyboardFocusManager()
     private val mounted = androidx.compose.runtime.mutableStateOf(true)
@@ -28,9 +29,12 @@ class NavigationKeyboardTest {
     }
 
     @org.junit.After fun removeScenePeer() {
-        compose.runOnIdle { mounted.value = false }
-        compose.waitForIdle()
-        KeyboardFocusManager.setCurrentKeyboardFocusManager(originalManager)
+        try {
+            compose.runOnIdle { mounted.value = false }
+            compose.waitForIdle()
+        } finally {
+            KeyboardFocusManager.setCurrentKeyboardFocusManager(originalManager)
+        }
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -39,14 +43,27 @@ class NavigationKeyboardTest {
         compose.setContent {
             if (mounted.value) {
                 PlatformKeyboardNavigationHost()
-                NuvioTheme { NuvioPosterCard(title = "North", imageUrl = null, onClick = {}, onLongClick = { opened++ }) }
+                com.nuvio.app.controller.ControllerNavigationHost(
+                    currentRoute = com.nuvio.app.navigation.TabsRoute,
+                    selectedTab = com.nuvio.app.AppScreenTab.Home,
+                    onBack = { false },
+                )
+                androidx.compose.runtime.CompositionLocalProvider(com.nuvio.app.controller.LocalControllerGroupKey provides "keyboard_poster") {
+                    NuvioTheme { NuvioPosterCard(title = "North", imageUrl = null, onClick = {}, onLongClick = { opened++ }) }
+                }
             }
         }
-        compose.onNode(hasClickAction()).requestFocus()
+        compose.runOnIdle {
+            com.nuvio.app.controller.ControllerManager.notifyNavigationInput()
+            kotlin.test.assertTrue(com.nuvio.app.controller.ControllerFocusEngine.focusFirstInGroup("keyboard_poster"))
+        }
         dispatchBeforeCompose(KeyEvent.VK_CONTEXT_MENU) {
             compose.onNode(hasClickAction()).performKeyInput { pressKey(Key.Menu) }
         }
-        compose.runOnIdle { assertEquals(1, opened) }
+        compose.runOnIdle {
+            assertEquals(1, opened)
+            kotlin.test.assertFalse(manager.reachedScene, "Spatial options must consume the event before Compose fallback")
+        }
     }
 
     @OptIn(ExperimentalTestApi::class)

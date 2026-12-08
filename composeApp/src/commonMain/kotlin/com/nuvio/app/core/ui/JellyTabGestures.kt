@@ -14,6 +14,20 @@ internal fun visualNavIndex(logicalIndex: Int, count: Int, isRtl: Boolean): Int 
 internal fun logicalNavIndex(visualIndex: Int, count: Int, isRtl: Boolean): Int =
     if (visualIndex in 0 until count && isRtl) count - 1 - visualIndex else visualIndex
 
+/** Destinations move optimistically; shell actions keep the current tab selected. */
+internal fun activateJellyTab(
+    motion: JellyMotion,
+    items: List<FloatingNavigationItem>,
+    logicalIndex: Int,
+    isRtl: Boolean,
+) {
+    val item = items.getOrNull(logicalIndex) ?: return
+    val target = if (item.selectsTab) logicalIndex else items.indexOfFirst { it.selected }
+    if (target >= 0) motion.select(visualNavIndex(target, items.size, isRtl))
+    else motion.cancel(0)
+    item.onClick()
+}
+
 internal suspend fun PointerInputScope.detectJellyTabGestures(
     motion: JellyMotion,
     density: Float,
@@ -48,9 +62,8 @@ internal suspend fun PointerInputScope.detectJellyTabGestures(
                     val visualIndex = motion.finish()
                     val items = currentItems()
                     val logicalIndex = logicalNavIndex(visualIndex, items.size, isRtl())
-                    motion.select(visualNavIndex(items.indexOfFirst { it.selected }, items.size, isRtl()))
                     finished = true
-                    items.getOrNull(logicalIndex)?.onClick?.invoke()
+                    activateJellyTab(motion, items, logicalIndex, isRtl())
                     change.consume()
                     break
                 }
