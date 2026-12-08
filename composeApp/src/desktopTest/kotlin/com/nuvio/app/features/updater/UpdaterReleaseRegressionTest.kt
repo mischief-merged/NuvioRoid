@@ -417,8 +417,8 @@ class UpdaterReleaseRegressionTest {
     }
     private fun commands() = MacOsInstallCommands(
         attachDmg = { _, mount -> bundle(mount.resolve("NuvioRoid.app"), "1.1.40.1", "new"); Result.success(Unit) },
-        detachDmg = {}, copyApp = { from, to -> copyAppFixture(from, to); Result.success(Unit) }, clearQuarantine = { Result.success(Unit) },
-        moveToTrash = { from -> Files.move(from, root.resolve("trashed.app"), StandardCopyOption.REPLACE_EXISTING); true },
+        detachDmg = {}, copyApp = { from, to -> copyAppFixture(from, to, root); Result.success(Unit) }, clearQuarantine = { Result.success(Unit) },
+        moveToTrash = { from -> Files.move(checkedUpdaterTestPath(from, root), checkedUpdaterTestDestination(root.resolve("trashed.app"), root), StandardCopyOption.REPLACE_EXISTING); true },
         launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = {},
     )
     private fun bundle(app: Path, version: String, marker: String): Path {

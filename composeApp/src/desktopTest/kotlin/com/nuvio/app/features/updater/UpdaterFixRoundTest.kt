@@ -140,7 +140,7 @@ class UpdaterFixRoundTest {
             val base = commands()
             val result = install(base.copy(
                 swapApps = { a, b -> if (failure == "exchange") error("exchange unavailable") else base.swapApps(a, b) },
-                moveApp = { a, b -> if (failure == "move") error("move unavailable") else base.moveApp(a, b) },
+                moveApp = { a, b -> if (failure == "move") error("move unavailable") else base.moveApp(checkedUpdaterTestPath(a, root), checkedUpdaterTestDestination(b, root)) },
                 moveToTrash = { path -> if (failure == "trash") error("Trash unavailable") else base.moveToTrash(path) },
                 launchRelaunchHelper = { _, _, _ -> if (failure == "helper") Result.failure(IllegalStateException("helper unavailable")) else Result.success(Unit) },
                 scheduleExit = { if (failure == "quit") error("quit unavailable") },
@@ -155,7 +155,7 @@ class UpdaterFixRoundTest {
         val base = commands()
         val result = install(base.copy(
             swapApps = { a, b -> if (++exchanges > 1) error("restore unavailable") else base.swapApps(a, b) },
-            moveApp = { a, b -> recovery = b; base.moveApp(a, b) },
+            moveApp = { a, b -> recovery = b; base.moveApp(checkedUpdaterTestPath(a, root), checkedUpdaterTestDestination(b, root)) },
             launchRelaunchHelper = { _, _, _ -> Result.failure(IllegalStateException("helper unavailable")) },
         ))
         assertTrue(result.isFailure)
@@ -192,7 +192,7 @@ class UpdaterFixRoundTest {
                     originalKey = Files.readAttributes(a, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
                     base.swapApps(a, b)
                 },
-                moveApp = { a, b -> if (failure == "move") error("move unavailable") else base.moveApp(a, b) },
+                moveApp = { a, b -> if (failure == "move") error("move unavailable") else base.moveApp(checkedUpdaterTestPath(a, root), checkedUpdaterTestDestination(b, root)) },
                 moveToTrash = { path -> if (failure == "trash") error("Trash unavailable") else base.moveToTrash(path) },
                 launchRelaunchHelper = { _, _, _ -> if (failure == "helper") Result.failure(IllegalStateException("helper unavailable")) else Result.success(Unit) },
                 scheduleExit = { if (failure == "quit") error("quit unavailable") },
@@ -339,7 +339,7 @@ class UpdaterFixRoundTest {
                 tempRoot = root.resolve("temp").createDirectories(), commands = commands())
         })
         stage(controller)
-        Files.delete(copy)
+        Files.delete(checkedUpdaterTestPath(copy, root))
         playing = false
         controller.installDownloadedUpdate()
         withTimeout(5000) { controller.uiState.first { !it.isInstalling } }
@@ -357,7 +357,7 @@ class UpdaterFixRoundTest {
             Files.createSymbolicLink(linked, root)
             downloads.deleteDownloadedUpdate(linked.resolve("local.dmg").toString())
             assertEquals("keep", source.readText())
-        } finally { Files.deleteIfExists(linked) }
+        } finally { cleanUpdaterTestFixture(linked, root) }
     }
     @Test fun `cancelling a native copy removes its bytes and preserves the source`() = runBlocking {
         val source = root.resolve("source.dmg").apply { writeText("keep") }
@@ -382,7 +382,7 @@ class UpdaterFixRoundTest {
     @Test fun `cleanup retains user content substituted at the download path`() = runBlocking {
         val source = root.resolve("source.dmg").apply { writeText("keep") }
         val downloaded = Path.of(downloads.downloadUpdateAsset(source.toString(), "update.dmg") { _, _ -> }.getOrThrow())
-        Files.delete(downloaded)
+        Files.delete(checkedUpdaterTestPath(downloaded, root))
         downloaded.createDirectories().resolve("user-file").writeText("keep")
         downloads.deleteDownloadedUpdate(downloaded.toString())
         assertEquals("keep", downloaded.resolve("user-file").readText())
@@ -453,8 +453,8 @@ class UpdaterFixRoundTest {
     }
     private fun commands() = MacOsInstallCommands(
         attachDmg = { _, dir -> bundle(dir.resolve("NuvioRoid.app"), "1.1.40.1", "new"); Result.success(Unit) }, detachDmg = {},
-        copyApp = { a, b -> copyAppFixture(a, b); Result.success(Unit) }, clearQuarantine = { Result.success(Unit) },
-        moveToTrash = { from -> Files.move(from, root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app")); true }, launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = {},
+        copyApp = { a, b -> copyAppFixture(a, b, root); Result.success(Unit) }, clearQuarantine = { Result.success(Unit) },
+        moveToTrash = { from -> Files.move(checkedUpdaterTestPath(from, root), checkedUpdaterTestDestination(root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app"), root)); true }, launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = {},
     )
     private fun bundle(app: Path, version: String, marker: String): Path {
         val contents = app.resolve("Contents").createDirectories()

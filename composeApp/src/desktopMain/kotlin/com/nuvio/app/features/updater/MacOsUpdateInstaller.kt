@@ -962,9 +962,8 @@ internal object MacOsUpdateInstaller {
             }
         },
         scheduleExit = { beforeExit ->
-            UpdateInstallReservation.allowExit()
             runBlocking {
-                com.nuvio.app.core.storage.DesktopAccountDataLifecycle.executeConfirmedQuit {
+                com.nuvio.app.core.storage.DesktopAccountDataLifecycle.executeConfirmedQuit(forUpdateInstall = true) {
                     beforeExit()
                     javax.swing.SwingUtilities.invokeLater {
                         com.nuvio.app.performDesktopQuit(exitApplication = { exitProcess(0) })

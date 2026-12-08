@@ -168,7 +168,7 @@ class NuvioRoidUpdaterHardeningTest {
             createValidBundle(mount.resolve("NuvioRoid.app"), version = "0.1.36.3", marker = "new")
             Result.success(Unit)
         }).copy(copyApp = { source, destination ->
-            copyAppFixture(source, destination)
+            copyAppFixture(source, destination, tempDir)
             copies++
             if (copies == 2) destination.resolve("Contents/marker.txt").writeText("changed after extraction")
             Result.success(Unit)
@@ -269,7 +269,7 @@ class NuvioRoidUpdaterHardeningTest {
         val bundleDir = stagingDir.resolve("stage-1/NuvioRoid.app/Contents").createDirectories()
         Files.createSymbolicLink(bundleDir.resolve("Resources"), userDataDir)
 
-        MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(stagingDir)
+        cleanUpdaterTestFixture(stagingDir, tempDir)
 
         assertTrue(userFile.exists(), "Symlink target file outside staging must not be deleted")
         assertEquals("precious data", userFile.readText())
@@ -291,7 +291,7 @@ class NuvioRoidUpdaterHardeningTest {
             assertFalse(downloaded.exists(), "The updater-created image should be removed")
             assertTrue(Files.isSymbolicLink(stagedDir.resolve("linked")), "Unexpected wrapper content must be retained")
         } finally {
-            MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(stagedDir)
+            cleanUpdaterTestFixture(stagedDir, tempDir)
         }
     }
 
@@ -333,11 +333,11 @@ class NuvioRoidUpdaterHardeningTest {
                 createValidBundle(mountDir.resolve("NuvioRoid.app"), version = "0.1.36.3", marker = "new")
                 Result.success(Unit)
             },
-            detachDmg = { mountDir -> MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(mountDir) },
+            detachDmg = { mountDir -> cleanUpdaterTestFixture(mountDir, tempDir) },
             copyApp = { src, dest ->
                 copyAttempt += 1
                 if (copyAttempt == 1) {
-                    copyAppFixture(src, dest)
+                    copyAppFixture(src, dest, tempDir)
                     Result.success(Unit)
                 } else {
                     Result.failure(IllegalStateException("Simulated out of disk space during final copy"))
@@ -345,7 +345,7 @@ class NuvioRoidUpdaterHardeningTest {
             },
             clearQuarantine = { Result.success(Unit) },
             moveToTrash = { target ->
-                run { MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(target); true }
+                run { cleanUpdaterTestFixture(target, tempDir); true }
             },
             launchRelaunchHelper = { _, _, _ -> Result.success(Unit) },
             scheduleExit = {},
@@ -818,28 +818,31 @@ class NuvioRoidUpdaterHardeningTest {
         attachDmg: (Path, Path) -> Result<Unit> = { _, _ -> Result.success(Unit) },
     ): MacOsInstallCommands = MacOsInstallCommands(
         attachDmg = attachDmg,
-        detachDmg = { mountDir -> MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(mountDir) },
+        detachDmg = { mountDir -> cleanUpdaterTestFixture(mountDir, tempDir) },
         copyApp = { src, dest ->
-            copyAppFixture(src, dest)
+            copyAppFixture(src, dest, tempDir)
             Result.success(Unit)
         },
         clearQuarantine = { Result.success(Unit) },
-        moveToTrash = { target -> run { MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(target); true } },
+        moveToTrash = { target -> run { cleanUpdaterTestFixture(target, tempDir); true } },
         launchRelaunchHelper = { _, _, _ -> Result.success(Unit) },
         scheduleExit = {},
     )
 }
 
 /** Mirrors the bundle copy command, preserving executable bits and symbolic links. */
-internal fun copyAppFixture(source: Path, destination: Path) {
-    Files.walk(source).use { entries ->
+internal fun copyAppFixture(source: Path, destination: Path, root: Path) {
+    val checkedSource = checkedUpdaterTestPath(source, root)
+    val checkedDestination = checkedUpdaterTestDestination(destination, root)
+    Files.walk(checkedSource).use { entries ->
         entries.forEach { entry ->
-            val target = destination.resolve(source.relativize(entry))
-            if (Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            val target = checkedUpdaterTestDestination(checkedDestination.resolve(checkedSource.relativize(entry)), root)
+            val checkedEntry = checkedUpdaterTestPath(entry, root)
+            if (Files.isDirectory(checkedEntry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectories(target)
             } else {
                 Files.copy(
-                    entry,
+                    checkedEntry,
                     target,
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                     java.nio.file.StandardCopyOption.COPY_ATTRIBUTES,

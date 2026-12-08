@@ -45,7 +45,7 @@ class UpdaterNativeInstallTest {
         val commands = native.copy(
             attachDmg = { file, directory -> mount = directory; native.attachDmg(file, directory) },
             detachDmg = { directory -> native.detachDmg(directory); detachRan = true },
-            moveToTrash = { old -> Files.move(old, root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app")); true },
+            moveToTrash = { old -> Files.move(checkedUpdaterTestPath(old, root), checkedUpdaterTestDestination(root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app"), root)); true },
             launchRelaunchHelper = { _, _, _ -> Result.success(Unit) }, scheduleExit = { onConfirmedExit ->
                 assertFalse(cleanupRan, "The image stays until quit is confirmed")
                 assertTrue(Files.exists(ownedImage))
@@ -69,7 +69,7 @@ class UpdaterNativeInstallTest {
         assertFalse(Files.exists(mount))
         assertEquals("new", installed.resolve("Contents/Resources/marker").readText())
         assertFalse(Files.exists(root.resolve("trash")))
-        val recovery = Files.walk(stage).use { files -> files.filter { it.fileName.toString() == "recovery-location" }.findFirst().orElseThrow() }
+        val recovery = Files.walk(checkedUpdaterTestPath(stage, root)).use { files -> files.filter { it.fileName.toString() == "recovery-location" }.findFirst().orElseThrow() }
         assertEquals("old", Path.of(Files.readString(recovery)).resolve("Contents/Resources/marker").readText())
     }
 
@@ -85,7 +85,7 @@ class UpdaterNativeInstallTest {
         var attempts = 0
         val native = MacOsUpdateInstaller.defaultCommands()
         val commands = native.copy(
-            moveToTrash = { old -> Files.move(old, root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app")); true },
+            moveToTrash = { old -> Files.move(checkedUpdaterTestPath(old, root), checkedUpdaterTestDestination(root.resolve("trash").createDirectories().resolve("${System.nanoTime()}.app"), root)); true },
             launchRelaunchHelper = { _, _, _ -> Result.success(Unit) },
             scheduleExit = { onConfirmedExit ->
                 assertTrue(Files.exists(ownedImage), "The image stays while quit can still fail")
@@ -144,16 +144,57 @@ class UpdaterNativeInstallTest {
         assertFalse(Files.exists(item))
     }
 
+    @Test fun `Trash cleanup rejects dot traversal and aliases using only a fake Trash`() {
+        val trash = root.resolve("fake-trash").createDirectories().toRealPath()
+        val child = trash.resolve("child").createDirectories()
+        val outside = root.resolve("keep").apply { writeText("keep") }
+        val alias = trash.resolve("escape")
+        Files.createSymbolicLink(alias, root)
+        for (path in listOf(Path.of(""), Path.of("."), Path.of(".."), trash,
+            trash.resolve("."), trash.resolve(".."), child.resolve("../.."),
+            child.resolve("../../keep"), alias.resolve("keep"))) {
+            val removed = mutableListOf<Path>()
+            cleanTrashedFixture(path, trash) { removed.add(it) }
+            assertTrue(removed.isEmpty(), "Unsafe cleanup: $path")
+        }
+        assertEquals("keep", outside.readText())
+    }
+
+    @Test fun `Trash cleanup resolves the item and passes only its canonical path without following its final link`() {
+        val trash = root.resolve("fake-trash").createDirectories().toRealPath()
+        val outside = root.resolve("outside").createDirectories()
+        outside.resolve("keep").writeText("keep")
+        val item = trash.resolve("fixture.app").createDirectories()
+        val nested = trash.resolve("nested").createDirectories()
+        val removed = mutableListOf<Path>()
+        cleanTrashedFixture(nested.resolve("../fixture.app"), trash) { removed.add(it) }
+        assertEquals(listOf(item), removed)
+        val link = trash.resolve("fixture-link")
+        Files.createSymbolicLink(link, outside)
+        cleanTrashedFixture(link, trash)
+        assertFalse(Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        assertEquals("keep", outside.resolve("keep").readText())
+    }
+
+    @Test fun `missing fake Trash does not replace an earlier failure`() {
+        val original = IllegalStateException("original failure")
+        val result = runCatching {
+            try { throw original }
+            finally { cleanTrashedFixture(root.resolve("missing/item"), root.resolve("missing")) }
+        }
+        assertEquals(original, result.exceptionOrNull())
+    }
+
     private fun cleanTrashedFixture(
         trashed: Path,
-        trashRoot: Path = Path.of(System.getProperty("user.home"), ".Trash").toRealPath(),
+        trashRoot: Path? = null,
         remove: (Path) -> Unit = MacOsUpdateInstaller::deletePathWithoutFollowingSymlinks,
     ) {
-        if (trashed.toString().isNotEmpty() &&
-            runCatching { trashed.parent?.toRealPath() == trashRoot }.getOrDefault(false)
-        ) {
-            remove(trashed)
-        }
+        val item = runCatching {
+            checkedUpdaterTestPath(trashed,
+                trashRoot ?: Path.of(System.getProperty("user.home"), ".Trash"), directChild = true)
+        }.getOrNull() ?: return
+        remove(item)
     }
 
     @Test fun `real signature checks distinguish unsigned ad hoc and a broken seal`() {
@@ -309,13 +350,14 @@ class UpdaterNativeInstallTest {
             writeText("#!/bin/sh\n[ -d '${recovery}' ]\n")
             toFile().setExecutable(true)
         }
-        val testTrash = root.resolve("test-trash")
+        val checkedRecovery = checkedUpdaterTestPath(recovery, root)
+        val testTrash = checkedUpdaterTestDestination(root.resolve("test-trash"), root)
         val trash = root.resolve("trash-success.sh").apply {
-            writeText("#!/bin/sh\n/bin/mv \"\$1\" '${testTrash}'\n")
+            writeText("#!/bin/sh\n[ \"\$1\" = '$checkedRecovery' ] || exit 1\n/bin/mv \"\$1\" '$testTrash'\n")
             toFile().setExecutable(true)
         }
         val script = MacOsUpdateInstaller.buildRelaunchScript(
-            app, stage, 2_147_483_647, recoveryApp = recovery,
+            app, stage, 2_147_483_647, recoveryApp = checkedRecovery,
             commands = MacOsRelaunchCommands(open = listOf(open.toString()), trash = listOf(trash.toString()), notify = listOf("/usr/bin/true")),
         )
         val output = command("/bin/sh", "-c", script)
@@ -470,7 +512,7 @@ class UpdaterNativeInstallTest {
         Files.createFile(stage.resolve("ready"))
         val script = MacOsUpdateInstaller.buildRelaunchScript(app, stage, 2_147_483_647,
             commands = MacOsRelaunchCommands(open = listOf("/usr/bin/true"), notify = listOf("/usr/bin/true")))
-        Files.move(stage, root.resolve("original-stage"))
+        Files.move(checkedUpdaterTestPath(stage, root), checkedUpdaterTestDestination(root.resolve("original-stage"), root))
         stage.createDirectories().resolve("ready").writeText("replacement")
         stage.resolve("canary").writeText("keep")
         command("/bin/sh", "-c", script)

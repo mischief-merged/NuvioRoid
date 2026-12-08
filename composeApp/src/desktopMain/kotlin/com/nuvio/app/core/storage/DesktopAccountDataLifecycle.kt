@@ -813,18 +813,27 @@ internal object DesktopAccountDataLifecycle {
         waiter?.complete(Result.failure(error))
     }
 
-    internal suspend fun executeConfirmedQuit(onExitReady: () -> Unit): Result<Unit> {
-        if (com.nuvio.app.features.updater.UpdateInstallReservation.blocksQuit) return Result.failure(IllegalStateException(getString(nuvio.composeapp.generated.resources.Res.string.updates_installing)))
-        val alreadyCommitted = synchronized(stateLock) {
-            if (quitCommitted) {
-                true
+    internal suspend fun executeConfirmedQuit(
+        forUpdateInstall: Boolean = false,
+        onExitReady: () -> Unit,
+    ): Result<Unit> {
+        val reservation = com.nuvio.app.features.updater.UpdateInstallReservation
+        val admitted = synchronized(stateLock) {
+            if (quitCommitted && !forUpdateInstall) return Result.success(Unit)
+            if (quitCommitted || executingConfirmedQuit ||
+                (forUpdateInstall && (confirmedQuitScheduled || !reservation.isReserved)) ||
+                (!forUpdateInstall && reservation.blocksQuit)
+            ) {
+                false
             } else {
                 executingConfirmedQuit = true
                 confirmedQuitScheduled = false
-                false
+                // Hand the reservation to this quit only after it owns the decision.
+                if (forUpdateInstall) reservation.allowExit()
+                true
             }
         }
-        if (alreadyCommitted) return Result.success(Unit)
+        if (!admitted) return Result.failure(IllegalStateException(getString(nuvio.composeapp.generated.resources.Res.string.updates_installing)))
         var quitCompleted = false
         var stoppedDownloads: Set<String> = emptySet()
         var pendingWaiterToComplete: CompletableDeferred<Result<LifecycleQuitOutcome>>? = null
@@ -1037,6 +1046,8 @@ internal object DesktopAccountDataLifecycle {
                 runCatching { WatchProgressRepository.unfreezeActivePlayersAfterAbortedQuit() }
             }
             synchronized(stateLock) {
+                // A failed install keeps ordinary quits blocked through the caller's rollback.
+                if (forUpdateInstall) reservation.blockExit()
                 if (!quitCommitted) {
                     executingConfirmedQuit = false
                     confirmedQuitScheduled = false

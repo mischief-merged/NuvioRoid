@@ -56,7 +56,7 @@ class UpdaterDownloadCleanupTest {
     @Test fun `stale cleanup refuses linked wrappers replacement files and unknown siblings`() = runBlocking {
         val first = DesktopUpdateDownloads({ updates })
         val image = Path.of(first.downloadUpdateAsset(source.toString(), "image.dmg") { _, _ -> }.getOrThrow())
-        Files.move(image, root.resolve("moved.dmg"))
+        Files.move(checkedUpdaterTestPath(image, root), checkedUpdaterTestDestination(root.resolve("moved.dmg"), root))
         image.writeText("replacement bytes")
         val sibling = image.parent.resolve("user-file").apply { writeText("keep") }
         val linked = updates.resolve("download-linked")
@@ -98,7 +98,7 @@ class UpdaterDownloadCleanupTest {
     @Test fun `stale cleanup refuses linked parents and linked image files`() = runBlocking {
         val downloads = DesktopUpdateDownloads({ updates })
         val image = Path.of(downloads.downloadUpdateAsset(source.toString(), "image.dmg") { _, _ -> }.getOrThrow())
-        Files.delete(image)
+        Files.delete(checkedUpdaterTestPath(image, root))
         Files.createSymbolicLink(image, source)
         DesktopUpdateDownloads({ updates }, processAlive = { _, _ -> false }).cleanupStaleDownloads()
         assertTrue(Files.isSymbolicLink(image))

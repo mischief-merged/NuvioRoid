@@ -14,6 +14,13 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
+import com.nuvio.app.features.updater.MacOsUpdateInstaller
+import com.nuvio.app.features.updater.MacOsInstallCommands
+import com.nuvio.app.features.updater.NuvioRoidVersion
+import com.nuvio.app.features.updater.UpdateInstallReservation
+import com.nuvio.app.features.updater.copyAppFixture
+import com.nuvio.app.features.updater.checkedUpdaterTestPath
+import com.nuvio.app.features.updater.checkedUpdaterTestDestination
 import com.nuvio.app.AppEnvironment
 import com.nuvio.app.AppGate
 import com.nuvio.app.AppScreenTab
@@ -4501,6 +4508,197 @@ class DesktopAccountDataLifecycleTest {
         assertEquals("Bearer fresh-token", sentTokens.last())
         assertEquals(3, refreshes.get(), "An offline restore must keep the token expired until refresh succeeds")
         assertEquals("fresh-token", harness.sessionManager.loadSession()?.accessToken)
+    }
+
+    @Test
+    fun update_quit_keeps_the_reservation_until_it_owns_the_quit_lock(): Unit = runBlocking {
+        val harness = installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-update-lock"))
+        installDesktopLifecycle(harness)
+        val reservation = UpdateInstallReservation
+        val unregister = WatchProgressRepository.registerActivePlayerFlushHook { error("save blocked") }
+        val lock = DesktopAccountDataLifecycle::class.java.getDeclaredField("stateLock").apply { isAccessible = true }
+            .get(DesktopAccountDataLifecycle)
+        val outcome = AtomicReference<Result<Unit>>()
+        val worker = Thread {
+            outcome.set(runCatching { MacOsUpdateInstaller.defaultCommands().scheduleExit { error("must not exit") } })
+        }
+        assertTrue(reservation.tryAcquire())
+        var userQuitScheduled = false
+        var stillReserved = false
+        try {
+            synchronized(lock) {
+                worker.start()
+                val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+                while (worker.state != Thread.State.BLOCKED && worker.isAlive && System.nanoTime() < deadline) Thread.yield()
+                assertEquals(Thread.State.BLOCKED, worker.state, "The update is waiting at the quit decision lock")
+                stillReserved = reservation.blocksQuit
+                userQuitScheduled = DesktopAccountDataLifecycle.tryScheduleConfirmedQuit()
+            }
+            worker.join(10_000)
+            assertFalse(worker.isAlive)
+            assertTrue(outcome.get().isFailure)
+            assertTrue(stillReserved, "Cmd-Q cannot enter before the update owns the decision")
+            assertFalse(userQuitScheduled)
+        } finally {
+            worker.join(10_000)
+            unregister()
+            reservation.release()
+        }
+    }
+
+    @Test
+    fun update_quit_blocks_a_second_executor_and_reblocks_before_failure_returns(): Unit = runBlocking {
+        val harness = installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-update-failure"))
+        installDesktopLifecycle(harness)
+        val reservation = UpdateInstallReservation
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val flushes = AtomicInteger()
+        val unregister = WatchProgressRepository.registerActivePlayerFlushHook {
+            if (flushes.incrementAndGet() == 1) {
+                entered.countDown()
+                check(release.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            error("save blocked")
+        }
+        val outcome = AtomicReference<Result<Unit>>()
+        val worker = Thread {
+            outcome.set(runCatching { MacOsUpdateInstaller.defaultCommands().scheduleExit { error("must not exit") } })
+        }
+        assertTrue(reservation.tryAcquire())
+        try {
+            worker.start()
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            assertFalse(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+            val duplicate = DesktopAccountDataLifecycle.executeConfirmedQuit { error("second exit") }
+            assertTrue(duplicate.isFailure)
+            assertEquals(1, flushes.get(), "Only the owning quit may run the gates")
+            // The duplicate must be refused before it can change the first quit's state.
+            assertEquals(1L, release.count)
+            release.countDown()
+            worker.join(10_000)
+            assertFalse(worker.isAlive)
+            assertTrue(outcome.get().isFailure)
+            assertTrue(reservation.blocksQuit, "Failure must reblock before the installer starts rollback")
+            assertFalse(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+            assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit { error("rollback exit") }.isFailure)
+            reservation.release()
+            assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit(), "Quit can be retried after rollback releases the reservation")
+        } finally {
+            release.countDown()
+            worker.join(10_000)
+            unregister()
+            reservation.release()
+        }
+    }
+
+    @Test
+    fun update_quit_owns_cleanup_once_and_a_late_update_cannot_skip_it(): Unit = runBlocking {
+        val harness = installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-update-commit"))
+        installDesktopLifecycle(harness)
+        assertTrue(UpdateInstallReservation.tryAcquire())
+        val image = tempBase.resolve("verified.dmg")
+        Files.writeString(image, "verified")
+        var callbacks = 0
+        try {
+            assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit(forUpdateInstall = true) {
+                assertTrue(DesktopAccountDataLifecycle.isConfirmedQuitLatched())
+                assertFalse(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+                Files.delete(checkedUpdaterTestPath(image, tempBase))
+                callbacks++
+            }.isSuccess)
+            assertEquals(1, callbacks)
+            assertFalse(Files.exists(image))
+            assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit { callbacks++ }.isSuccess)
+            assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit(forUpdateInstall = true) { callbacks++ }.isFailure)
+            assertEquals(1, callbacks, "Neither a second update nor Cmd-Q may bypass the owning callback")
+        } finally { UpdateInstallReservation.release() }
+    }
+
+    @Test
+    fun update_quit_keeps_user_quit_blocked_at_every_install_and_rollback_step(): Unit = runBlocking {
+        val harness = installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-update-rollback"))
+        installDesktopLifecycle(harness)
+        val unregister = WatchProgressRepository.registerActivePlayerFlushHook { error("save blocked") }
+        val apps = tempBase.resolve("apps").createDirectories()
+        fun bundle(path: Path, version: String, marker: String): Path {
+            val contents = path.resolve("Contents").createDirectories()
+            val executable = contents.resolve("MacOS").createDirectories().resolve("NuvioRoid")
+            Files.writeString(executable, "#!/bin/sh\nexit 0\n")
+            executable.toFile().setExecutable(true)
+            Files.writeString(contents.resolve("marker"), marker)
+            Files.writeString(contents.resolve("Info.plist"), """<plist version="1.0"><dict>
+                <key>CFBundleIdentifier</key><string>io.github.mischiefmerged.nuvioroid</string>
+                <key>CFBundleExecutable</key><string>NuvioRoid</string>
+                <key>CFBundleShortVersionString</key><string>$version</string>
+                <key>CFBundleVersion</key><string>$version</string>
+                <key>NuvioRoidVersion</key><string>$version</string></dict></plist>""")
+            return path
+        }
+        val installed = bundle(apps.resolve("NuvioRoid.app"), "1.1.39.2", "old")
+        val image = tempBase.resolve("image.dmg")
+        Files.writeString(image, "verified fixture")
+        val native = MacOsUpdateInstaller.defaultCommands()
+        val checkpoints = mutableListOf<String>()
+        var stage: Path? = null
+        var swaps = 0
+        fun pressQuit(point: String) {
+            checkpoints += point
+            assertTrue(UpdateInstallReservation.blocksQuit, point)
+            assertFalse(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit(), point)
+        }
+        assertTrue(UpdateInstallReservation.tryAcquire())
+        try {
+            pressQuit("preparation")
+            val commands = MacOsInstallCommands(
+                attachDmg = { _, mount ->
+                    pressQuit("mount")
+                    bundle(mount.resolve("NuvioRoid.app"), "1.1.40.1", "new")
+                    Result.success(Unit)
+                },
+                detachDmg = {},
+                copyApp = { from, to -> copyAppFixture(from, to, tempBase); Result.success(Unit) },
+                clearQuarantine = { Result.success(Unit) }, moveToTrash = { error("unexpected Trash") },
+                swapApps = { from, to ->
+                    pressQuit(if (swaps++ == 0) "swap" else "rollback")
+                    if (swaps == 2) {
+                        assertFalse(Files.exists(stage!!.resolve("ready")), "The helper must be disarmed before rollback")
+                        assertEquals("new", Files.readString(installed.resolve("Contents/marker")))
+                    }
+                    native.swapApps(checkedUpdaterTestPath(from, tempBase), checkedUpdaterTestPath(to, tempBase))
+                },
+                moveApp = { from, to -> native.moveApp(checkedUpdaterTestPath(from, tempBase), checkedUpdaterTestDestination(to, tempBase)) },
+                launchRelaunchHelper = { _, directory, _ -> stage = checkedUpdaterTestPath(directory, tempBase); pressQuit("helper"); Result.success(Unit) },
+                scheduleExit = { beforeExit ->
+                    pressQuit("before decision")
+                    try { native.scheduleExit(beforeExit) }
+                    catch (failure: Throwable) {
+                        pressQuit("failed decision before installer catch")
+                        assertTrue(Files.exists(stage!!.resolve("ready")))
+                        assertTrue(Files.exists(image), "A refused quit keeps the verified image")
+                        throw failure
+                    }
+                },
+            )
+            val result = MacOsUpdateInstaller.installVerifiedArtifact(image, MacOsUpdateInstaller.computeSha256Hex(image), installed,
+                appSupportDir = rootDir, backupRootDir = tempBase.resolve("backups"), tempRoot = tempBase.resolve("stage").createDirectories(),
+                expectedVersion = NuvioRoidVersion.parse("1.1.40.1"), installedVersion = NuvioRoidVersion.parse("1.1.39.2"),
+                canCommitInstall = { pressQuit("commit check"); null }, commands = commands,
+                beforeExit = { error("A refused quit must not run image cleanup") })
+            assertTrue(result.isFailure)
+            assertEquals("old", Files.readString(installed.resolve("Contents/marker")))
+            assertTrue(Files.exists(image))
+            pressQuit("rollback finished before release")
+            assertTrue(checkpoints.containsAll(listOf("preparation", "mount", "commit check", "swap", "helper", "before decision", "failed decision before installer catch", "rollback", "rollback finished before release")), checkpoints.toString())
+            assertEquals(2, swaps)
+            UpdateInstallReservation.release()
+            unregister()
+            assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+            assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit {}.isSuccess, "Ordinary quit works after rollback finishes")
+        } finally {
+            unregister()
+            UpdateInstallReservation.release()
+        }
     }
 
     private fun seedAllAccountDataFiles(

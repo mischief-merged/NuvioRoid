@@ -194,7 +194,7 @@ class NuvioRoidUpdateFeedAndVersionTest {
             assertEquals(tempDir.resolve("NuvioRoid-0.1.37.1.dmg").toString(), parsedLocal.assetUrl)
             assertEquals("d".repeat(64), parsedLocal.expectedSha256)
         } finally {
-            tempDir.toFile().deleteRecursively()
+            MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(tempDir)
         }
     }
 

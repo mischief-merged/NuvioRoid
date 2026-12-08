@@ -57,7 +57,7 @@ class NuvioRoidSafeInstallAndGateTest {
     @AfterTest
     fun tearDown() {
         scope.cancel()
-        tempDir.toFile().deleteRecursively()
+        MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(tempDir)
     }
 
     @Test
@@ -127,11 +127,11 @@ class NuvioRoidSafeInstallAndGateTest {
             },
             detachDmg = { mountDir ->
                 steps += "detach"
-                MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(mountDir)
+                cleanUpdaterTestFixture(mountDir, tempDir)
             },
             copyApp = { src, dest ->
                 steps += "copy:${dest.fileName}"
-                copyAppFixture(src, dest)
+                copyAppFixture(src, dest, tempDir)
                 Result.success(Unit)
             },
             clearQuarantine = { path ->
@@ -140,8 +140,8 @@ class NuvioRoidSafeInstallAndGateTest {
             },
             moveToTrash = { target ->
                 steps += "trash:${target.fileName}"
-                copyAppFixture(target, trashDir.resolve(target.fileName.toString()))
-                run { MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(target); true }
+                copyAppFixture(target, trashDir.resolve(target.fileName.toString()), tempDir)
+                run { cleanUpdaterTestFixture(target, tempDir); true }
             },
             launchRelaunchHelper = { app, stage, pid ->
                 steps += "relaunch:${app.fileName}:$pid"
@@ -191,9 +191,9 @@ class NuvioRoidSafeInstallAndGateTest {
                 createFakeAppBundle(mountDir.resolve("NuvioRoid.app"), versionMarker = "new")
                 Result.success(Unit)
             },
-            detachDmg = { mountDir -> MacOsUpdateInstaller.deletePathWithoutFollowingSymlinks(mountDir) },
+            detachDmg = { mountDir -> cleanUpdaterTestFixture(mountDir, tempDir) },
             copyApp = { src, dest ->
-                copyAppFixture(src, dest)
+                copyAppFixture(src, dest, tempDir)
                 Result.success(Unit)
             },
             clearQuarantine = { Result.success(Unit) },
