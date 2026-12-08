@@ -43,6 +43,22 @@ class FinishDownloadTimeTest {
     }
 
     @Test
+    fun progress_synced_as_a_percentage_is_subtracted() {
+        val synced = progress(0, 0).copy(progressPercent = 75f)
+        val state = WatchProgressUiState(entries = listOf(synced))
+        assertEquals(15 * minute, remainingDownloadTimeMs(item, state, 60 * minute, null))
+        assertEquals(30 * minute, remainingDownloadTimeMs(item, state, null, 120))
+    }
+
+    @Test
+    fun a_watched_title_has_its_whole_length_left() {
+        val nearTheEnd = WatchProgressUiState(entries = listOf(progress(115 * minute, 120 * minute)))
+        assertEquals(120 * minute, remainingDownloadTimeMs(item, nearTheEnd, 120 * minute, null))
+        val marked = WatchProgressUiState(entries = listOf(progress(10 * minute, 120 * minute).copy(isCompleted = true)))
+        assertEquals(120 * minute, remainingDownloadTimeMs(item, marked, null, 120))
+    }
+
+    @Test
     fun progress_from_another_episode_is_not_subtracted() {
         val episode = item.copy(parentMetaId = "show", videoId = "show:1:2", seasonNumber = 1, episodeNumber = 2)
         val other = progress(20 * minute, 100 * minute).copy(parentMetaId = "show", videoId = "show:1:1", seasonNumber = 1, episodeNumber = 1)
