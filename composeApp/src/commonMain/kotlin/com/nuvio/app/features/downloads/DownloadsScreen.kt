@@ -204,10 +204,11 @@ internal fun DownloadsScreenContent(
     var finishMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
     val finishEnabled = finishMinutes != null
     val completedForTime = uiState.completedItems
-    val localDurations by androidx.compose.runtime.key(completedForTime, finishEnabled, finishDurations) {
-        produceState<Map<String, Long?>>(emptyMap()) {
-            if (finishEnabled) value = finishDurations(completedForTime)
-        }
+    // The lengths read so far stay on screen while a changed list is read again, so a download
+    // finishing or being removed does not flash every other row to an unknown length.
+    var localDurations by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
+    LaunchedEffect(completedForTime, finishEnabled, finishDurations) {
+        localDurations = if (finishEnabled) finishDurations(completedForTime) else emptyMap()
     }
     val remainingById = remember(completedForTime, watchProgressState, localDurations, finishEnabled) {
         if (!finishEnabled) emptyMap() else completedForTime.associate { item ->
@@ -457,10 +458,13 @@ internal fun DownloadsScreenContent(
         val limit = finishMinutes
         if (limit == null) showGroups else {
             val fitting = showGroups.map { (season, entries) -> season to entries.filter {
-                it.status != DownloadStatus.Completed || remainingById[it.id]?.let { time -> time <= limit * 60_000L } == true
+                // A finished download with an unsuitable file is not something to watch: it stays in
+                // its season like an unfinished one and is never grouped as an unknown length.
+                it.status != DownloadStatus.Completed || it.isPlaceholder ||
+                    remainingById[it.id]?.let { time -> time <= limit * 60_000L } == true
             } }.filter { it.second.isNotEmpty() }
             val unknown = showGroups.map { (season, entries) -> season to entries.filter {
-                it.status == DownloadStatus.Completed && remainingById[it.id] == null
+                it.status == DownloadStatus.Completed && !it.isPlaceholder && remainingById[it.id] == null
             } }.filter { it.second.isNotEmpty() }
             fitting + unknown
         }
@@ -1575,7 +1579,7 @@ private fun DownloadRow(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
-                    if (clock.finishEnabled && item.status == DownloadStatus.Completed) {
+                    if (clock.finishEnabled && item.status == DownloadStatus.Completed && !item.isPlaceholder) {
                         FinishTimeLabel(clock.remainingById[item.id])
                     }
                     DownloadSizeNotice(item, clock.profileId)

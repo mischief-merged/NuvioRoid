@@ -259,6 +259,24 @@ class DownloadsScreenTest {
     }
 
     @Test
+    fun finish_within_gives_no_length_to_a_download_with_an_unsuitable_file() {
+        show(
+            stored("short", "Completed", title = "Short film", season = null, extra = ",\"knownRuntimeMinutes\":30"),
+            stored(
+                "fake", "Completed", title = "Not the film", season = null,
+                extra = ",\"localFileUri\":\"file:/fake.mkv\",\"framesCheck\":\"NotTheRealVideo\"",
+            ),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Finish within").performClick()
+        compose.onNodeWithText("30 minutes").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Short film").assertExists()
+        compose.onNodeWithText("Not the film").assertExists()
+        compose.onAllNodesWithText("Length unknown").assertCountEquals(0)
+    }
+
+    @Test
     fun finish_within_checks_the_next_episode_instead_of_any_short_episode() {
         show(
             stored("first", "Completed", title = "Series", season = 1, episode = 1, extra = ",\"knownRuntimeMinutes\":121"),
