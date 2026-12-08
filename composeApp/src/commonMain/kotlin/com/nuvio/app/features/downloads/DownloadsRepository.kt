@@ -302,6 +302,18 @@ object DownloadsRepository {
     /** Runs [block] inside the state lock. Tests only: proves what must not need it. */
     internal fun holdStateLockForTest(block: () -> Unit) = synchronized(stateLock) { block() }
 
+    /** Whether transfers, file checks, or companion saves are still running. */
+    fun hasActiveOrFinishingDownloads(): Boolean {
+        val transfersBusy = synchronized(stateLock) {
+            activeTransfers.isNotEmpty() || checkingTransfers.isNotEmpty() ||
+                pendingFinishedRecords.isNotEmpty() ||
+                _uiState.value.items.any { it.status == DownloadStatus.Downloading }
+        }
+        return transfersBusy || companions().hasActiveSaves.value
+    }
+
+    internal fun activeCompanionSavesFlow(): StateFlow<Boolean> = companions().hasActiveSaves
+
     internal var progressScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var progressJob: Job? = null
     private val progressWrites = Mutex()
@@ -2115,6 +2127,16 @@ object DownloadsRepository {
         }
 
     private fun startDownload(requested: DownloadItem, attempt: Int = 1): Unit = synchronized(stateLock) {
+        if (com.nuvio.app.features.updater.UpdateInstallReservation.isReserved) {
+            checkScope.launch {
+                com.nuvio.app.features.updater.UpdateInstallReservation.awaitRelease()
+                synchronized(stateLock) {
+                    _uiState.value.items.firstOrNull { it.id == requested.id && it.status == DownloadStatus.Downloading }
+                        ?.let { startDownload(it, attempt) }
+                }
+            }
+            return
+        }
         // Any restart, including "Try source again", must not write a partial that an announced-size
         // rejection still has to move. The copy taken at rejection keeps that file.
         val item = requested.withoutPendingRejectedPartial().also { next ->

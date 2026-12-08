@@ -138,6 +138,11 @@ fun main(args: Array<String>) {
     }
 
     application {
+        LaunchedEffect(Unit) {
+            if (DesktopHostOs.current == DesktopHostOs.MACOS) withContext(Dispatchers.IO) {
+                com.nuvio.app.features.updater.cleanupStaleDesktopUpdateDownloads()
+            }
+        }
         DisposableEffect(Unit) {
             val watchdog = com.nuvio.app.core.memory.HeapWatchdog()
             onDispose { watchdog.close() }

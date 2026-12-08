@@ -34,6 +34,12 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
     abstract val localPropertiesFile: RegularFileProperty
 
     @get:Input
+    abstract val updateFeedLocation: Property<String>
+
+    @get:InputFile
+    abstract val releaseNotesFile: RegularFileProperty
+
+    @get:Input
     abstract val appVersionName: Property<String>
 
     @get:Input
@@ -238,6 +244,27 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
                 |    const val SUPPORTERS_WALL_URL = "${props.getProperty("SUPPORTERS_WALL_URL", "https://nuvio.tv/api/supporters/wall")}"
                 |    const val DONATIONS_BASE_URL = "${props.getProperty("DONATIONS_BASE_URL", "")}" 
                 |    const val DONATIONS_DONATE_URL = "${props.getProperty("DONATIONS_DONATE_URL", "")}" 
+                |}
+                """.trimMargin()
+            )
+        }
+
+        fun escapedLiteral(text: String): String = text
+            .replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
+            .replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+        val bundledChanges = releaseNotesFile.get().asFile.readText().chunked(8192)
+            .joinToString(", ") { "\"${escapedLiteral(it)}\"" }
+        val rawUpdateFeed = updateFeedLocation.get().trim()
+        val escapedUpdateFeed = escapedLiteral(rawUpdateFeed)
+        outDir.resolve("com/nuvio/app/features/updater").apply {
+            mkdirs()
+            resolve("NuvioRoidUpdateConfig.kt").writeText(
+                """
+                |package com.nuvio.app.features.updater
+                |
+                |object NuvioRoidUpdateConfig {
+                |    const val FEED_LOCATION = "$escapedUpdateFeed"
+                |    val BUNDLED_CHANGES = listOf($bundledChanges).joinToString("")
                 |}
                 """.trimMargin()
             )
@@ -560,6 +587,8 @@ fun runtimeConfigBoolean(key: String, default: Boolean): Boolean =
 val generateRuntimeConfigs = tasks.register<GenerateRuntimeConfigsTask>("generateRuntimeConfigs") {
     outputDir.set(generatedRuntimeConfigDir)
     localPropertiesFile.set(rootProject.layout.projectDirectory.file("local.properties"))
+    releaseNotesFile.set(rootProject.layout.projectDirectory.file("CHANGELOG.md"))
+    updateFeedLocation.set(providers.gradleProperty("nuvioroid.updateFeed").orElse(runtimeConfigValue("NUVIOROID_UPDATE_FEED")))
     appVersionName.set(releaseAppVersionName)
     appVersionCode.set(releaseAppVersionCode)
     desktopAppVersionName.set(desktopReleaseVersionName)

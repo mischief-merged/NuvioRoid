@@ -133,6 +133,7 @@ private fun SettingsPage.isEnabledByPolicy(): Boolean =
         SettingsPage.PlaybackP2p -> P2pSettingsRepository.isVisible
         SettingsPage.PlaybackBuffer -> !isIos && !isDesktop
         SettingsPage.Notifications -> AppFeaturePolicy.notificationsEnabled
+        SettingsPage.ReleaseNotes -> AppFeaturePolicy.inAppUpdaterEnabled && com.nuvio.app.features.updater.AppUpdaterPlatform.usesForkUpdateFeed
         else -> true
     }
 
@@ -172,6 +173,7 @@ fun SettingsScreen(
     onCollectionsClick: () -> Unit = {},
     onWatchPartyClick: () -> Unit = {},
 ) {
+
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
     ) {
@@ -571,6 +573,8 @@ private fun MobileSettingsScreen(
     onCollectionsClick: () -> Unit = {},
     onWatchPartyClick: () -> Unit = {},
 ) {
+    val updateReleaseHistory by com.nuvio.app.features.updater.LocalReleaseNotesHistory.history.collectAsStateWithLifecycle()
+
     val saveableStateHolder = rememberSaveableStateHolder()
     saveableStateHolder.SaveableStateProvider(page.name) {
         var settingsSearchQuery by rememberSaveable { mutableStateOf("") }
@@ -685,6 +689,7 @@ private fun MobileSettingsScreen(
                             onSwitchProfileClick = onSwitchProfile,
                             onWatchPartyClick = watchPartyRowClick,
                             showNotificationsEntry = AppFeaturePolicy.notificationsEnabled,
+                            onCheckForUpdatesClick = onCheckForUpdatesClick,
                         )
                     }
                 }
@@ -761,6 +766,10 @@ private fun MobileSettingsScreen(
                 SettingsPage.Notifications -> notificationsSettingsContent(
                     isTablet = false,
                     uiState = episodeReleaseNotificationsUiState,
+                )
+                SettingsPage.ReleaseNotes -> releaseNotesSettingsContent(
+                    entries = updateReleaseHistory,
+                    isTablet = false,
                 )
                 SettingsPage.ContinueWatching -> continueWatchingSettingsContent(
                     isTablet = false,
@@ -927,6 +936,8 @@ private fun TabletSettingsScreen(
     onCollectionsClick: () -> Unit = {},
     onWatchPartyClick: () -> Unit = {},
 ) {
+    val updateReleaseHistory by com.nuvio.app.features.updater.LocalReleaseNotesHistory.history.collectAsStateWithLifecycle()
+
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.Look.name) }
     val activeCategory = settingsCategoryForName(selectedCategory)
     val statusBarPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -1117,6 +1128,7 @@ private fun TabletSettingsScreen(
                                     onWatchPartyClick = watchPartyRowClick,
                                     showNotificationsEntry = AppFeaturePolicy.notificationsEnabled,
                                     category = activeCategory,
+                                    onCheckForUpdatesClick = onCheckForUpdatesClick,
                                 )
                             }
                         }
@@ -1193,6 +1205,10 @@ private fun TabletSettingsScreen(
                         SettingsPage.Notifications -> notificationsSettingsContent(
                             isTablet = true,
                             uiState = episodeReleaseNotificationsUiState,
+                        )
+                        SettingsPage.ReleaseNotes -> releaseNotesSettingsContent(
+                    entries = updateReleaseHistory,
+                            isTablet = true,
                         )
                         SettingsPage.ContinueWatching -> continueWatchingSettingsContent(
                             isTablet = true,

@@ -213,6 +213,7 @@ internal class PlayerSessionController(
      * so a subtitle or skip-segment lookup that is still running must not open afterwards.
      */
     fun beginExternalPlayback(launch: PlayerLaunch): Long = synchronized(externalPlaybackLock) {
+        if (!com.nuvio.app.features.updater.UpdateInstallReservation.beginActivity { ActivePlayerSessionRegistry.setActive(true) }) return@synchronized -1L
         val token = ++externalPlaybackToken
         pendingExternalPlayback = launch
         ActivePlayerSessionRegistry.setActive(true)
@@ -266,6 +267,10 @@ internal class PlayerSessionController(
         initialFullscreen: Boolean = false,
     ): ActivePlayerSession {
         cancelPendingExternalPlayback()
+        if (!com.nuvio.app.features.updater.UpdateInstallReservation.beginActivity { ActivePlayerSessionRegistry.setActive(true) }) {
+            // This request has not started playback. It may be retried after the update stops.
+            return ActivePlayerSession(launchId, launch, PlayerPresentationMode.Full, initialFullscreen)
+        }
         val session = ActivePlayerSession(
             launchId = launchId,
             launch = launch,

@@ -25,6 +25,7 @@ import com.nuvio.app.quitDecision
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,10 +50,13 @@ import nuvio.composeapp.generated.resources.account_start_fresh_unresolved_moves
 import nuvio.composeapp.generated.resources.auth_account_owner_conflict
 import nuvio.composeapp.generated.resources.auth_account_owner_mismatch
 import nuvio.composeapp.generated.resources.auth_closing_for_account_change
+import nuvio.composeapp.generated.resources.updates_installing
 import nuvio.composeapp.generated.resources.quit_blocked_title
+import nuvio.composeapp.generated.resources.quit_already_in_progress_message
 import nuvio.composeapp.generated.resources.quit_downloads_finishing_message
 import nuvio.composeapp.generated.resources.quit_save_progress_failed_message
 import nuvio.composeapp.generated.resources.quit_save_progress_failed_title
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -169,6 +173,8 @@ internal object DesktopAccountDataLifecycle {
         "A download is still being checked and saved to disk, so the app stayed open. Wait a moment and try quitting again."
     private const val FallbackConflictMessage =
         "The saved sign-in and profile records on this Mac name different accounts. Choose Start fresh before signing in."
+    private const val FallbackInstallingUpdateMessage = "Installing update…"
+    private const val FallbackQuitAlreadyInProgressMessage = "The app is already closing. Wait a moment."
     private const val FallbackClosingForTransitionMessage =
         "The app is closing to finish an account change. Wait for it to close or cancel quitting first."
 
@@ -254,8 +260,8 @@ internal object DesktopAccountDataLifecycle {
             startFreshInternal(allowCancel = true)
     }
 
-    private fun isTransitionQuitPendingLocked(): Boolean =
-        quitCommitted ||
+    private fun isTransitionQuitPendingLocked(includeUpdate: Boolean = true): Boolean =
+        (includeUpdate && com.nuvio.app.features.updater.UpdateInstallReservation.isReserved) || quitCommitted ||
             transitionExitCommitted ||
             executingConfirmedQuit ||
             confirmedQuitScheduled ||
@@ -347,8 +353,20 @@ internal object DesktopAccountDataLifecycle {
         orphanedWaiter?.complete(Result.success(LifecycleQuitOutcome.Cancelled))
     }
 
+    internal var beforeConfirmedQuitForTest: suspend () -> Unit = {}
+
+    internal fun canStartUpdate(): Boolean = synchronized(stateLock) { !isTransitionQuitPendingLocked(includeUpdate = false) }
+
+    internal fun tryReserveUpdateInstall(): Result<Unit> = synchronized(stateLock) {
+        when {
+            isTransitionQuitPendingLocked(includeUpdate = false) -> Result.failure(IllegalStateException("quit-in-progress"))
+            !com.nuvio.app.features.updater.UpdateInstallReservation.tryAcquire() -> Result.failure(IllegalStateException("install-busy"))
+            else -> Result.success(Unit)
+        }
+    }
+
     internal fun tryScheduleConfirmedQuit(): Boolean = synchronized(stateLock) {
-        if (quitCommitted || executingConfirmedQuit || confirmedQuitScheduled) {
+        if (com.nuvio.app.features.updater.UpdateInstallReservation.blocksQuit || quitCommitted || executingConfirmedQuit || confirmedQuitScheduled) {
             false
         } else {
             confirmedQuitScheduled = true
@@ -810,17 +828,39 @@ internal object DesktopAccountDataLifecycle {
         waiter?.complete(Result.failure(error))
     }
 
-    internal suspend fun executeConfirmedQuit(onExitReady: () -> Unit): Result<Unit> {
-        val alreadyCommitted = synchronized(stateLock) {
-            if (quitCommitted) {
-                true
+    internal suspend fun executeConfirmedQuit(
+        forUpdateInstall: Boolean = false,
+        onExitReady: () -> Unit,
+    ): Result<Unit> {
+        beforeConfirmedQuitForTest()
+        val reservation = com.nuvio.app.features.updater.UpdateInstallReservation
+        var abortRefusedOrdinaryQuit = false
+        var installingUpdate = false
+        val admitted = synchronized(stateLock) {
+            if (quitCommitted && !forUpdateInstall) return Result.success(Unit)
+            if (quitCommitted || executingConfirmedQuit ||
+                (forUpdateInstall && (confirmedQuitScheduled || !reservation.isReserved)) ||
+                (!forUpdateInstall && reservation.blocksQuit)
+            ) {
+                installingUpdate = reservation.isReserved
+                if (!forUpdateInstall && !executingConfirmedQuit && !quitCommitted) {
+                    // Own abort cleanup until its pending transition and waiter have been released.
+                    executingConfirmedQuit = true
+                    confirmedQuitScheduled = false
+                    abortRefusedOrdinaryQuit = true
+                }
+                false
             } else {
                 executingConfirmedQuit = true
                 confirmedQuitScheduled = false
-                false
+                // Hand the reservation to this quit only after it owns the decision.
+                if (forUpdateInstall) reservation.allowExit()
+                true
             }
         }
-        if (alreadyCommitted) return Result.success(Unit)
+        if (!admitted && !abortRefusedOrdinaryQuit) {
+            return Result.failure(IllegalStateException(quitRefusalMessageAsync(installingUpdate)))
+        }
         var quitCompleted = false
         var stoppedDownloads: Set<String> = emptySet()
         var pendingWaiterToComplete: CompletableDeferred<Result<LifecycleQuitOutcome>>? = null
@@ -836,9 +876,27 @@ internal object DesktopAccountDataLifecycle {
                 rootDirProvider() to currentWaiter
             }
 
+        if (!admitted) {
+            return withContext(NonCancellable + Dispatchers.IO) {
+                val failure = IllegalStateException(quitRefusalMessageAsync(installingUpdate))
+                val (abortedRoot, waiter) = takeAbortedWaiterAndClearPending()
+                try {
+                    retireTransitionJournalFromRoot(abortedRoot)
+                    Result.failure(failure)
+                } finally {
+                    synchronized(stateLock) {
+                        executingConfirmedQuit = false
+                        confirmedQuitScheduled = false
+                    }
+                    waiter?.complete(Result.failure(failure))
+                }
+            }
+        }
+
         try {
             _quitError.value = null
             _quitErrorTitle.value = null
+            com.nuvio.app.features.updater.UpdatePreferences.shared.awaitPersistence()
 
             // 1. Stop producers before collecting and draining final local saves (off the UI thread).
             val transferStop = try {
@@ -1032,6 +1090,8 @@ internal object DesktopAccountDataLifecycle {
                 runCatching { WatchProgressRepository.unfreezeActivePlayersAfterAbortedQuit() }
             }
             synchronized(stateLock) {
+                // A failed install keeps ordinary quits blocked through the caller's rollback.
+                if (forUpdateInstall) reservation.blockExit()
                 if (!quitCommitted) {
                     executingConfirmedQuit = false
                     confirmedQuitScheduled = false
@@ -1365,6 +1425,13 @@ internal object DesktopAccountDataLifecycle {
         runBlocking { getString(Res.string.account_owner_record_unreadable) }
     }.getOrDefault(FallbackUnreadableMessage)
 
+    internal suspend fun quitRefusalMessageAsync(
+        installingUpdate: Boolean,
+        lookup: suspend (StringResource) -> String = { getString(it) },
+    ): String = runCatching {
+        lookup(if (installingUpdate) Res.string.updates_installing else Res.string.quit_already_in_progress_message)
+    }.getOrDefault(if (installingUpdate) FallbackInstallingUpdateMessage else FallbackQuitAlreadyInProgressMessage)
+
     private suspend fun unreadableRecordMessageAsync(): String = runCatching {
         getString(Res.string.account_owner_record_unreadable)
     }.getOrDefault(FallbackUnreadableMessage)
@@ -1416,6 +1483,7 @@ internal object DesktopAccountDataLifecycle {
     fun resetForTest() {
         val orphanedWaiter = synchronized(stateLock) {
             onArchiveStep = {}
+            beforeConfirmedQuitForTest = {}
             syncDirectory = ::defaultSyncDirectory
             moveCleanCheck = DesktopDownloads::recoverAndVerifyMoveStateClean
             confirmQuitWithActiveDownloadsForTest = { true }
