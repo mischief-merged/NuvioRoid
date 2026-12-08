@@ -2392,6 +2392,7 @@
         <item quantity="one">%1$d download is in progress. It will pause and resume next time you open Nuvio.</item>
         <item quantity="other">%1$d downloads are in progress. They will pause and resume next time you open Nuvio.</item>
     </plurals>
+    <string name="quit_already_in_progress_message">The app is already closing. Wait a moment.</string>
     <string name="quit_downloads_quit">Quit</string>
     <string name="quit_downloads_keep_open">Keep downloading</string>
     <string name="quit_downloads_background_message">Download checks and source searches will stop until you open NuvioRoid again.</string>

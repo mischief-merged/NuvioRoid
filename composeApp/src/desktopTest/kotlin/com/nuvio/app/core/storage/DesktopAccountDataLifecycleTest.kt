@@ -14,6 +14,8 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
+import com.nuvio.app.features.updater.AppUpdaterPlatform
+import com.nuvio.app.features.updater.afterInstallReservationAttemptForTest
 import com.nuvio.app.features.updater.MacOsUpdateInstaller
 import com.nuvio.app.features.updater.MacOsInstallCommands
 import com.nuvio.app.features.updater.NuvioRoidVersion
@@ -163,6 +165,8 @@ class DesktopAccountDataLifecycleTest {
         WatchProgressRepository.resetForTest()
         DesktopDownloads.resetForTest()
         DesktopAccountDataLifecycle.resetForTest()
+        afterInstallReservationAttemptForTest = {}
+        UpdateInstallReservation.release()
         SupabaseProvider.resetForTest()
         DesktopStorage.setRootDirForTest(rootDir, cacheDir)
         ServerConfigurationRepository.saveCustom(
@@ -204,6 +208,8 @@ class DesktopAccountDataLifecycleTest {
         WatchProgressRepository.resetForTest()
         DesktopDownloads.resetForTest()
         DesktopAccountDataLifecycle.resetForTest()
+        afterInstallReservationAttemptForTest = {}
+        UpdateInstallReservation.release()
         SupabaseProvider.resetForTest()
         ServerConfigurationRepository.useOfficial()
         ServerConnectionController.resetDiscovery()
@@ -760,6 +766,8 @@ class DesktopAccountDataLifecycleTest {
         AuthRepository.resetForTest()
         ProfileRepository.clearInMemory()
         DesktopAccountDataLifecycle.resetForTest()
+        afterInstallReservationAttemptForTest = {}
+        UpdateInstallReservation.release()
         SupabaseProvider.resetForTest()
         DesktopStorage.setRootDirForTest(rootNo, cacheDir)
         ServerConfigurationRepository.saveCustom(
@@ -850,6 +858,8 @@ class DesktopAccountDataLifecycleTest {
         // 2. Conflicting saved session (user-a) vs profile payload (user-b) -> stamps Conflicted, preserves saved session, refuses ALL sign-ins without offering adoption, and recovers via Start fresh.
         AuthRepository.resetForTest()
         DesktopAccountDataLifecycle.resetForTest()
+        afterInstallReservationAttemptForTest = {}
+        UpdateInstallReservation.release()
         SupabaseProvider.resetForTest()
         val rootConflict = tempBase.resolve("data-conflict").also { it.createDirectories() }
         DesktopStorage.setRootDirForTest(rootConflict, cacheDir)
@@ -895,6 +905,8 @@ class DesktopAccountDataLifecycleTest {
         //    rejects other accounts as Mismatch, does not silently adopt on the switched server, and preserves any stored session while AskAdoption is open.
         AuthRepository.resetForTest()
         DesktopAccountDataLifecycle.resetForTest()
+        afterInstallReservationAttemptForTest = {}
+        UpdateInstallReservation.release()
         SupabaseProvider.resetForTest()
         val rootProfileOnly = tempBase.resolve("data-profile-only").also { it.createDirectories() }
         DesktopStorage.setRootDirForTest(rootProfileOnly, cacheDir)
@@ -959,6 +971,8 @@ class DesktopAccountDataLifecycleTest {
         AuthRepository.resetForTest()
         WatchProgressRepository.resetForTest()
         DesktopAccountDataLifecycle.resetForTest()
+        afterInstallReservationAttemptForTest = {}
+        UpdateInstallReservation.release()
         SupabaseProvider.resetForTest()
         val rootAuthOnly = tempBase.resolve("data-auth-only").also { it.createDirectories() }
         DesktopStorage.setRootDirForTest(rootAuthOnly, cacheDir)
@@ -2271,6 +2285,8 @@ class DesktopAccountDataLifecycleTest {
         AuthRepository.resetForTest()
         ProfileRepository.clearInMemory()
         DesktopAccountDataLifecycle.resetForTest()
+        afterInstallReservationAttemptForTest = {}
+        UpdateInstallReservation.release()
         SupabaseProvider.resetForTest()
         DesktopStorage.setRootDirForTest(crashRoot, cacheDir)
         ServerConfigurationRepository.saveCustom(
@@ -3459,6 +3475,8 @@ class DesktopAccountDataLifecycleTest {
         AuthRepository.resetForTest()
         WatchProgressRepository.resetForTest()
         DesktopAccountDataLifecycle.resetForTest()
+        afterInstallReservationAttemptForTest = {}
+        UpdateInstallReservation.release()
         SupabaseProvider.resetForTest()
         val serverRoot = tempBase.resolve("server-save-fail-root").also { it.createDirectories() }
         DesktopStorage.setRootDirForTest(serverRoot, cacheDir)
@@ -4510,6 +4528,342 @@ class DesktopAccountDataLifecycleTest {
         assertEquals("fresh-token", harness.sessionManager.loadSession()?.accessToken)
     }
 
+    private suspend fun prepareQuitInstall(): AtomicInteger = installDesktopLifecycle(
+        installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-quit-install")),
+    )
+
+    private suspend fun attemptQuitInstall(ensureCanCommit: () -> Unit = { error("stop before reading an image") }): Result<Unit> =
+        AppUpdaterPlatform.installVerifiedUpdate(
+            path = tempBase.resolve("unused.dmg").toString(), expectedSha256 = null,
+            expectedVersion = "1.1.40.1", ensureCanCommitInstall = ensureCanCommit,
+        )
+
+    private fun quitInstallField(name: String): Any? = DesktopAccountDataLifecycle::class.java
+        .getDeclaredField(name).apply { isAccessible = true }.get(DesktopAccountDataLifecycle)
+
+    private fun assertQuitInstallIdle() {
+        val lock = requireNotNull(quitInstallField("stateLock"))
+        synchronized(lock) {
+            listOf("confirmedQuitScheduled", "executingConfirmedQuit", "quitCommitted", "transitionExitCommitted").forEach {
+                assertEquals(false, quitInstallField(it), it)
+            }
+            listOf("pendingStartFreshPreviousOwner", "pendingServerSwitchSave", "activeQuitWaiter").forEach {
+                assertNull(quitInstallField(it), it)
+            }
+            assertFalse(AccountDataLifecycle.isTransitionQuitPending())
+            assertTrue(DesktopAccountDataLifecycle.canStartUpdate())
+        }
+        assertFalse(UpdateInstallReservation.isReserved)
+    }
+
+    private suspend fun proveQuitInstallRetry(exits: AtomicInteger) {
+        assertQuitInstallIdle()
+        var starts = 0
+        assertTrue(attemptQuitInstall { starts++; error("stop before reading an image") }.isFailure)
+        assertEquals(1, starts, "An idle app must admit a new install through the platform path")
+        assertQuitInstallIdle()
+        val failFlush = WatchProgressRepository.registerActivePlayerFlushHook { error("save blocked") }
+        try {
+            assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+            assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() }.isFailure)
+        } finally { failFlush() }
+        assertQuitInstallIdle()
+        assertEquals(0, exits.get())
+        assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+        assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() }.isSuccess)
+        assertEquals(1, exits.get())
+        assertTrue(DesktopAccountDataLifecycle.isConfirmedQuitLatched())
+        listOf("pendingStartFreshPreviousOwner", "pendingServerSwitchSave", "activeQuitWaiter").forEach {
+            assertNull(quitInstallField(it), it)
+        }
+    }
+
+    @Test
+    fun quit_install_scheduled_quit_never_competes_with_a_reservation(): Unit = runBlocking {
+        val exits = prepareQuitInstall()
+        val beforeLock = CompletableDeferred<Unit>()
+        val enterLock = CompletableDeferred<Unit>()
+        val attempted = CompletableDeferred<Boolean>()
+        val finishInstall = CompletableDeferred<Unit>()
+        DesktopAccountDataLifecycle.beforeConfirmedQuitForTest = { beforeLock.complete(Unit); enterLock.await() }
+        afterInstallReservationAttemptForTest = { acquired -> attempted.complete(acquired); finishInstall.await() }
+        val failFlush = WatchProgressRepository.registerActivePlayerFlushHook { error("save blocked") }
+        assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+        val quit = async(Dispatchers.IO) { DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() } }
+        val install = async(Dispatchers.IO) { beforeLock.await(); attemptQuitInstall() }
+        try {
+            val acquired = withTimeout(5_000) { attempted.await() }
+            enterLock.complete(Unit)
+            assertTrue(withTimeout(5_000) { quit.await() }.isFailure)
+            finishInstall.complete(Unit)
+            assertTrue(withTimeout(5_000) { install.await() }.isFailure)
+            assertFalse(acquired, "A scheduled quit must prevent even a temporary quit-blocking reservation")
+            assertQuitInstallIdle()
+        } finally {
+            enterLock.complete(Unit); finishInstall.complete(Unit)
+            quit.join(); install.join()
+            DesktopAccountDataLifecycle.beforeConfirmedQuitForTest = {}
+            afterInstallReservationAttemptForTest = {}
+            failFlush()
+        }
+        proveQuitInstallRetry(exits)
+    }
+
+    @Test
+    fun quit_install_executing_quit_never_competes_with_a_reservation(): Unit = runBlocking {
+        val exits = prepareQuitInstall()
+        val flushing = CompletableDeferred<Unit>()
+        val finishFlush = CompletableDeferred<Unit>()
+        val failFlush = WatchProgressRepository.registerActivePlayerFlushHook {
+            flushing.complete(Unit)
+            runBlocking { finishFlush.await() }
+            error("save blocked")
+        }
+        assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+        val quit = async(Dispatchers.IO) { DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() } }
+        try {
+            withTimeout(5_000) { flushing.await() }
+            var acquired: Boolean? = null
+            afterInstallReservationAttemptForTest = { acquired = it }
+            assertTrue(attemptQuitInstall().isFailure)
+            assertEquals(false, acquired, "An executing quit must prevent reservation acquisition")
+            assertEquals(true, quitInstallField("executingConfirmedQuit"))
+        } finally {
+            finishFlush.complete(Unit); quit.join()
+            afterInstallReservationAttemptForTest = {}
+            failFlush()
+        }
+        assertTrue(quit.await().isFailure)
+        proveQuitInstallRetry(exits)
+    }
+
+    @Test
+    fun quit_install_reservation_wins_before_an_ordinary_quit(): Unit = runBlocking {
+        val exits = prepareQuitInstall()
+        val reserved = CompletableDeferred<Boolean>()
+        val finishInstall = CompletableDeferred<Unit>()
+        afterInstallReservationAttemptForTest = { reserved.complete(it); finishInstall.await() }
+        val install = async(Dispatchers.IO) { attemptQuitInstall() }
+        try {
+            assertTrue(withTimeout(5_000) { reserved.await() })
+            assertFalse(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+            val refused = DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() }
+            assertTrue(refused.isFailure)
+            assertEquals("Installing update…", refused.exceptionOrNull()?.message)
+            assertEquals(false, quitInstallField("confirmedQuitScheduled"))
+            assertNull(quitInstallField("activeQuitWaiter"))
+            assertTrue(UpdateInstallReservation.blocksQuit)
+        } finally {
+            finishInstall.complete(Unit); install.join()
+            afterInstallReservationAttemptForTest = {}
+        }
+        assertTrue(install.await().isFailure)
+        proveQuitInstallRetry(exits)
+    }
+
+    private suspend fun refusedTransitionQuit(action: suspend () -> Result<*>, canCancel: Boolean) = kotlinx.coroutines.coroutineScope {
+        val exits = prepareQuitInstall()
+        val scheduled = CompletableDeferred<Unit>()
+        val unregister = DesktopAccountDataLifecycle.registerWindowRequestQuitHandler { allowCancel ->
+            assertEquals(canCancel, allowCancel)
+            assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+            scheduled.complete(Unit)
+        }
+        val transition = async(Dispatchers.IO) { action() }
+        try {
+            withTimeout(5_000) { scheduled.await() }
+            val waiter = quitInstallField("activeQuitWaiter") as CompletableDeferred<*>
+            assertFalse(waiter.isCompleted)
+            // Bypass platform admission to prove refusal cleanup independently of atomic acquisition.
+            assertTrue(UpdateInstallReservation.tryAcquire())
+            val refused = DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() }
+            assertTrue(refused.isFailure)
+            val outcome = withTimeout(5_000) { transition.await() }
+            assertTrue(outcome.isFailure)
+            assertTrue(waiter.isCompleted, "The original transition waiter must complete")
+            assertEquals(refused.exceptionOrNull(), outcome.exceptionOrNull())
+            assertEquals(false, quitInstallField("confirmedQuitScheduled"))
+            listOf("pendingStartFreshPreviousOwner", "pendingServerSwitchSave", "activeQuitWaiter").forEach {
+                assertNull(quitInstallField(it), it)
+            }
+            assertFalse(rootDir.resolve(DesktopStorage.TransitionJournalFileName).exists())
+        } finally {
+            UpdateInstallReservation.release()
+            DesktopAccountDataLifecycle.cancelPendingQuit()
+            transition.join(); unregister()
+        }
+        val candidate = AccountOwnerCandidate.Remote(ServerConfigurationRepository.active.value.backendUrl, "user-a")
+        assertFalse(AccountDataLifecycle.evaluateRemoteSignIn(candidate) is RemoteSignInDecision.Refused)
+        assertFalse(AccountDataLifecycle.confirmRemoteAdoption(candidate) is RemoteSignInDecision.Refused)
+        proveQuitInstallRetry(exits)
+    }
+
+    @Test
+    fun quit_install_refusal_releases_start_fresh_and_sign_in_adoption(): Unit = runBlocking {
+        refusedTransitionQuit({ AccountDataLifecycle.startFresh() }, canCancel = true)
+    }
+
+    @Test
+    fun quit_install_refusal_releases_server_switch_without_saving(): Unit = runBlocking {
+        var saves = 0
+        refusedTransitionQuit({ AccountDataLifecycle.switchDesktopServerAndQuit { saves++; true } }, canCancel = true)
+        assertEquals(0, saves)
+    }
+
+    @Test
+    fun quit_install_refusal_releases_account_deletion_waiter(): Unit = runBlocking {
+        refusedTransitionQuit({ AccountDataLifecycle.onAccountDeleted() }, canCancel = false)
+    }
+
+    @Test
+    fun quit_install_cancellation_releases_the_reservation(): Unit = runBlocking {
+        val exits = prepareQuitInstall()
+        val reserved = CompletableDeferred<Boolean>()
+        afterInstallReservationAttemptForTest = { reserved.complete(it); CompletableDeferred<Unit>().await() }
+        val install = async(Dispatchers.IO) { attemptQuitInstall() }
+        try {
+            assertTrue(withTimeout(5_000) { reserved.await() })
+            assertFalse(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+            install.cancel()
+            withTimeout(5_000) { install.join() }
+            assertTrue(install.isCancelled)
+        } finally {
+            install.cancel(); install.join()
+            afterInstallReservationAttemptForTest = {}
+        }
+        proveQuitInstallRetry(exits)
+    }
+
+    @Test
+    fun quit_install_two_quits_preserve_the_owning_transition_and_waiter(): Unit = runBlocking {
+        val exits = prepareQuitInstall()
+        val scheduled = CompletableDeferred<Unit>()
+        val flushing = CompletableDeferred<Unit>()
+        val finishFlush = CompletableDeferred<Unit>()
+        val unregister = DesktopAccountDataLifecycle.registerWindowRequestQuitHandler {
+            assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit()); scheduled.complete(Unit)
+        }
+        val failFlush = WatchProgressRepository.registerActivePlayerFlushHook {
+            flushing.complete(Unit); runBlocking { finishFlush.await() }; error("save blocked")
+        }
+        val transition = async(Dispatchers.IO) { AccountDataLifecycle.startFresh() }
+        val quit = async(Dispatchers.IO) { scheduled.await(); DesktopAccountDataLifecycle.executeConfirmedQuit { exits.incrementAndGet() } }
+        try {
+            withTimeout(5_000) { flushing.await() }
+            val waiter = quitInstallField("activeQuitWaiter") as CompletableDeferred<*>
+            val owner = quitInstallField("pendingStartFreshPreviousOwner")
+            assertNotNull(owner)
+            assertFalse(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
+            val duplicate = DesktopAccountDataLifecycle.executeConfirmedQuit { error("duplicate exit") }
+            assertTrue(duplicate.isFailure)
+            assertEquals("The app is already closing. Wait a moment.", duplicate.exceptionOrNull()?.message)
+            assertEquals(waiter, quitInstallField("activeQuitWaiter"))
+            assertEquals(owner, quitInstallField("pendingStartFreshPreviousOwner"))
+            assertFalse(waiter.isCompleted)
+            finishFlush.complete(Unit)
+            assertTrue(withTimeout(5_000) { quit.await() }.isFailure)
+            assertTrue(withTimeout(5_000) { transition.await() }.isFailure)
+            assertTrue(waiter.isCompleted)
+        } finally {
+            finishFlush.complete(Unit); quit.join()
+            DesktopAccountDataLifecycle.cancelPendingQuit(); transition.join()
+            failFlush(); unregister()
+        }
+        proveQuitInstallRetry(exits)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun quit_install_download_prompt_keeps_open_and_can_retry_a_raced_quit(): Unit = runBlocking {
+        val originalBackend = DownloadsRepository.backend
+        val originalHold = DownloadsRepository.connectionHold
+        val originalCompanions = DownloadsRepository.companions
+        val exits = prepareQuitInstall()
+        val beforeLock = CompletableDeferred<Unit>()
+        val enterLock = CompletableDeferred<Unit>()
+        val attempted = CompletableDeferred<Boolean>()
+        val finishInstall = CompletableDeferred<Unit>()
+        val failFlush = WatchProgressRepository.registerActivePlayerFlushHook { error("save blocked") }
+        val backend = object : DownloadsBackend by originalBackend {
+            override fun start(request: DownloadPlatformRequest, onProgress: (Long, Long?) -> Unit,
+                onSuccess: (String, Long?) -> Unit, onFailure: (String) -> Unit, onPaused: () -> Unit): DownloadsTaskHandle =
+                object : DownloadsTaskHandle {
+                    override fun cancel() = Unit
+                    override fun cancelAndWait(timeoutMs: Long): Boolean = true
+                }
+            override fun restoreItem(item: DownloadItem): DownloadItem = item
+        }
+        try {
+            DownloadsRepository.clearLocalState()
+            DownloadsRepository.backend = backend
+            DownloadsRepository.connectionHold = ConnectionHold()
+            DownloadsRepository.companions = { DownloadCompanions(emptyList()) }
+            DownloadsRepository.ensureLoaded()
+            DownloadsRepository.enqueueFromStream(
+                contentType = "movie", videoId = "tt-quit-install", parentMetaId = "tt-quit-install", parentMetaType = "movie",
+                title = "Running video", logo = null, poster = null, background = null,
+                seasonNumber = null, episodeNumber = null, episodeTitle = null, episodeThumbnail = null,
+                stream = StreamItem(name = "1080p", url = "https://example.test/video.mkv", addonName = "Addon", addonId = "addon.example"),
+            )
+            assertEquals(DownloadStatus.Downloading, DownloadsRepository.uiState.value.items.single().status)
+            DesktopAccountDataLifecycle.beforeConfirmedQuitForTest = { beforeLock.complete(Unit); enterLock.await() }
+            afterInstallReservationAttemptForTest = { attempted.complete(it); finishInstall.await() }
+            runComposeUiTest {
+                val requestClose = AtomicReference<() -> Unit>()
+                setContent {
+                    val coordinator = rememberDesktopQuitCoordinator(rememberCoroutineScope()) { exits.incrementAndGet() }
+                    requestClose.set(coordinator.requestClose)
+                    NuvioTheme {
+                        Text(if (coordinator.isQuitting) "Quitting" else "Open")
+                        coordinator.askedAboutDownloads?.let {
+                            QuitWithDownloadsDialog(it, coordinator.confirmQuitNow, coordinator.keepOpen)
+                        }
+                    }
+                }
+                waitForIdle()
+                runOnIdle { requestClose.get().invoke() }
+                onNodeWithText("Keep downloading").performClick()
+                waitUntil(timeoutMillis = 5_000) { !AccountDataLifecycle.isTransitionQuitPending() }
+                assertEquals(0, exits.get())
+                assertQuitInstallIdle()
+                runOnIdle { requestClose.get().invoke() }
+                onNodeWithText("Quit").performClick()
+                runBlocking { withTimeout(5_000) { beforeLock.await() } }
+                val install = async(Dispatchers.IO) { attemptQuitInstall() }
+                try {
+                    val acquired = runBlocking { withTimeout(5_000) { attempted.await() } }
+                    enterLock.complete(Unit)
+                    waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("Open").fetchSemanticsNodes().isNotEmpty() }
+                    finishInstall.complete(Unit)
+                    assertTrue(runBlocking { withTimeout(5_000) { install.await() } }.isFailure)
+                    assertFalse(acquired, "Confirming the downloads prompt reserves the quit before install admission")
+                } finally {
+                    enterLock.complete(Unit); finishInstall.complete(Unit)
+                    runBlocking { install.join() }
+                }
+                assertEquals(DownloadStatus.Downloading, DownloadsRepository.uiState.value.items.single().status)
+                assertEquals(0, exits.get())
+                assertQuitInstallIdle()
+            }
+        } finally {
+            enterLock.complete(Unit); finishInstall.complete(Unit)
+            DesktopAccountDataLifecycle.beforeConfirmedQuitForTest = {}
+            afterInstallReservationAttemptForTest = {}
+            failFlush()
+            DownloadsRepository.clearLocalState()
+            DownloadsRepository.backend = originalBackend
+            DownloadsRepository.connectionHold = originalHold
+            DownloadsRepository.companions = originalCompanions
+        }
+        proveQuitInstallRetry(exits)
+    }
+
+    @Test
+    fun quit_install_refusal_messages_survive_a_failed_resource_lookup(): Unit = runBlocking {
+        assertEquals("Installing update…", DesktopAccountDataLifecycle.quitRefusalMessageAsync(true) { error("resource unavailable") })
+        assertEquals("The app is already closing. Wait a moment.", DesktopAccountDataLifecycle.quitRefusalMessageAsync(false) { error("resource unavailable") })
+    }
+
     @Test
     fun update_quit_keeps_the_reservation_until_it_owns_the_quit_lock(): Unit = runBlocking {
         val harness = installMockBackend(activeUser = TestUser("user-a", "a@example.com", "token-update-lock"))
@@ -4646,6 +5000,9 @@ class DesktopAccountDataLifecycleTest {
             checkpoints += point
             assertTrue(UpdateInstallReservation.blocksQuit, point)
             assertFalse(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit(), point)
+            assertTrue(runBlocking { DesktopAccountDataLifecycle.executeConfirmedQuit { error("rollback exit") } }.isFailure, point)
+            assertEquals(false, quitInstallField("confirmedQuitScheduled"), point)
+            assertNull(quitInstallField("activeQuitWaiter"), point)
         }
         assertTrue(UpdateInstallReservation.tryAcquire())
         try {
@@ -4693,6 +5050,11 @@ class DesktopAccountDataLifecycleTest {
             assertEquals(2, swaps)
             UpdateInstallReservation.release()
             unregister()
+            assertQuitInstallIdle()
+            var starts = 0
+            assertTrue(attemptQuitInstall { starts++; error("stop before reading an image") }.isFailure)
+            assertEquals(1, starts)
+            assertQuitInstallIdle()
             assertTrue(DesktopAccountDataLifecycle.tryScheduleConfirmedQuit())
             assertTrue(DesktopAccountDataLifecycle.executeConfirmedQuit {}.isSuccess, "Ordinary quit works after rollback finishes")
         } finally {

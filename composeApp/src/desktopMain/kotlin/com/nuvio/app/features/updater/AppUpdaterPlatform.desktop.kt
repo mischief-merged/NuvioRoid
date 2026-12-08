@@ -24,6 +24,8 @@ private const val autoDailyCheckKey = "auto_daily_check_enabled"
 private const val lastCheckEpochMsKey = "last_check_epoch_ms"
 private const val lastWhatsNewVersionKey = "last_seen_whats_new_version"
 
+internal var afterInstallReservationAttemptForTest: suspend (Boolean) -> Unit = {}
+
 private val updateTransfer = UpdateTransfer()
 private val updateDownloads = DesktopUpdateDownloads(MacOsUpdateInstaller::tempUpdatesDir, updateTransfer)
 
@@ -176,11 +178,13 @@ actual object AppUpdaterPlatform {
                     IllegalStateException("In-app updates are only supported on macOS."),
                 )
             }
-            if (!UpdateInstallReservation.tryAcquire()) return@withContext Result.failure(IllegalStateException("install-busy"))
+            val admission = com.nuvio.app.core.storage.DesktopAccountDataLifecycle.tryReserveUpdateInstall()
+            val acquired = admission.isSuccess
             var completed = false
             val context = kotlinx.coroutines.currentCoroutineContext()
             try {
-                require(com.nuvio.app.core.storage.DesktopAccountDataLifecycle.canStartUpdate()) { "quit-in-progress" }
+                afterInstallReservationAttemptForTest(acquired)
+                if (!acquired) return@withContext admission
                 ensureCanCommitInstall()
                 require(UpdatePreferences.shared.awaitPersistence()) { "settings-save-failed" }
                 val version = requireNotNull(expectedVersion?.let { NuvioRoidVersion.parse(it) }) { "advertised-version-missing" }
@@ -201,7 +205,7 @@ actual object AppUpdaterPlatform {
                 result
             } catch (error: Throwable) {
                 Result.failure(error)
-            } finally { if (!completed) UpdateInstallReservation.release() }
+            } finally { if (acquired && !completed) UpdateInstallReservation.release() }
 
         }
 
