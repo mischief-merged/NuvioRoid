@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Finish within no longer hangs when a download sits on a stalled or disconnected drive (#183) ([#197](https://github.com/mischief-merged/NuvioRoid/pull/197)).
 - Finish within counts the time left correctly for titles synced as a percentage and for watched titles (#183) ([#196](https://github.com/mischief-merged/NuvioRoid/pull/196)).
 - Two download recovery tests no longer fail now and then on a busy machine (#187) ([#195](https://github.com/mischief-merged/NuvioRoid/pull/195)).
 - First sign-in to a Jellyfin or Emby server no longer sends the password to a different address the server redirects to; the new address is shown instead (#179) ([#194](https://github.com/mischief-merged/NuvioRoid/pull/194)).

@@ -6,8 +6,6 @@ import com.nuvio.app.features.viewingtime.preferredWatchDurationMs
 import com.nuvio.app.features.viewingtime.remainingWatchTimeMs
 import com.nuvio.app.features.watchprogress.WatchProgressUiState
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 internal fun cachedFinishRuntimeMinutes(item: DownloadItem): Int? =
     item.knownRuntimeMinutes?.takeIf { it > 0 } ?: MetaDetailsRepository.peekForRuntime(item.parentMetaType, item.parentMetaId)
@@ -21,7 +19,13 @@ internal fun nextDownloadToWatch(
     return ordered.firstOrNull { !isWatched(it) } ?: ordered.firstOrNull()
 }
 
-/** Only reads local facts. A missing, unreadable or disconnected file contributes no duration. */
+/**
+ * Only reads local facts. A missing, unreadable or disconnected file contributes no duration.
+ *
+ * A folder that is not connected, or whose files are being moved, is not read at all. Each read is
+ * bounded, and the first one that does not answer in time ends the reading of that folder, so a
+ * stalled drive costs one wait and never hides the lengths of files in healthy folders.
+ */
 internal suspend fun loadFinishDownloadDurations(
     items: List<DownloadItem>,
     inspect: (DownloadItem) -> DownloadedFileFacts? = DownloadsRepository::inspectCompletedDownload,
@@ -32,12 +36,37 @@ internal suspend fun loadFinishDownloadDurations(
             }?.runtime
         }
     },
-): Map<String, Long?> = withContext(Dispatchers.IO) {
-    items.associate { item ->
-        val fileMs = readFinishFact { inspect(item)?.takeIf { it.exists }?.durationMs }?.takeIf { it > 0L }
-        val duration = fileMs ?: readFinishFact { episodeRuntime(item) }?.takeIf { it > 0 }?.times(60_000L)
-        item.id to duration
+    folderState: DownloadFolderState = DownloadFolders.controller.state.value,
+    locationIdOf: (DownloadItem) -> String = DownloadFolders.controller::locationIdOf,
+    readTimeoutMs: Long = SidecarIo.ReadTimeoutMs,
+): Map<String, Long?> {
+    val stalledLocations = mutableSetOf<String>()
+    return items.associate { item ->
+        val locationId = locationIdOf(item)
+        val availability = folderState.location(locationId)?.availability ?: FolderAvailability.Available
+        if (item.id in folderState.movingIds || availability != FolderAvailability.Available || locationId in stalledLocations) {
+            return@associate item.id to null
+        }
+        val file = boundedFinishFact(readTimeoutMs) { inspect(item)?.takeIf { it.exists }?.durationMs }
+        if (file.stalled) {
+            stalledLocations += locationId
+            return@associate item.id to null
+        }
+        val fileMs = file.value?.takeIf { it > 0L }
+        if (fileMs != null) return@associate item.id to fileMs
+        val saved = boundedFinishFact(readTimeoutMs) { episodeRuntime(item) }
+        if (saved.stalled) stalledLocations += locationId
+        item.id to saved.value?.takeIf { it > 0 }?.times(60_000L)
     }
+}
+
+private class FinishFact<T>(val value: T?, val stalled: Boolean)
+
+/** Runs one blocking read off the calling thread and gives up waiting after [timeoutMs]. */
+private suspend fun <T> boundedFinishFact(timeoutMs: Long, read: () -> T): FinishFact<T> {
+    val outcome = SidecarIo.read(timeoutMs) { runCatching(read) } ?: return FinishFact(null, stalled = true)
+    (outcome.exceptionOrNull() as? CancellationException)?.let { throw it }
+    return FinishFact(outcome.getOrNull(), stalled = false)
 }
 
 internal fun remainingDownloadTimeMs(
@@ -56,12 +85,4 @@ internal fun remainingDownloadTimeMs(
         else -> entry.lastPositionMs
     }
     return remainingWatchTimeMs(duration, position)
-}
-
-private fun <T> readFinishFact(read: () -> T): T? = try {
-    read()
-} catch (cancelled: CancellationException) {
-    throw cancelled
-} catch (_: Exception) {
-    null
 }

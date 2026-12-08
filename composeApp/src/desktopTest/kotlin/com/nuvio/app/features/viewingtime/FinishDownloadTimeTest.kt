@@ -140,6 +140,65 @@ class FinishDownloadTimeTest {
     }
 
     @Test
+    fun a_stalled_drive_costs_one_wait_and_does_not_hide_other_lengths() = runBlocking {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val stuck = listOf("stuck-1", "stuck-2", "stuck-3", "stuck-4", "stuck-5").map { item.copy(id = it) }
+        val healthy = item.copy(id = "healthy")
+        try {
+            val started = System.nanoTime()
+            val durations = kotlinx.coroutines.withTimeout(10_000L) {
+                loadFinishDownloadDurations(
+                    stuck + healthy,
+                    inspect = {
+                        asked += it.id
+                        if (it.id == "healthy") DownloadedFileFacts(exists = true, durationMs = 30 * minute)
+                        else { release.await(); null }
+                    },
+                    episodeRuntime = { null },
+                    locationIdOf = { if (it.id == "healthy") "local" else "network" },
+                    readTimeoutMs = 300L,
+                )
+            }
+            val tookMs = (System.nanoTime() - started) / 1_000_000
+            assertEquals(30 * minute, durations["healthy"])
+            stuck.forEach { assertNull(durations[it.id]) }
+            assertEquals(listOf("stuck-1", "healthy"), asked.toList(), "Only the first file of a stalled folder is tried")
+            kotlin.test.assertTrue(tookMs < 3_000L, "Took $tookMs ms")
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun a_disconnected_folder_and_files_being_moved_are_not_read() = runBlocking {
+        val away = item.copy(id = "away")
+        val moving = item.copy(id = "moving")
+        val here = item.copy(id = "here")
+        val asked = mutableListOf<String>()
+        val durations = loadFinishDownloadDurations(
+            listOf(away, moving, here),
+            inspect = { asked += it.id; DownloadedFileFacts(exists = true, durationMs = 30 * minute) },
+            episodeRuntime = { null },
+            folderState = com.nuvio.app.features.downloads.DownloadFolderState(
+                locations = listOf(
+                    com.nuvio.app.features.downloads.DownloadLocationInfo(
+                        id = "ext", path = "/Volumes/ext", name = "ext", isDefault = false, isAppFolder = false,
+                        availability = com.nuvio.app.features.downloads.FolderAvailability.NotConnected,
+                        itemCount = 1, totalBytes = 0L, freeBytes = null,
+                    ),
+                ),
+                movingIds = setOf("moving"),
+            ),
+            locationIdOf = { if (it.id == "away") "ext" else "local" },
+        )
+        assertNull(durations["away"])
+        assertNull(durations["moving"])
+        assertEquals(30 * minute, durations["here"])
+        assertEquals(listOf("here"), asked)
+    }
+
+    @Test
     fun cancellation_is_not_swallowed() {
         assertFailsWith<CancellationException> {
             runBlocking { loadFinishDownloadDurations(listOf(item), inspect = { throw CancellationException() }) }
