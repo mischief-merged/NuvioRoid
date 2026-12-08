@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Two download recovery tests no longer fail now and then on a busy machine (#187) ([#195](https://github.com/mischief-merged/NuvioRoid/pull/195)).
 - First sign-in to a Jellyfin or Emby server no longer sends the password to a different address the server redirects to; the new address is shown instead (#179) ([#194](https://github.com/mischief-merged/NuvioRoid/pull/194)).
 - A quit that fails or is cancelled part-way no longer leaves a start fresh or server switch stuck, the app refusing downloads, or the screen waiting forever (#190) ([#193](https://github.com/mischief-merged/NuvioRoid/pull/193)).
 - Closing the player can no longer reset your place on a home server, restarting the same item no longer stops its new session, and player controls can no longer reach the player while it is being closed (#180) ([#192](https://github.com/mischief-merged/NuvioRoid/pull/192)).
