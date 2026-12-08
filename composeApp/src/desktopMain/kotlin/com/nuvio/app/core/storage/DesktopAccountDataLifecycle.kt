@@ -25,6 +25,7 @@ import com.nuvio.app.quitDecision
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -779,14 +780,15 @@ internal object DesktopAccountDataLifecycle {
 
     internal fun cancelPendingQuit() {
         val pending = synchronized(stateLock) {
-            // A quit that already passed its gates is leaving. Keep open must not tear that down.
-            if (quitCommitted) return@synchronized null
+            // A quit that already passed its gates is leaving, and one that is running them owns the
+            // pending account change and its journal. An account change already on disk still has
+            // to leave. Keep open must not tear any of these down.
+            if (quitCommitted || executingConfirmedQuit || transitionExitCommitted) return@synchronized null
             val currentWaiter = activeQuitWaiter
             activeQuitWaiter = null
             confirmedQuitScheduled = false
             pendingStartFreshPreviousOwner = null
             pendingServerSwitchSave = null
-            transitionExitCommitted = false
             rootDirProvider() to currentWaiter
         } ?: return
         val (root, waiter) = pending
@@ -796,13 +798,12 @@ internal object DesktopAccountDataLifecycle {
 
     private fun cancelPendingQuitWithFailure(error: Throwable) {
         val pending = synchronized(stateLock) {
-            if (quitCommitted) return@synchronized null
+            if (quitCommitted || executingConfirmedQuit || transitionExitCommitted) return@synchronized null
             val currentWaiter = activeQuitWaiter
             activeQuitWaiter = null
             confirmedQuitScheduled = false
             pendingStartFreshPreviousOwner = null
             pendingServerSwitchSave = null
-            transitionExitCommitted = false
             rootDirProvider() to currentWaiter
         } ?: return
         val (root, waiter) = pending
@@ -826,14 +827,42 @@ internal object DesktopAccountDataLifecycle {
         var pendingWaiterToComplete: CompletableDeferred<Result<LifecycleQuitOutcome>>? = null
         var pendingWaiterOutcome: Result<LifecycleQuitOutcome>? = null
 
-        fun takeAbortedWaiterAndClearPending(): Pair<Path, CompletableDeferred<Result<LifecycleQuitOutcome>>?> =
+        // The path is null when an earlier attempt already put an account change on disk: its
+        // journal stays, and the app still has to leave.
+        fun takeAbortedWaiterAndClearPending(): Pair<Path?, CompletableDeferred<Result<LifecycleQuitOutcome>>?> =
             synchronized(stateLock) {
                 val currentWaiter = activeQuitWaiter
                 activeQuitWaiter = null
                 pendingStartFreshPreviousOwner = null
                 pendingServerSwitchSave = null
-                transitionExitCommitted = false
-                rootDirProvider() to currentWaiter
+                rootDirProvider().takeUnless { transitionExitCommitted } to currentWaiter
+            }
+
+        // Hands the waiter over before the journal cleanup, which then cannot be interrupted:
+        // whoever asked for this quit is always told that it failed.
+        suspend fun abortQuit(failure: Throwable): Result<Unit> {
+            val (abortedRoot, waiter) = takeAbortedWaiterAndClearPending()
+            pendingWaiterToComplete = waiter
+            pendingWaiterOutcome = Result.failure(failure)
+            if (abortedRoot != null) {
+                withContext(NonCancellable + Dispatchers.IO) { retireTransitionJournalFromRoot(abortedRoot) }
+            }
+            return Result.failure(failure)
+        }
+
+        // True once the server switch or the Start-fresh journal is on disk. From then on the app
+        // has to leave, even if the rest of this attempt fails.
+        var transitionApplied = false
+
+        // After a quit that threw or was cancelled. An account change that never reached the disk
+        // is dropped. One that did keeps the app closed to further account changes, and another
+        // quit can finish the exit.
+        fun takeWaiterAfterFailedQuit(): CompletableDeferred<Result<LifecycleQuitOutcome>>? =
+            synchronized(stateLock) {
+                pendingStartFreshPreviousOwner = null
+                pendingServerSwitchSave = null
+                if (transitionApplied) transitionExitCommitted = true
+                activeQuitWaiter.also { activeQuitWaiter = null }
             }
 
         try {
@@ -852,11 +881,7 @@ internal object DesktopAccountDataLifecycle {
                 _quitErrorTitle.value = title
                 _quitError.value = message
                 val failure = IllegalStateException(message, err)
-                val (abortedRoot, waiter) = takeAbortedWaiterAndClearPending()
-                withContext(Dispatchers.IO) { retireTransitionJournalFromRoot(abortedRoot) }
-                pendingWaiterToComplete = waiter
-                pendingWaiterOutcome = Result.failure(failure)
-                return Result.failure(failure)
+                return abortQuit(failure)
             }
             stoppedDownloads = transferStop.stoppedDownloadIds
             if (!transferStop.allSettled) {
@@ -866,11 +891,7 @@ internal object DesktopAccountDataLifecycle {
                 _quitErrorTitle.value = title
                 _quitError.value = message
                 val failure = IllegalStateException(message)
-                val (abortedRoot, waiter) = takeAbortedWaiterAndClearPending()
-                withContext(Dispatchers.IO) { retireTransitionJournalFromRoot(abortedRoot) }
-                pendingWaiterToComplete = waiter
-                pendingWaiterOutcome = Result.failure(failure)
-                return Result.failure(failure)
+                return abortQuit(failure)
             }
 
             runCatching { SyncManager.cancelAccountSyncAndWait() }
@@ -896,11 +917,7 @@ internal object DesktopAccountDataLifecycle {
                 _quitErrorTitle.value = title
                 _quitError.value = message
                 val failure = IllegalStateException(message, err)
-                val (abortedRoot, waiter) = takeAbortedWaiterAndClearPending()
-                withContext(Dispatchers.IO) { retireTransitionJournalFromRoot(abortedRoot) }
-                pendingWaiterToComplete = waiter
-                pendingWaiterOutcome = Result.failure(failure)
-                return Result.failure(failure)
+                return abortQuit(failure)
             }
 
             val (root, startFreshOwner, serverSwitchSave, stepCallback) = synchronized(stateLock) {
@@ -915,9 +932,12 @@ internal object DesktopAccountDataLifecycle {
             // 4. Commit a staged desktop server switch only now that quit is confirmed and local saves succeeded.
             if (serverSwitchSave != null) {
                 try {
-                    withContext(Dispatchers.IO) {
+                    // Not interruptible from here on: a cancelled quit must know exactly whether
+                    // the account change reached the disk.
+                    withContext(NonCancellable + Dispatchers.IO) {
                         AuthRepository.commitConfirmedDesktopServerSwitch(serverSwitchSave)
                     }
+                    transitionApplied = true
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (err: Throwable) {
@@ -926,17 +946,13 @@ internal object DesktopAccountDataLifecycle {
                     val message = err.message?.takeIf { it.isNotBlank() } ?: sessionClearFailedMessageAsync()
                     _quitErrorTitle.value = title
                     _quitError.value = message
-                    val (abortedRoot, waiter) = takeAbortedWaiterAndClearPending()
-                    withContext(Dispatchers.IO) { retireTransitionJournalFromRoot(abortedRoot) }
-                    pendingWaiterToComplete = waiter
-                    pendingWaiterOutcome = Result.failure(err)
-                    return Result.failure(err)
+                    return abortQuit(err)
                 }
             }
 
             // 5. Write the Start-fresh transition journal only now that quit is confirmed, saves succeeded, and session is verified null.
             if (startFreshOwner != null) {
-                val clearedSnapshot = withContext(Dispatchers.IO) {
+                val clearedSnapshot = withContext(NonCancellable + Dispatchers.IO) {
                     AuthRepository.clearSessionBeforeStartFreshJournal()
                 }
                 if (clearedSnapshot == null) {
@@ -945,11 +961,7 @@ internal object DesktopAccountDataLifecycle {
                     _quitErrorTitle.value = title
                     _quitError.value = message
                     val failure = IllegalStateException(message)
-                    val (abortedRoot, waiter) = takeAbortedWaiterAndClearPending()
-                    withContext(Dispatchers.IO) { retireTransitionJournalFromRoot(abortedRoot) }
-                    pendingWaiterToComplete = waiter
-                    pendingWaiterOutcome = Result.failure(failure)
-                    return Result.failure(failure)
+                    return abortQuit(failure)
                 }
                 val journal = TransitionJournal(
                     previousOwner = startFreshOwner,
@@ -957,24 +969,24 @@ internal object DesktopAccountDataLifecycle {
                     stage = ArchiveStage.Staged,
                 )
                 try {
-                    withContext(Dispatchers.IO) {
+                    withContext(NonCancellable + Dispatchers.IO) {
                         writeDurableJson(root.resolve(DesktopStorage.TransitionJournalFileName), journal)
                     }
-                } catch (ioe: IOException) {
-                    withContext(Dispatchers.IO) {
+                    transitionApplied = true
+                } catch (failedWrite: Throwable) {
+                    // The session was cleared for a journal that is not there. Put it back whatever
+                    // stopped the write.
+                    withContext(NonCancellable + Dispatchers.IO) {
                         runCatching { AuthRepository.restoreAfterAbortedStartFreshJournal(clearedSnapshot) }
                     }
+                    val ioe = failedWrite as? IOException ?: throw failedWrite
                     log.e(ioe) { "Failed to write Start-fresh transition journal durably; blocking exit" }
                     val title = quitBlockedTitleAsync()
                     val message = ioe.message?.takeIf { it.isNotBlank() } ?: durabilityFailedMessageAsync()
                     _quitErrorTitle.value = title
                     _quitError.value = message
                     val failure = IllegalStateException(message, ioe)
-                    val (abortedRoot, waiter) = takeAbortedWaiterAndClearPending()
-                    withContext(Dispatchers.IO) { retireTransitionJournalFromRoot(abortedRoot) }
-                    pendingWaiterToComplete = waiter
-                    pendingWaiterOutcome = Result.failure(failure)
-                    return Result.failure(failure)
+                    return abortQuit(failure)
                 }
                 synchronized(stateLock) {
                     pendingStartFreshPreviousOwner = null
@@ -1011,15 +1023,17 @@ internal object DesktopAccountDataLifecycle {
             }
             return Result.success(Unit)
         } catch (ce: CancellationException) {
-            pendingWaiterToComplete = synchronized(stateLock) { activeQuitWaiter.also { activeQuitWaiter = null } }
+            // The app is staying open: downloads and playback saves are accepted again below.
+            quitCompleted = false
+            // A waiter already taken above must still be woken, so it is never overwritten.
+            val taken = takeWaiterAfterFailedQuit()
+            pendingWaiterToComplete = pendingWaiterToComplete ?: taken
             pendingWaiterOutcome = Result.failure(ce)
             throw ce
         } catch (unexpected: Throwable) {
-            pendingWaiterToComplete = synchronized(stateLock) {
-                pendingStartFreshPreviousOwner = null
-                pendingServerSwitchSave = null
-                activeQuitWaiter.also { activeQuitWaiter = null }
-            }
+            quitCompleted = false
+            val taken = takeWaiterAfterFailedQuit()
+            pendingWaiterToComplete = pendingWaiterToComplete ?: taken
             pendingWaiterOutcome = Result.failure(unexpected)
             throw unexpected
         } finally {
