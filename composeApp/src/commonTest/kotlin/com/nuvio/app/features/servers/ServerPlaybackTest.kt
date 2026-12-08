@@ -20,7 +20,10 @@ import kotlin.test.assertTrue
 
 class ServerPlaybackTest {
     @AfterTest
-    fun tearDown() = removeFakeServer()
+    fun tearDown() {
+        ServerPlayback.stopAllForTest()
+        removeFakeServer()
+    }
 
     @Test
     fun nativeRequestsProduceOneAttributedGroup() = runTest {
@@ -118,6 +121,82 @@ class ServerPlaybackTest {
         }
         assertEquals(expected, provider.reported.toList())
         assertFalse(ServerPlayback.isServerSource(url))
+    }
+
+    private suspend fun awaitReports(provider: FakeServerProvider, count: Int) = withContext(Dispatchers.Default) {
+        withTimeout(5_000L) { while (provider.reportedEvents.size < count) delay(10) }
+    }
+
+    @Test
+    fun aLoadingSampleDuringCloseDoesNotMoveTheStopPointToZero() = runTest {
+        val provider = FakeServerProvider()
+        val connection = installFakeServer(provider)
+        val url = assertNotNull(ServerPlayback.prepare(ServerStreams.candidates(ServerItemRef(connection.id, "42")).single()).playableDirectUrl)
+
+        ServerPlayback.onPlaybackSnapshot(url, 1_800_000L, isPlaying = true, isLoading = false, isEnded = false)
+        // What a read that lost the race with close used to deliver: no playhead, still loading.
+        ServerPlayback.onPlaybackSnapshot(url, 0L, isPlaying = false, isLoading = true, isEnded = false)
+        ServerPlayback.stop(url)
+
+        awaitReports(provider, 2)
+        val stop = provider.reportedEvents.last()
+        assertEquals(ServerPlaybackEventType.STOP, stop.type)
+        assertEquals(1_800_000L, stop.positionMs, "the server must keep the last real position")
+    }
+
+    @Test
+    fun anEndedSampleWithAResetClockKeepsTheLastPosition() = runTest {
+        val provider = FakeServerProvider()
+        val connection = installFakeServer(provider)
+        val url = assertNotNull(ServerPlayback.prepare(ServerStreams.candidates(ServerItemRef(connection.id, "42")).single()).playableDirectUrl)
+
+        ServerPlayback.onPlaybackSnapshot(url, 5_000_000L, isPlaying = true, isLoading = false, isEnded = false)
+        ServerPlayback.onPlaybackSnapshot(url, 0L, isPlaying = false, isLoading = false, isEnded = true)
+
+        awaitReports(provider, 2)
+        val stop = provider.reportedEvents.last()
+        assertEquals(ServerPlaybackEventType.STOP, stop.type)
+        assertEquals(5_000_000L, stop.positionMs)
+    }
+
+    @Test
+    fun preparingTheSameItemAgainKeepsTheNewSessionAlive() = runTest {
+        val provider = FakeServerProvider()
+        val connection = installFakeServer(provider)
+        val stream = ServerStreams.candidates(ServerItemRef(connection.id, "42")).single()
+
+        val first = assertNotNull(ServerPlayback.prepare(stream).playableDirectUrl)
+        // Prepared again before anything played: same address, and the first session never started.
+        val second = assertNotNull(ServerPlayback.prepare(stream).playableDirectUrl)
+        assertEquals(first, second, "this test needs the two sessions to share an address")
+        assertTrue(ServerPlayback.isServerSource(second), "the new session was retired by its own preparation")
+
+        ServerPlayback.onPlaybackSnapshot(second, 12_000L, isPlaying = true, isLoading = false, isEnded = false)
+        awaitReports(provider, 2)
+        // The orphan and the new session report from separate workers, so only the set is fixed.
+        val events = provider.reportedEvents.toList()
+        assertEquals(1, events.count { it.type == ServerPlaybackEventType.STOP }, "the orphan stops exactly once")
+        assertEquals(12_000L, events.single { it.type == ServerPlaybackEventType.START }.positionMs)
+        ServerPlayback.stop(second)
+    }
+
+    @Test
+    fun replacingAStartedSessionAtTheSameAddressStopsTheOldOne() = runTest {
+        val provider = FakeServerProvider()
+        val connection = installFakeServer(provider)
+        val stream = ServerStreams.candidates(ServerItemRef(connection.id, "42")).single()
+
+        val url = assertNotNull(ServerPlayback.prepare(stream).playableDirectUrl)
+        ServerPlayback.onPlaybackSnapshot(url, 30_000L, isPlaying = true, isLoading = false, isEnded = false)
+        awaitReports(provider, 1)
+        assertEquals(url, ServerPlayback.prepare(stream).playableDirectUrl)
+
+        awaitReports(provider, 2)
+        val stop = provider.reportedEvents.last()
+        assertEquals(ServerPlaybackEventType.STOP, stop.type, "the replaced session must be stopped, not dropped")
+        assertEquals(30_000L, stop.positionMs)
+        assertTrue(ServerPlayback.isServerSource(url))
+        ServerPlayback.stop(url)
     }
 
     @Test
