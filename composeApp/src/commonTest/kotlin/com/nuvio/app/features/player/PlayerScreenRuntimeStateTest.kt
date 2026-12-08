@@ -65,6 +65,41 @@ class PlayerScreenRuntimeStateTest {
     }
 
     @Test
+    fun aSourceChangedBeforeTheFirstSeekKeepsThePendingResumePosition() {
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs().copy(initialPositionMs = 1_800_000L))
+        runtime.playbackSnapshot = PlayerPlaybackSnapshot(isLoading = true, positionMs = 0L, durationMs = 0L)
+        assertFalse(runtime.initialSeekApplied)
+
+        runtime.carryPositionToNextSource()
+
+        assertEquals(1_800_000L, runtime.activeInitialPositionMs)
+    }
+
+    @Test
+    fun aSourceChangedBeforeTheFirstSeekKeepsThePendingResumeFraction() {
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs().copy(initialProgressFraction = 0.5f))
+        runtime.playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 400L, durationMs = 0L)
+        assertFalse(runtime.initialSeekApplied)
+
+        runtime.carryPositionToNextSource()
+
+        assertEquals(0.5f, runtime.activeInitialProgressFraction)
+        assertEquals(0L, runtime.activeInitialPositionMs)
+    }
+
+    @Test
+    fun aSourceChangedDuringPlaybackContinuesFromThePlayingPosition() {
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs().copy(initialProgressFraction = 0.5f))
+        runtime.initialSeekApplied = true
+        runtime.playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 600_000L, durationMs = 3_600_000L)
+
+        runtime.carryPositionToNextSource()
+
+        assertEquals(600_000L, runtime.activeInitialPositionMs)
+        assertNull(runtime.activeInitialProgressFraction)
+    }
+
+    @Test
     fun bufferedScrubKeepsReleasedPositionUntilThePlayerAcknowledgesIt() {
         val runtime = PlayerScreenRuntime(testPlayerScreenArgs())
         val buffering = PlayerPlaybackSnapshot(isLoading = true, positionMs = 30_000L, durationMs = 120_000L)
