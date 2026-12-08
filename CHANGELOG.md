@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- First sign-in to a Jellyfin or Emby server no longer sends the password to a different address the server redirects to; the new address is shown instead (#179) ([#194](https://github.com/mischief-merged/NuvioRoid/pull/194)).
 - A quit that fails or is cancelled part-way no longer leaves a start fresh or server switch stuck, the app refusing downloads, or the screen waiting forever (#190) ([#193](https://github.com/mischief-merged/NuvioRoid/pull/193)).
 - Closing the player can no longer reset your place on a home server, restarting the same item no longer stops its new session, and player controls can no longer reach the player while it is being closed (#180) ([#192](https://github.com/mischief-merged/NuvioRoid/pull/192)).
 - The navigation selection always matches the screen shown, tab switches no longer snap back, and tooltips match their action and stay off disabled controls (#184) ([#191](https://github.com/mischief-merged/NuvioRoid/pull/191)).
