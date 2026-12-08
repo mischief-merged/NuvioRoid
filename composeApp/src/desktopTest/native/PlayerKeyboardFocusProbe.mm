@@ -257,7 +257,7 @@ static int runProbe(int argc, char **argv) {
             report(@"skip-timeout", text(eval(view, @"window.auditAccess(null)")));
             report(@"skip-timeout-restored", tabTo(window, view, @"toggle") ? @"yes" : @"no");
             resetPage(view, messages);
-            eval(view, @"window.updateAccessState({subtitleLanguageItems:[{key:'en',label:'English',count:1,isSelected:true}],subtitleOptionItems:[{id:'one',languageKey:'en',title:'English',isSelected:true}],selectedSubtitleLanguageKey:'en',selectedSubtitleOptionId:'one',subtitleFonts:[{id:'sans',label:'Sans'},{id:'serif',label:'Serif'}]});openPlayerModal('subtitles');true");
+            eval(view, @"window.updateAccessState({subtitleLanguageItems:[{key:'en',label:'English',count:1,isSelected:true}],subtitleOptionItems:[{id:'one',languageKey:'en',title:'English',isSelected:true}],selectedSubtitleLanguageKey:'en',selectedSubtitleOptionId:'one',subtitleFonts:[{id:'sans',label:'Sans'},{id:'serif',label:'Serif'}]});window.openAccessModal('subtitles');true");
             if (tabTo(window, view, @"subtitleFontRow")) {
                 pressKey(window, view, 36, @"\r");
                 report(@"font-tab", traverseOverlay(window, view, @"#subtitleFontModal"));

@@ -1,3 +1,11 @@
+// The test host replies with the restored choice before the next interaction.
+window.openAccessModal = name => {
+  openPlayerModal(name);
+  if (name === 'subtitles' && pendingSubtitleMenuToken !== null) {
+    window.playerControls({controlsVisible:state.controlsVisible,
+      subtitleMenuReadyToken:(Number(state.subtitleMenuReadyToken) || 0) + 1});
+  }
+};
 window.updateAccessState = patch => window.playerControls({controlsVisible:state.controlsVisible,...patch});
 // Run inside the real player page, with its styles and event handlers loaded.
 window.accessSteps = [
@@ -37,10 +45,10 @@ window.accessSteps = [
   { name: "pip-removed", boundary: null, enter() { window.updateAccessState({isInPip:true});setPipLocked(true);window.updateAccessState({isInPip:false}); } },
   { name: "font", boundary: "#subtitleFontModal", enter() {
     window.updateAccessState({subtitleLanguageItems:[{key:'en',label:'English',count:1,isSelected:true}],subtitleOptionItems:[{id:'one',languageKey:'en',title:'English',isSelected:true}],selectedSubtitleLanguageKey:'en',selectedSubtitleOptionId:'one',subtitleFonts:[{id:'sans',label:'Sans'},{id:'serif',label:'Serif'}]});
-    openPlayerModal('subtitles');subtitleFontRow.click();
+    window.openAccessModal('subtitles');subtitleFontRow.click();
   } },
   { name: "font-closed", boundary: "#subtitleModal", enter() {
-    openPlayerModal('subtitles');subtitleFontRow.click();subtitleFontDone.click();
+    window.openAccessModal('subtitles');subtitleFontRow.click();subtitleFontDone.click();
   } },
   { name: "confirm", boundary: "#partyConfirm", enter() {
     window.updateAccessState({party:{available:true,active:true,canEnd:true}});
@@ -54,13 +62,13 @@ window.accessSteps = [
 Object.entries(modalByName).forEach(([name, element]) => {
   window.accessSteps.push({name:`modal-${name}`,boundary:`#${element.id}`,enter(){
     window.updateAccessState({chapters:[{title:'Start',startMs:0}],showEpisodes:true,showSources:true});
-    openPlayerModal(name);
+    window.openAccessModal(name);
   }});
-  window.accessSteps.push({name:`closed-${name}`,boundary:null,enter(){openPlayerModal(name);closePlayerModal();}});
+  window.accessSteps.push({name:`closed-${name}`,boundary:null,enter(){window.openAccessModal(name);closePlayerModal();}});
 });
 // Each boundary can replace another, including while a nested panel is open.
 window.accessSteps.push(
-  {name:'font-to-error',boundary:'#playbackError',enter(){openPlayerModal('subtitles');setFontPickerOpen(true);window.updateAccessState({playbackErrorMessage:'Try again'});}},
+  {name:'font-to-error',boundary:'#playbackError',enter(){window.openAccessModal('subtitles');setFontPickerOpen(true);window.updateAccessState({playbackErrorMessage:'Try again'});}},
   {name:'modal-to-opening',boundary:'#openingOverlay',enter(){openPlayerModal('shortcuts');window.updateAccessState({isLoading:true,showOpeningOverlay:true});}},
   {name:'modal-to-lock',boundary:'#pipLockBadge',enter(){openPlayerModal('shortcuts');window.updateAccessState({isInPip:true});setPipLocked(true);}},
 );

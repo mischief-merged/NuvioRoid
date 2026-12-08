@@ -425,6 +425,7 @@ let scrubPositionMs = 0;
 let tapTimer = 0;
 let activeModal = "";
 let pendingSubtitleMenuToken = null;
+let pendingSubtitleMenuTimer = 0;
 let activeModalFocusKey = "";
 let activeModalFocusIndex = -1;
 let pressedButton = null;
@@ -529,7 +530,7 @@ const syncPipLockLabels = () => {
 };
 const setPipLocked = locked => {
   isPipLocked = locked;
-  if (locked && activeModal) closePlayerModal(false, false);
+  if (locked && (activeModal || pendingSubtitleMenuToken !== null)) closePlayerModal(false, false);
   if (locked && document.body.style.cursor && document.body.style.cursor.includes("resize")) {
     document.body.style.cursor = "";
   }
@@ -1136,9 +1137,15 @@ const setModalVisibility = (modal, visible, animated = true) => {
   modalCloseTimers.set(modal, timer);
 };
 
+const clearPendingSubtitleMenu = () => {
+  window.clearTimeout(pendingSubtitleMenuTimer);
+  pendingSubtitleMenuTimer = 0;
+  pendingSubtitleMenuToken = null;
+};
+
 const closePlayerModal = (notifyDismiss = false, animated = true) => {
   const wasWaitingForSubtitles = pendingSubtitleMenuToken !== null;
-  pendingSubtitleMenuToken = null;
+  clearPendingSubtitleMenu();
   const closingModal = activeModal;
   activeModal = "";
   activeModalFocusKey = "";
@@ -1169,7 +1176,7 @@ const finishSubtitleMenuOpen = () => {
   }
   if (pendingSubtitleMenuToken === null ||
       (Number(state.subtitleMenuReadyToken) || 0) <= pendingSubtitleMenuToken) return;
-  pendingSubtitleMenuToken = null;
+  clearPendingSubtitleMenu();
   openPlayerModal("subtitles", true);
 };
 
@@ -1181,11 +1188,12 @@ const openPlayerModal = (modal, subtitleMenuReady = false) => {
     if (activeModal) closePlayerModal(false, false);
     // Wait for the restored app choice before painting any selected language.
     pendingSubtitleMenuToken = Number(state.subtitleMenuReadyToken) || 0;
+    pendingSubtitleMenuTimer = window.setTimeout(() => closePlayerModal(false, false), 2000);
     send("nativeModalState", 1);
     send("subtitleMenuOpened", 0);
     return;
   }
-  pendingSubtitleMenuToken = null;
+  clearPendingSubtitleMenu();
   if (fontPickerOpen) setFontPickerOpen(false);
   const targetModal = modalByName[modal];
   if (!targetModal) {
@@ -3153,17 +3161,13 @@ const renderChrome = () => {
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);
   const isPlaying = Boolean(state.isPlaying);
   const showError = renderPlaybackError();
-  if (activeModal && !playerAccessState().canOpenModal) {
+  if ((activeModal || pendingSubtitleMenuToken !== null) && !playerAccessState().canOpenModal) {
     closePlayerModal(false, false);
     return;
   }
   root.classList.toggle("pip-mode", Boolean(state.isInPip));
   root.classList.toggle("mini-mode", Boolean(state.isInMiniPlayer));
   if (!state.isInPip && isPipLocked) setPipLocked(false);
-  if (state.isInMiniPlayer && activeModal) {
-    closePlayerModal(false, false);
-    return;
-  }
   if ((showError || !state.controlsVisible) && isHudControl(document.activeElement)) {
     focusShortcutRoot();
   }
@@ -3351,7 +3355,7 @@ const syncKeyboardAccess = () => {
   const focused = document.activeElement;
   blocked.forEach(element => keyboardManagedRegions.add(element));
   keyboardManagedRegions.forEach(element => { element.inert = blocked.has(element); });
-  if (focused !== root && focused.closest("[inert]")) focusShortcutRoot();
+  if (focused && focused !== root && focused.closest("[inert]")) focusShortcutRoot();
 };
 const trapOverlayTab = event => {
   if (event.key !== "Tab") return false;
