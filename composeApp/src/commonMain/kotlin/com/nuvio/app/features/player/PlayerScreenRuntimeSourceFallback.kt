@@ -50,6 +50,17 @@ internal fun defaultPlaceholderNowMs(): Long = placeholderClock.elapsedNow().inW
  * and after it continues from the current position. A source chosen by moving on from a failed
  * one counts as chosen by the app ([byFailover]), so it can be replaced in turn.
  */
+/**
+ * Sets where the next source of the same title starts. Once the first seek has happened that is
+ * the playing position. Before it, the position on screen is still zero while the resume point is
+ * pending, so the pending resume point (a position or a fraction) is kept as it is.
+ */
+internal fun PlayerScreenRuntime.carryPositionToNextSource() {
+    if (!initialSeekApplied) return
+    activeInitialPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
+    activeInitialProgressFraction = null
+}
+
 internal fun PlayerScreenRuntime.playReplacementSource(
     stream: StreamItem,
     url: String,
@@ -66,9 +77,8 @@ internal fun PlayerScreenRuntime.playReplacementSource(
     if (resumePositionMs != null) {
         activeInitialPositionMs = resumePositionMs.coerceAtLeast(0L)
         activeInitialProgressFraction = null
-    } else if (initialLoadCompleted) {
-        activeInitialPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
-        activeInitialProgressFraction = null
+    } else {
+        carryPositionToNextSource()
     }
     flushWatchProgress()
     stopActiveP2pStream()

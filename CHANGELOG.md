@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Choosing another source before playback starts no longer loses your resume point (#180) ([#198](https://github.com/mischief-merged/NuvioRoid/pull/198)).
 - Finish within no longer hangs when a download sits on a stalled or disconnected drive (#183) ([#197](https://github.com/mischief-merged/NuvioRoid/pull/197)).
 - Finish within counts the time left correctly for titles synced as a percentage and for watched titles (#183) ([#196](https://github.com/mischief-merged/NuvioRoid/pull/196)).
 - Two download recovery tests no longer fail now and then on a busy machine (#187) ([#195](https://github.com/mischief-merged/NuvioRoid/pull/195)).
