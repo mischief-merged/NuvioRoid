@@ -210,4 +210,6 @@ enum class ServerFailure {
 class ServerException(
     val failure: ServerFailure,
     message: String? = null,
+    /** Set when sign-in stopped because the entered address forwards to another server address. */
+    val redirectedTo: String? = null,
 ) : Exception(message ?: failure.name)

@@ -100,6 +100,11 @@ internal abstract class MediaBrowserProvider(
                 ?.let { normalizeServerAddress(it, apiPath) }
                 ?.takeIf { it != baseUrl }
                 ?: throw ServerException(ServerFailure.FAILED)
+            // Whatever answers at the new address would receive the password next. Only the same
+            // server is followed without asking; anything else is shown to the person instead.
+            if (!redirectStaysOnServer(baseUrl, redirected)) {
+                throw ServerException(ServerFailure.FAILED, "Redirected to another address", redirectedTo = redirected)
+            }
             val retried = client.execute(HttpMethod.Get, redirected + apiPath, path, token = null)
             return redirected to client.json.decodeFromString(PublicInfo.serializer(), retried.body)
         }
