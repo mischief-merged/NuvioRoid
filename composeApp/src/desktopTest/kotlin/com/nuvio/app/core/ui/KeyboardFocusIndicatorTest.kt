@@ -54,8 +54,8 @@ class KeyboardFocusIndicatorTest {
 
     @Test
     fun the_chosen_ring_colors_clear_dark_artwork_and_the_app_background() {
-        val light = Color(0xFFF4F7FB)
-        val dark = Color(0xFF0B0C10)
+        val light = KeyboardFocusLight
+        val dark = KeyboardFocusDark
         val darkArtwork = Color(0xFF111111)
         val appBackground = Color(0xFF0D0D0D)
         assertTrue(contrastRatio(light, darkArtwork) >= 3f)
@@ -184,7 +184,7 @@ class KeyboardFocusIndicatorTest {
         compose.setContent {
             Canvas(
                 Modifier
-                    .size(120.dp)
+                    .size(137.dp)
                     .testTag("ring"),
             ) {
                 // One draw pass calls the indicator twice with the same geometry, then once
@@ -215,49 +215,97 @@ class KeyboardFocusIndicatorTest {
 }
 
 class PlayerKeyboardFocusTest {
-    @Test
-    fun play_pause_and_the_other_action_buttons_keep_a_keyboard_outline() {
-        val css = readPlayerFile("controls.css")
-        assertFalse(
-            Regex("""button\.action:focus-visible\s*\{[^}]*outline:\s*none""")
-                .containsMatchIn(css),
-        )
-        assertTrue(css.contains("#f4f7fb"))
-        assertTrue(css.contains("#0b0c10"))
-    }
+    companion object { private val probe by lazy { runCatching { playerFocusFacts() } } }
+    private val facts get() = probe.getOrThrow()
 
     @Test
-    fun the_volume_slider_keeps_a_keyboard_outline() {
-        val css = readPlayerFile("controls.css")
-        assertFalse(
-            Regex("""\.volume-slider:focus-visible\s*\{[^}]*outline:\s*none""")
-                .containsMatchIn(css),
-        )
-    }
-
-    @Test
-    fun hidden_player_chrome_comes_back_when_a_control_takes_keyboard_focus() {
-        val css = readPlayerFile("controls.css")
-        val script = readPlayerFile("controls.js")
-        assertTrue(css.contains("chrome-hidden:has(button:focus-visible"))
-        assertTrue(script.contains("focusVisible: true"))
-        assertTrue(script.contains("revealChromeForKeyboardFocus"))
-    }
-
-    @Test
-    fun a_click_on_the_time_field_or_party_chat_does_not_leave_the_ring() {
+    fun every_access_transition_matches_visible_dom_controls() {
         if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
-        val facts = playerFocusFacts()
-        assertEquals("PLAIN", facts["time-click"], "segment time field")
-        assertEquals("PLAIN", facts["chat-click"], "party chat")
-        assertEquals("PLAIN", facts["button-click"], "mouse click")
-        assertEquals("RING", facts["time-tab"], "keyboard")
-        assertEquals("RING", facts["play-key"], "play")
-        assertEquals("hidden", facts["chrome-before"])
-        assertEquals("shown", facts["chrome-after"], "hidden chrome")
-        assertEquals("shown", facts["tooltip-hover"], "hover label: $facts")
-        assertEquals("shown", facts["tooltip-key"], "keyboard label: $facts")
+        val checks = facts.filterKeys { it.startsWith("access-") }
+        assertTrue(checks.size >= 20, "$facts")
+        checks.forEach { (name, result) ->
+            assertEquals("ok", result, "$name: $facts")
+            assertEquals("ok", facts[name.replaceFirst("access-", "tabs-")], "$name native Tab: $facts")
+            assertEquals("ok", facts[name.replaceFirst("access-", "clicks-")], "$name native click: $facts")
+        }
+        assertEquals("ok", facts["skip-timeout"], "$facts")
+        assertEquals("yes", facts["skip-timeout-restored"], "$facts")
     }
+
+    @Test
+    fun blocked_shortcuts_and_nested_focus_use_the_same_access_boundary() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        assertEquals("0", facts["lock-shortcuts"], "$facts")
+        assertEquals("0", facts["opening-shortcuts"], "$facts")
+        assertEquals("shortcutsCloseButton", facts["immediate-modal-tab"], "$facts")
+        assertEquals("visible", facts["confirm-tab"], "$facts")
+        assertEquals("confirmOpener", facts["confirm-return"], "$facts")
+        assertEquals("end", facts["confirm-rebuilt-return"], "$facts")
+        assertEquals("confirmPointerOpener", facts["confirm-pointer-return"], "$facts")
+        assertEquals("visible", facts["font-tab"], "$facts")
+        assertEquals("1", facts["font-import"], "$facts")
+        assertEquals("subtitleFontRow", facts["font-return"], "$facts")
+    }
+
+    @Test
+    fun real_keyboard_and_pointer_input_draw_both_bands_only_for_keyboard_focus() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        listOf("time-click", "chat-click", "button-click").forEach { assertEquals("PLAIN", facts[it], "$it: $facts") }
+        listOf("time-tab", "play-key", "slider-key", "seek-key").forEach { assertEquals("RING", facts[it], "$it: $facts") }
+        assertEquals("shown", facts["tooltip-key"], "$facts")
+    }
+
+    @Test
+    fun idle_buttons_and_ranges_release_the_native_hold_and_really_hide() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        listOf("button-hold", "slider-hold", "seek-hold").forEach { assertEquals("released", facts[it], "$it: $facts") }
+        listOf("button-idle", "slider-idle", "seek-idle").forEach { assertEquals("hidden", facts[it], "$it: $facts") }
+        listOf("button-idle-focus", "slider-idle-focus", "seek-idle-focus").forEach { assertEquals("playerRoot", facts[it], "$facts") }
+        assertEquals("hidden", facts["chrome-before"], "$facts")
+        assertEquals("shown", facts["chrome-after"], "$facts")
+    }
+
+    @Test
+    fun range_arrows_adjust_in_place_and_publish_the_slider_action() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        listOf("slider", "seek").forEach {
+            assertEquals("adjusted-in-place", facts["$it-arrows"], "$facts")
+            assertEquals("4", facts["$it-bridge"], "$facts")
+        }
+        assertEquals("volumeSlider", facts["slider-before-idle-focus"], "$facts")
+        assertEquals("seek", facts["seek-before-idle-focus"], "$facts")
+    }
+
+    @Test
+    fun overlays_confine_forward_and_reverse_tabs_and_restore_the_hud() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        listOf("modal-tab", "info-tab", "error-tab", "lock-tab").forEach {
+            assertEquals("visible", facts[it], "$it: $facts")
+        }
+        listOf("overlay-restored", "lock-restored", "modal-restored", "error-restored").forEach {
+            assertEquals("yes", facts[it], "$it: $facts")
+        }
+    }
+
+    @Test
+    fun prompts_opening_lock_and_modal_focus_do_not_reveal_the_hud() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        listOf("skip-focus", "next-focus", "opening-focus", "lock-focus", "modal-focus").forEach {
+            assertEquals("hidden", facts[it], "$it: $facts")
+        }
+        assertEquals("0", facts["nonhud-toggle"], "$facts")
+        assertEquals("0", facts["nonhud-hold"], "$facts")
+    }
+
+    @Test
+    fun error_and_modal_scrims_keep_the_underlying_chrome_hidden() {
+        if (!System.getProperty("os.name").contains("Mac", ignoreCase = true)) return
+        assertEquals("RING", facts["error-ring"], "$facts")
+        assertEquals("RING", facts["modal-ring"], "$facts")
+        assertEquals("hidden", facts["error-chrome"], "$facts")
+        assertEquals("hidden", facts["modal-header"], "$facts")
+    }
+
 }
 
 private fun playerFocusFacts(): Map<String, String> {
@@ -265,8 +313,21 @@ private fun playerFocusFacts(): Map<String, String> {
     val app = if (File(here, "src/desktopMain/native/macos").isDirectory) here else File(here, "composeApp")
     val page = File(app, "src/desktopMain/resources/player-ui")
     val source = File(app, "src/desktopTest/native/PlayerKeyboardFocusProbe.mm")
-    val binary = Files.createTempFile("player-focus-", "").toFile()
-    binary.deleteOnExit()
+    val directory = Files.createTempDirectory("player-focus-").toFile()
+    try {
+    val bundle = File(directory, "FocusCheck.app")
+    val contents = File(bundle, "Contents").apply { mkdirs() }
+    val binary = File(contents, "MacOS/focus-check").apply { parentFile.mkdirs() }
+    File(contents, "Info.plist").writeText("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleExecutable</key><string>focus-check</string>
+        <key>CFBundleIdentifier</key><string>com.nuvio.focuscheck</string>
+        <key>CFBundleName</key><string>Focus check</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        </dict></plist>
+    """.trimIndent())
     val compile = ProcessBuilder(
         listOf(
             "xcrun", "clang++", "-std=c++17", "-fobjc-arc", "-Wno-deprecated-declarations",
@@ -279,12 +340,14 @@ private fun playerFocusFacts(): Map<String, String> {
     val compileLog = compile.inputStream.bufferedReader().readText()
     assertTrue(compile.waitFor(60, TimeUnit.SECONDS), compileLog)
     assertEquals(0, compile.exitValue(), compileLog)
-    val run = ProcessBuilder(listOf(binary.absolutePath, page.absolutePath))
-        .redirectErrorStream(true)
-        .start()
-    val output = run.inputStream.bufferedReader().readText()
-    assertTrue(run.waitFor(60, TimeUnit.SECONDS), output)
+    val log = File(directory, "result.txt")
+    val run = ProcessBuilder(listOf("/usr/bin/open", "-n", "-W", "--stdout", log.absolutePath,
+        "--stderr", log.absolutePath, bundle.absolutePath, "--args", page.absolutePath, File(source.parentFile, "PlayerAccessTransitions.js").absolutePath))
+        .redirectErrorStream(true).start()
+    assertTrue(run.waitFor(180, TimeUnit.SECONDS), "The focus check did not finish")
+    val output = log.takeIf { it.isFile }?.readText().orEmpty() + run.inputStream.bufferedReader().readText()
     assertEquals(0, run.exitValue(), output)
+    assertTrue(output.contains("probe-complete=yes"), output)
     return output.lineSequence()
         .map { it.trim() }
         .filter { it.contains('=') }
@@ -292,6 +355,9 @@ private fun playerFocusFacts(): Map<String, String> {
             val parts = line.split('=', limit = 2)
             parts[0] to parts[1]
         }
+    } finally {
+        assertTrue(directory.deleteRecursively() || !directory.exists(), "The focus check left temporary files")
+    }
 }
 
 private fun PixelMap.showsTwoToneFocusRing(): Boolean {
@@ -326,12 +392,3 @@ private fun isLightFocusRing(color: Color): Boolean =
 
 private fun isDarkFocusRing(color: Color): Boolean =
     color.alpha > 0.6f && color.red < 0.08f && color.green < 0.08f && color.blue < 0.10f
-
-private fun readPlayerFile(name: String): String {
-    val relative = "src/desktopMain/resources/player-ui/$name"
-    val candidates = listOf(File(relative), File("composeApp/$relative"))
-    candidates.firstOrNull { it.isFile }?.let { return it.readText() }
-    val stream = PlayerKeyboardFocusTest::class.java.classLoader.getResourceAsStream("player-ui/$name")
-    return stream?.bufferedReader()?.use { it.readText() }
-        ?: error("Missing player-ui/$name from ${File(".").absolutePath}")
-}

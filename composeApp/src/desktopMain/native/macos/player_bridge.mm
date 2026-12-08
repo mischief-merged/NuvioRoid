@@ -1510,6 +1510,7 @@ static char kPlayerUiQueueKey;
         [contentController addScriptMessageHandler:_scriptHandler name:@"player"];
 
         WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+        configuration.preferences.tabFocusesLinks = YES;
         configuration.userContentController = contentController;
         _controlsImages = [PlayerControlsImages new];
         _controlsImages.player = self;

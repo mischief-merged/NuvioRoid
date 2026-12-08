@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -23,6 +24,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.details.components.DownloadChoiceDialog
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
@@ -160,7 +162,7 @@ internal fun DownloadStorageSummary(
                 }
             }
             if (state.inUse.size > 1) {
-                TextButton(onClick = { expanded = !expanded }) {
+                TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { expanded = !expanded }) {
                     Text(
                         stringResource(
                             if (expanded) Res.string.downloads_storage_hide_locations else Res.string.downloads_storage_show_locations,
@@ -181,7 +183,7 @@ internal fun DownloadStorageSummary(
                         Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (onManageLocations != null) {
-                        TextButton(onClick = onManageLocations) {
+                        TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = onManageLocations) {
                             Text(stringResource(Res.string.downloads_storage_manage), style = MaterialTheme.typography.labelLarge)
                         }
                     }
@@ -246,7 +248,7 @@ private fun StorageLimitLine(
                 modifier = Modifier.semantics {
                     contentDescription = title
                     stateDescription = value
-                },
+                }.nuvioFocusBorder(ButtonDefaults.textShape),
             ) {
                 Text(
                     text = buttonLabel,

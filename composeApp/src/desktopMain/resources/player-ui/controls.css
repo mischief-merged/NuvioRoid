@@ -207,12 +207,6 @@ button:disabled {
   pointer-events: none;
 }
 
-.player.chrome-hidden:has(button:focus-visible, .scrub:focus-visible, .volume-slider:focus-visible) :is(.top-gradient, .bottom-gradient, .metadata, .header-actions, .center-controls, .progress),
-.player.chrome-hidden.keyboard-focus:has(input:focus-visible, select:focus-visible, textarea:focus-visible) :is(.top-gradient, .bottom-gradient, .metadata, .header-actions, .center-controls, .progress) {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 .player.opening-active .top-gradient,
 .player.opening-active .bottom-gradient,
 .player.opening-active .parental-guide,
@@ -2134,6 +2128,15 @@ button:disabled {
 .modal-layer.modal-visible {
   opacity: 1;
   pointer-events: auto;
+  transition: none;
+}
+
+/* Keyboard traversal may arrive in the same event that reveals a control. */
+.player.keyboard-focus .header-actions,
+.player.keyboard-focus .center-controls,
+.player.keyboard-focus .progress,
+.modal-layer.modal-visible .track-panel {
+  transition: none;
 }
 
 .modal-layer.modal-closing {

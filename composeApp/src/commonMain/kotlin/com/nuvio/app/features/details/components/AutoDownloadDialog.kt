@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,6 +33,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtonStyle
 import com.nuvio.app.core.ui.DialogButtons
@@ -147,7 +149,7 @@ internal fun AutoDownloadDialog(
                         )
                     }
                 }
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = {
                     mix = if (scope == AutoDownloadScope.NextUnwatched) AutoDownloadMix(nextUnwatched = keepCount)
                         else AutoDownloadMix(latestReleased = keepCount)
                 }) {
@@ -169,7 +171,7 @@ internal fun AutoDownloadDialog(
                     mix = currentMix.copy(randomRewatch = it)
                 }
                 if (currentMix.randomRewatch > 0) {
-                    TextButton(onClick = { shuffle = true }, enabled = !shuffle) {
+                    TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { shuffle = true }, enabled = !shuffle) {
                         Text(stringResource(if (shuffle) Res.string.downloads_auto_shuffle_saved else Res.string.downloads_auto_shuffle))
                     }
                 }
@@ -274,12 +276,12 @@ private fun MixCount(label: String, count: Int, onChange: (Int) -> Unit) {
         val fewer = stringResource(Res.string.downloads_auto_fewer, label)
         TextButton(
             onClick = { onChange(count - 1) }, enabled = count > 0,
-            modifier = Modifier.semantics { contentDescription = fewer },
+            modifier = Modifier.semantics { contentDescription = fewer }.nuvioFocusBorder(ButtonDefaults.textShape),
         ) { Text(stringResource(Res.string.downloads_auto_minus)) }
         val more = stringResource(Res.string.downloads_auto_more, label)
         TextButton(
             onClick = { onChange(count + 1) }, enabled = count < 20,
-            modifier = Modifier.semantics { contentDescription = more },
+            modifier = Modifier.semantics { contentDescription = more }.nuvioFocusBorder(ButtonDefaults.textShape),
         ) { Text(stringResource(Res.string.downloads_auto_plus)) }
     }
 }

@@ -22,7 +22,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
-import androidx.compose.ui.test.requestFocus
 import com.nuvio.app.core.ui.NuvioTheme
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
@@ -148,7 +147,7 @@ class DownloadStorageLimitControlTest {
     fun the_limit_is_chosen_with_the_keyboard_from_named_radio_buttons_of_one_group() {
         show(50)
         compose.onNodeWithContentDescription(text(Res.string.downloads_auto_storage_limit))
-            .requestFocus()
+            .assertDownloadsFocusRing()
             .performKeyInput { pressKey(Key.Enter) }
         val radioButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
 
@@ -158,7 +157,7 @@ class DownloadStorageLimitControlTest {
                     .assert(hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)))
             }
         compose.onNode(hasContentDescription(text(Res.string.downloads_auto_storage_limit_value, 250)) and radioButton)
-            .requestFocus()
+            .assertDownloadsFocusRing()
             .performKeyInput { pressKey(Key.Enter) }
 
         assertEquals(listOf<Pair<Int, Int?>>(profile to 250), saved)

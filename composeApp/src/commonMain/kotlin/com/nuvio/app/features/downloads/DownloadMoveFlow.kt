@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -294,7 +295,7 @@ internal fun DestinationDialog(
                 TextButton(
                     onClick = { onPickLocation(location) },
                     enabled = connected,
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }.nuvioFocusBorder(ButtonDefaults.textShape),
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         Text(location.name, style = MaterialTheme.typography.titleSmall)
@@ -307,7 +308,7 @@ internal fun DestinationDialog(
                 }
             }
             if (onPickOther != null) {
-                TextButton(onClick = onPickOther, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onPickOther, modifier = Modifier.fillMaxWidth().nuvioFocusBorder(ButtonDefaults.textShape)) {
                     Text(stringResource(Res.string.downloads_move_destination_other))
                 }
             }
@@ -343,13 +344,13 @@ private fun ChoiceDialog(
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "" },
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                TextButton(onClick = onAll, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onAll, modifier = Modifier.fillMaxWidth().nuvioFocusBorder(ButtonDefaults.textShape)) {
                     Text(stringResource(Res.string.download_folder_choice_all))
                 }
-                TextButton(onClick = onSome, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onSome, modifier = Modifier.fillMaxWidth().nuvioFocusBorder(ButtonDefaults.textShape)) {
                     Text(stringResource(Res.string.download_folder_choice_some))
                 }
-                TextButton(onClick = onNone, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onNone, modifier = Modifier.fillMaxWidth().nuvioFocusBorder(ButtonDefaults.textShape)) {
                     Text(stringResource(Res.string.download_folder_choice_none))
                 }
                 Text(
@@ -450,6 +451,7 @@ private fun ChecklistDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 32.dp)
+                                .nuvioFocusBorder(RoundedCornerShape(8.dp))
                                 .toggleable(value = checked, role = Role.Checkbox) { on -> if (on) selected.add(item.id) else selected.remove(item.id) }
                                 .padding(vertical = 4.dp)
                                 .semantics { contentDescription = label },
@@ -467,10 +469,10 @@ private fun ChecklistDialog(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { selected.clear(); all.forEach { selected.add(it.id) } }) {
+            TextButton(onClick = { selected.clear(); all.forEach { selected.add(it.id) } }, modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape)) {
                 Text(stringResource(Res.string.download_folder_checklist_select_all))
             }
-            TextButton(onClick = { selected.clear() }) { Text(stringResource(Res.string.download_folder_checklist_select_none)) }
+            TextButton(onClick = { selected.clear() }, modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape)) { Text(stringResource(Res.string.download_folder_checklist_select_none)) }
         }
         Text(
             text = stringResource(Res.string.download_folder_checklist_total, pluralStringResource(Res.plurals.download_folder_items, selected.size, selected.size), formatBytes(total)),

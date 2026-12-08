@@ -127,6 +127,9 @@ object ControllerManager {
     private val _isNavigationActive = MutableStateFlow(false)
     val isNavigationActive: StateFlow<Boolean> = _isNavigationActive.asStateFlow()
 
+    private val _isNavigationCursorHidden = MutableStateFlow(false)
+    val isNavigationCursorHidden: StateFlow<Boolean> = _isNavigationCursorHidden.asStateFlow()
+
     private val _connectedControllerCount = MutableStateFlow(0)
     val connectedControllerCount: StateFlow<Int> = _connectedControllerCount.asStateFlow()
 
@@ -159,6 +162,7 @@ object ControllerManager {
     /** Marks spatial navigation as active without enabling controller-only hint UI. */
     fun notifyNavigationInput(): Boolean {
         KeyboardFocus.arm()
+        _isNavigationCursorHidden.value = true
         lastControllerInputEpochMs = System.currentTimeMillis()
         val transitioned = !_isNavigationActive.value
         if (transitioned) {
@@ -167,20 +171,18 @@ object ControllerManager {
         return transitioned
     }
 
-    fun notifyMouseOrKeyboardInput() {
+    fun notifyPointerMovement() {
         // Guard against synthetic AWT mouse move events fired immediately during layout/cursor changes
         val elapsed = System.currentTimeMillis() - lastControllerInputEpochMs
         if (elapsed < 180L) return
-        ControllerFocusEngine.resumeSpatialFocus()
-        if (_isControllerActive.value) {
-            _isControllerActive.value = false
-        }
-        if (_isNavigationActive.value) {
-            _isNavigationActive.value = false
-        }
+        // Movement restores the pointer and dismisses controller hints. Keep keyboard selection,
+        // its effects, and Enter together until a press explicitly releases them.
+        _isNavigationCursorHidden.value = false
+        _isControllerActive.value = false
     }
 
     fun forceDeactivateController() {
+        _isNavigationCursorHidden.value = false
         KeyboardFocus.disarm()
         ControllerFocusEngine.resumeSpatialFocus()
         if (_isControllerActive.value) {
@@ -242,7 +244,7 @@ object ControllerManager {
     fun dispatchKeyboardSelect(): Boolean {
         // Only activate when the user has already entered spatial navigation. Otherwise Enter on a
         // freshly opened screen would open the auto-selected item before its ring is ever shown.
-        if (!_isNavigationActive.value) return false
+        if (!_isNavigationActive.value || !KeyboardFocus.armed) return false
         // Deferred routes and screens without controllerFocusable nodes (e.g. details) leave the
         // engine without a focused node. Returning false lets Compose's native Enter handling
         // activate the focused button instead of the engine swallowing the key.

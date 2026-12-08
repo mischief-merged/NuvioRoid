@@ -32,6 +32,8 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.performScrollTo
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.ui.NuvioTheme
+import com.nuvio.app.features.downloads.assertDownloadsFocusRing
+import com.nuvio.app.features.details.components.AutoDownloadDialog
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.details.components.SeasonDownloadButton
 import com.nuvio.app.features.downloads.AutoDownloadMix
@@ -150,6 +152,32 @@ class AutoDownloadDialogTest {
         keepCount = 10,
         scope = AutoDownloadScope.LatestReleased,
     )
+
+    @org.junit.After
+    fun resetKeyboardFocus() { com.nuvio.app.controller.ControllerManager.forceDeactivateController() }
+
+    @Test
+    fun the_mix_action_draws_the_shared_focus_ring() {
+        compose.setContent { NuvioTheme {
+            AutoDownloadDialog(show, existingRule, profile, controller, onDismiss = {})
+        } }
+        compose.onNodeWithText(text(Res.string.downloads_auto_mix)).performScrollTo().assertDownloadsFocusRing()
+    }
+
+    @Test
+    fun mix_counters_and_shuffle_draw_the_shared_focus_ring() {
+        compose.setContent { NuvioTheme {
+            AutoDownloadDialog(show, existingRule.copy(mix = AutoDownloadMix(1, 2, 3)),
+                profile, controller, onDismiss = {})
+        } }
+        listOf(Res.string.downloads_auto_scope_next, Res.string.downloads_auto_scope_latest,
+            Res.string.downloads_auto_random).forEach { part ->
+            listOf(Res.string.downloads_auto_fewer, Res.string.downloads_auto_more).forEach {
+                compose.onNodeWithContentDescription(text(it, text(part))).performScrollTo().assertDownloadsFocusRing()
+            }
+        }
+        compose.onNodeWithText(text(Res.string.downloads_auto_shuffle)).performScrollTo().assertDownloadsFocusRing()
+    }
 
     @Test
     fun a_mix_saves_three_counts_up_to_twenty_for_the_original_profile() {

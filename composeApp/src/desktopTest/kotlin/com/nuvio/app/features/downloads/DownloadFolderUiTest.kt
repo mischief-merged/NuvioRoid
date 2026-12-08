@@ -22,7 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
-import androidx.compose.ui.test.requestFocus
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.features.settings.DownloadFolderSetting
@@ -254,11 +254,51 @@ class DownloadFolderUiTest {
         val folders = FakeFolders(state(location("app", "/app/downloads", default = true)))
         compose.setContent { NuvioTheme { DownloadFolderSetting(isTablet = false, controller = folders) } }
 
-        compose.onNode(hasText(text(Res.string.settings_download_folder_change)) and isButton()).requestFocus()
+        compose.onNode(hasText(text(Res.string.settings_download_folder_change)) and isButton()).assertDownloadsFocusRing()
         compose.onNode(hasText(text(Res.string.settings_download_folder_change)) and isButton()).performKeyInput { pressKey(Key.Enter) }
         compose.waitUntil(5_000) { folders.pickCalls > 0 }
 
         assertEquals(1, folders.pickCalls)
+    }
+
+    @Test
+    fun folder_settings_and_leftover_actions_draw_the_ring_when_reached_by_tab() {
+        val folders = FakeFolders(twoLocations.copy(locations = twoLocations.locations.map {
+            it.copy(isDefault = it.id != "app")
+        }, leftovers = listOf(
+            LeftoverCopy("copy", "Saved", 12, "/old", "/new"),
+            LeftoverCopy("record", "Pending", 0, "/pending", "", LeftoverKind.Unresolved),
+        )))
+        compose.setContent { NuvioTheme { androidx.compose.foundation.lazy.LazyColumn {
+            item { DownloadFolderSetting(isTablet = false, controller = folders) }
+        } } }
+        try {
+            listOf(Res.string.settings_download_folder_change, Res.string.settings_download_folder_use_default,
+                Res.string.settings_download_location_move_here, Res.string.settings_download_location_move_away,
+                Res.string.download_folder_leftover_remove, Res.string.download_folder_leftover_keep,
+                Res.string.download_folder_unresolved_set_aside).forEach {
+                compose.onAllNodesWithText(text(it))[0].assertDownloadsFocusRing()
+            }
+            compose.onNodeWithContentDescription(text(Res.string.settings_download_location_show_description, "Movies"))
+                .assertDownloadsFocusRing()
+        } finally { ControllerManager.forceDeactivateController() }
+    }
+
+    @Test
+    fun finish_within_menu_options_draw_the_ring_with_plain_tab_and_select_with_enter() {
+        var selected: Int? = null
+        compose.setContent { NuvioTheme {
+            com.nuvio.app.features.viewingtime.FinishWithinChip(null, { selected = it })
+        } }
+        compose.onNodeWithText(text(Res.string.finish_within_title)).activateWithDownloadsRing()
+        try {
+            val labels = listOf(text(Res.string.finish_within_off)) + listOf(30, 60, 120).map {
+                text(Res.string.finish_within_minutes, it)
+            }
+            labels.forEach { compose.onNodeWithText(it).assertDownloadsFocusRing() }
+            compose.onNodeWithText(labels.last()).performKeyInput { pressKey(Key.Enter) }
+            compose.runOnIdle { assertEquals(120, selected) }
+        } finally { ControllerManager.forceDeactivateController() }
     }
 
     // The steps of a move
@@ -290,6 +330,31 @@ class DownloadFolderUiTest {
     }
 
     @Test
+    fun all_move_choices_draw_the_shared_focus_ring() {
+        val folders = FakeFolders(twoLocations)
+        showFlow(folders, MoveRequest.ChangeDefault("/Volumes/Archive/Movies"), episodes + movie)
+        waitFor(text(Res.string.download_folder_choice_all))
+        try {
+            listOf(Res.string.download_folder_choice_all, Res.string.download_folder_choice_some,
+                Res.string.download_folder_choice_none).forEach {
+                compose.onNode(hasText(text(it)) and isButton()).assertDownloadsFocusRing()
+            }
+        } finally { ControllerManager.forceDeactivateController() }
+    }
+
+    @Test
+    fun all_destination_choices_draw_the_shared_focus_ring() {
+        val folders = FakeFolders(twoLocations)
+        showFlow(folders, MoveRequest.MoveItems(setOf(episodes[0].id)), episodes)
+        waitFor(text(Res.string.downloads_move_destination_title))
+        try {
+            compose.onNode(hasContentDescription(text(Res.string.downloads_move_destination_option,
+                "Movies", "/Volumes/Archive/Movies"))).assertDownloadsFocusRing()
+            compose.onNodeWithText(text(Res.string.downloads_move_destination_other)).assertDownloadsFocusRing()
+        } finally { ControllerManager.forceDeactivateController() }
+    }
+
+    @Test
     fun leaving_everything_where_it_is_saves_the_folder_and_moves_nothing() {
         val folders = FakeFolders(twoLocations)
         showFlow(folders, MoveRequest.ChangeDefault("/Volumes/Archive/Movies"), episodes + movie)
@@ -300,6 +365,28 @@ class DownloadFolderUiTest {
 
         assertEquals(listOf("/Volumes/Archive/Movies"), folders.defaults)
         assertTrue(folders.moves.isEmpty())
+    }
+
+    @Test
+    fun the_real_move_flow_rings_bulk_actions_and_expanded_episode_rows() {
+        val folders = FakeFolders(twoLocations).apply { bytes = episodes.associate { it.id to it.moveBytes } }
+        showFlow(folders, MoveRequest.ChangeDefault("/Volumes/Archive/Movies"), episodes)
+        waitFor(text(Res.string.download_folder_choice_some))
+        compose.onNode(hasText(text(Res.string.download_folder_choice_some)) and isButton()).performClick()
+        waitFor("Show A")
+        try {
+            ControllerManager.notifyNavigationInput()
+            listOf(Res.string.download_folder_checklist_select_all, Res.string.download_folder_checklist_select_none).forEach {
+                val target = compose.onNodeWithText(text(it))
+                target.assertDownloadsFocusRing()
+            }
+            compose.onNodeWithContentDescription(text(Res.string.download_folder_checklist_expand, "Show A")).performClick()
+            ControllerManager.notifyNavigationInput()
+            val row = compose.onNode(hasContentDescription("S01E01", substring = true) and isCheckbox())
+            row.assertDownloadsFocusRing()
+            row.performKeyInput { pressKey(Key.Enter) }
+            row.assertIsOn()
+        } finally { ControllerManager.forceDeactivateController() }
     }
 
     @Test

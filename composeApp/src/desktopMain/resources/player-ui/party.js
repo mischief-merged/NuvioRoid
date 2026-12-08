@@ -93,7 +93,7 @@ const partyAction = (element, focusKey, onClick) => {
   element.dataset.partyFocus = focusKey;
   element.addEventListener("click", event => {
     event.stopPropagation();
-    onClick();
+    onClick(element);
   });
   return element;
 };
@@ -199,13 +199,7 @@ const renderPartyChrome = () => {
 
   const members = partyMembers();
   const message = String(party.pillMessage || "").trim();
-  const visible = Boolean(
-    party.active &&
-    members.length &&
-    (state.controlsVisible || party.pillPinned) &&
-    !activeModal &&
-    !state.isInPip,
-  );
+  const { partyVisible: visible } = playerAccessState();
   root.classList.toggle("party-pill-visible", visible);
   partyPill.classList.toggle("visible", visible);
   partyPill.setAttribute("aria-hidden", visible ? "false" : "true");
@@ -239,7 +233,12 @@ const copyPartyInvite = () => {
   if (activeModal === "party") renderPartyModal();
 };
 
-const showPartyConfirm = ({ title, message, confirmLabel, danger, onConfirm }) => {
+let partyConfirmOpener = null;
+let partyConfirmFocusKey = "";
+const showPartyConfirm = ({ title, message, confirmLabel, danger, onConfirm, opener }) => {
+  if (activeModal !== "party" || !playerAccessState().canOpenModal) return;
+  partyConfirmOpener = opener || document.activeElement;
+  partyConfirmFocusKey = partyConfirmOpener?.dataset.partyFocus || "";
   partyConfirmHandler = onConfirm;
   partyConfirmTitle.textContent = title || "";
   partyConfirmMessage.textContent = message || "";
@@ -249,15 +248,21 @@ const showPartyConfirm = ({ title, message, confirmLabel, danger, onConfirm }) =
   partyConfirmAccept.setAttribute("aria-label", confirmLabel || "Confirm");
   partyConfirmAccept.classList.toggle("danger", Boolean(danger));
   partyConfirmAccept.classList.toggle("primary", !danger);
-  partyPanel.inert = true;
   partyConfirm.hidden = false;
+  syncKeyboardAccess();
   partyConfirmAccept.focus({ preventScroll: true });
 };
 
 const closePartyConfirm = () => {
   partyConfirmHandler = null;
   partyConfirm.hidden = true;
-  partyPanel.inert = false;
+  syncKeyboardAccess();
+  const opener = partyConfirmOpener?.isConnected ? partyConfirmOpener
+    : Array.from(partyPanel.querySelectorAll("[data-party-focus]"))
+      .find(element => element.dataset.partyFocus === partyConfirmFocusKey);
+  partyConfirmOpener = null;
+  partyConfirmFocusKey = "";
+  if (activeModal === "party" && opener && !opener.closest("[inert]")) focusControlForKeyboard(opener);
 };
 
 const isPartyConfirmOpen = () => activeModal === "party" && !partyConfirm.hidden;
@@ -324,7 +329,8 @@ const buildPartyCode = party => {
   return section;
 };
 
-const confirmPartyRemoval = member => showPartyConfirm({
+const confirmPartyRemoval = (member, opener) => showPartyConfirm({
+  opener,
   title: member.removeTitle,
   message: partyLabel("removeMessage"),
   confirmLabel: partyLabel("remove"),
@@ -358,7 +364,7 @@ const buildPartyMembers = party => {
     copy.appendChild(partyElement("span", "party-member-status", member.status || ""));
     row.appendChild(copy);
     if (member.canRemove) {
-      row.appendChild(partyIconButton("icon-remove", partyLabel("remove"), "muted", `remove:${member.id}`, () => confirmPartyRemoval(member)));
+      row.appendChild(partyIconButton("icon-remove", partyLabel("remove"), "muted", `remove:${member.id}`, opener => confirmPartyRemoval(member, opener)));
     }
     section.appendChild(row);
   });
@@ -437,7 +443,8 @@ const buildPartyContent = party => {
     section.appendChild(partyButtonElement(partyLabel("watchWithParty"), "primary", "watch", () => closeAndSendParty("partyWatch")));
     const switchLabel = String(party.switchLabel || "").trim();
     if (switchLabel) {
-      section.appendChild(partyButtonElement(switchLabel, "", "switch", () => showPartyConfirm({
+      section.appendChild(partyButtonElement(switchLabel, "", "switch", opener => showPartyConfirm({
+        opener,
         title: partyLabel("switchTitle"),
         message: party.switchMessage,
         confirmLabel: partyLabel("switchConfirm"),
@@ -451,7 +458,8 @@ const buildPartyContent = party => {
   const actions = partyElement("div", "party-actions");
   actions.appendChild(partyButtonElement(partyLabel("leave"), "", "leave", () => closeAndSendParty("partyLeave")));
   if (party.canEnd) {
-    actions.appendChild(partyButtonElement(partyLabel("end"), "danger", "end", () => showPartyConfirm({
+    actions.appendChild(partyButtonElement(partyLabel("end"), "danger", "end", opener => showPartyConfirm({
+      opener,
       title: partyLabel("endTitle"),
       message: partyLabel("endMessage"),
       confirmLabel: partyLabel("end"),

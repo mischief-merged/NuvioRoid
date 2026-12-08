@@ -425,6 +425,7 @@ let scrubPositionMs = 0;
 let tapTimer = 0;
 let activeModal = "";
 let pendingSubtitleMenuToken = null;
+let pendingSubtitleMenuTimer = 0;
 let activeModalFocusKey = "";
 let activeModalFocusIndex = -1;
 let pressedButton = null;
@@ -478,7 +479,6 @@ let chromeAutoHideActivity = 0;
 let chromeInteractionLastNotedAt = 0;
 let isChromePointerInside = false;
 let isChromePointerDown = false;
-let isChromeFocusInside = false;
 let lastSentChromeInteracting = false;
 let hiddenCursorTimer = 0;
 let hiddenCursorTemporarilyVisible = false;
@@ -530,6 +530,7 @@ const syncPipLockLabels = () => {
 };
 const setPipLocked = locked => {
   isPipLocked = locked;
+  if (locked && (activeModal || pendingSubtitleMenuToken !== null)) closePlayerModal(false, false);
   if (locked && document.body.style.cursor && document.body.style.cursor.includes("resize")) {
     document.body.style.cursor = "";
   }
@@ -546,6 +547,7 @@ const setPipLocked = locked => {
     pipLockBadge.hidden = !locked;
   }
   syncPipLockLabels();
+  syncKeyboardAccess();
 };
 const prefersReducedMotion = window.matchMedia &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1112,11 +1114,7 @@ const setModalVisibility = (modal, visible, animated = true) => {
     modal.dataset.modalState = "open";
     modal.hidden = false;
     modal.classList.remove("modal-closing");
-    window.requestAnimationFrame(() => {
-      if (modal.dataset.modalState === "open") {
-        modal.classList.add("modal-visible");
-      }
-    });
+    modal.classList.add("modal-visible");
     return;
   }
 
@@ -1139,9 +1137,15 @@ const setModalVisibility = (modal, visible, animated = true) => {
   modalCloseTimers.set(modal, timer);
 };
 
+const clearPendingSubtitleMenu = () => {
+  window.clearTimeout(pendingSubtitleMenuTimer);
+  pendingSubtitleMenuTimer = 0;
+  pendingSubtitleMenuToken = null;
+};
+
 const closePlayerModal = (notifyDismiss = false, animated = true) => {
   const wasWaitingForSubtitles = pendingSubtitleMenuToken !== null;
-  pendingSubtitleMenuToken = null;
+  clearPendingSubtitleMenu();
   const closingModal = activeModal;
   activeModal = "";
   activeModalFocusKey = "";
@@ -1166,27 +1170,31 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
 };
 
 const finishSubtitleMenuOpen = () => {
-  if (pendingSubtitleMenuToken !== null && playbackErrorText()) {
+  if (pendingSubtitleMenuToken !== null && (playbackErrorText() || !playerAccessState().canOpenModal)) {
     closePlayerModal(false, false);
     return;
   }
   if (pendingSubtitleMenuToken === null ||
       (Number(state.subtitleMenuReadyToken) || 0) <= pendingSubtitleMenuToken) return;
-  pendingSubtitleMenuToken = null;
+  clearPendingSubtitleMenu();
   openPlayerModal("subtitles", true);
 };
 
 const openPlayerModal = (modal, subtitleMenuReady = false) => {
+  if (!playerAccessState().canOpenModal) return;
   if (modal === "subtitles" && !subtitleMenuReady) {
     if (pendingSubtitleMenuToken !== null || playbackErrorText()) return;
+    if (fontPickerOpen) setFontPickerOpen(false);
     if (activeModal) closePlayerModal(false, false);
     // Wait for the restored app choice before painting any selected language.
     pendingSubtitleMenuToken = Number(state.subtitleMenuReadyToken) || 0;
+    pendingSubtitleMenuTimer = window.setTimeout(() => closePlayerModal(false, false), 2000);
     send("nativeModalState", 1);
     send("subtitleMenuOpened", 0);
     return;
   }
-  pendingSubtitleMenuToken = null;
+  clearPendingSubtitleMenu();
+  if (fontPickerOpen) setFontPickerOpen(false);
   const targetModal = modalByName[modal];
   if (!targetModal) {
     closePlayerModal(false);
@@ -1779,9 +1787,12 @@ const renderFontPicker = () => {
 };
 
 const setFontPickerOpen = open => {
+  if (open && (activeModal !== "subtitles" || !playerAccessState().canOpenModal)) return;
   fontPickerOpen = open;
   if (open) renderFontPicker();
   setModalVisibility(subtitleFontModal, open);
+  syncKeyboardAccess();
+  if (!open && activeModal === "subtitles") focusControlForKeyboard(subtitleFontRow);
 };
 
 const renderSubtitleModal = () => {
@@ -2605,12 +2616,12 @@ const renderChapterMarks = () => {
 
 const getActiveModalElement = () => {
   if (!activeModal) return null;
-  return isPartyConfirmOpen() ? partyConfirm : modalByName[activeModal];
+  return playerAccessState().overlay;
 };
 
 const getModalFocusableElements = modalEl => {
   if (!modalEl) return [];
-  return Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])'))
+  return Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), a[href], [tabindex]:not([tabindex="-1"])'))
     .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
 };
 
@@ -2798,9 +2809,7 @@ const renderOpeningOverlay = suppress => {
   setImageSource(openingLogoFill, state.openingLogo);
 
   const hasProgress = progress !== null;
-  const openingBootstrap = !hasReceivedPlayerControls;
-  const wantsOpening = Boolean(openingBootstrap || state.showOpeningOverlay);
-  const showOpening = Boolean(!suppress && wantsOpening && state.isLoading);
+  const showOpening = Boolean(!suppress && isOpeningOverlayActive());
   const titleText = String(state.openingTitle || state.title || "").trim();
   const messageText = String(state.openingMessage || "").trim();
   const showHorizontalProgress = hasProgress && !logoUrl;
@@ -2928,8 +2937,7 @@ const renderNativePlaybackPrompts = () => {
   }
   skipPromptWasDismissed = Boolean(state.skipPromptDismissed);
 
-  const shouldShowSkip = Boolean(state.skipPromptVisible && (!state.skipPromptDismissed || state.controlsVisible));
-  const showSkip = Boolean(shouldShowSkip && (!skipPromptAutoHidden || state.controlsVisible));
+  const { skipVisible: showSkip, nextVisible: showNextEpisode } = playerAccessState();
   const showSkipProgress = Boolean(showSkip && !state.controlsVisible && !skipPromptAutoHidden && !state.skipPromptDismissed);
   skipPromptLabel.textContent = state.skipPromptLabel || "Skip";
   skipPrompt.setAttribute("aria-label", state.skipPromptLabel || "Skip");
@@ -2945,7 +2953,6 @@ const renderNativePlaybackPrompts = () => {
     skipPromptAutoHideActive = false;
   }
 
-  const showNextEpisode = Boolean(state.nextEpisodeVisible);
   const nextThumbUrl = setImageSource(nextEpisodeThumb, state.nextEpisodeThumbnail);
   const blurNextThumb = Boolean(nextThumbUrl) && Boolean(state.nextEpisodeThumbnailBlurred);
   nextEpisodeHeader.textContent = state.nextEpisodeHeaderLabel || "Next episode";
@@ -2958,16 +2965,17 @@ const renderNativePlaybackPrompts = () => {
   nextEpisodeCard.classList.toggle("playable", Boolean(state.nextEpisodePlayable));
   nextEpisodeCard.classList.toggle("has-thumb", Boolean(nextThumbUrl));
   nextEpisodeCard.classList.toggle("blur-thumb", blurNextThumb);
+  syncKeyboardAccess();
 };
 
 const isOpeningOverlayActive = () =>
-  Boolean((!hasReceivedPlayerControls || state.showOpeningOverlay) && state.isLoading);
+  Boolean(!state.isInPip && !state.isInMiniPlayer && (!hasReceivedPlayerControls || state.showOpeningOverlay) && state.isLoading);
 
 const isChromeInteractionTarget = target =>
   Boolean(target && target.closest && target.closest(chromeInteractionSelector));
 
 const isInteractingWithChrome = () =>
-  Boolean(isChromePointerDown || isScrubbing || isTextEntryTarget(document.activeElement) || isChromeFocusInside);
+  Boolean(isChromePointerDown || isScrubbing || isTextEntryTarget(document.activeElement));
 
 const canAutoHideChrome = showOpening => Boolean(
   state.controlsVisible &&
@@ -3090,10 +3098,10 @@ const syncChromeAutoHideTimer = showOpening => {
 };
 
 const isChromeHoldBlockingAutoHide = () =>
-  Boolean(isChromePointerDown || isScrubbing || activeModal || isTextEntryTarget(document.activeElement) || isChromeFocusInside);
+  Boolean(isChromePointerDown || isScrubbing || activeModal || isTextEntryTarget(document.activeElement));
 
 const syncNativeChromeInteraction = () => {
-  const interacting = isChromeHoldBlockingAutoHide();
+  const interacting = state.controlsVisible && isChromeHoldBlockingAutoHide();
   if (interacting === lastSentChromeInteracting) return;
   lastSentChromeInteracting = interacting;
   send("chromeInteraction", interacting ? 1 : 0);
@@ -3135,7 +3143,6 @@ const finishChromePointerInteraction = event => {
   window.setTimeout(() => {
     if (!isChromePointerDown) {
       flushStuckScrubbingIfNeeded();
-      isChromeFocusInside = isTextEntryTarget(document.activeElement) || isPlayerControlElement(document.activeElement);
       syncNativeChromeInteraction();
       if (state.controlsVisible) {
         noteChromeActivity(true);
@@ -3154,12 +3161,15 @@ const renderChrome = () => {
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);
   const isPlaying = Boolean(state.isPlaying);
   const showError = renderPlaybackError();
+  if ((activeModal || pendingSubtitleMenuToken !== null) && !playerAccessState().canOpenModal) {
+    closePlayerModal(false, false);
+    return;
+  }
   root.classList.toggle("pip-mode", Boolean(state.isInPip));
   root.classList.toggle("mini-mode", Boolean(state.isInMiniPlayer));
   if (!state.isInPip && isPipLocked) setPipLocked(false);
-  if (state.isInMiniPlayer && activeModal) {
-    closePlayerModal(false, false);
-    return;
+  if ((showError || !state.controlsVisible) && isHudControl(document.activeElement)) {
+    focusShortcutRoot();
   }
   root.classList.toggle("chrome-hidden", Boolean(showError || !state.controlsVisible));
   root.classList.toggle("modal-open", Boolean(activeModal));
@@ -3271,6 +3281,7 @@ const renderChrome = () => {
     renderNativePlaybackPrompts();
   }
   renderPartyChrome();
+  syncKeyboardAccess();
   syncChromeAutoHideTimer(showOpening);
 };
 
@@ -3291,9 +3302,89 @@ const isTextEntryTarget = target => {
   return Boolean(element && element.type !== "range");
 };
 
-const isPlayerControlElement = target => {
+const isHudControl = target => {
   if (!target || target === root || !target.closest) return false;
-  return Boolean(target.closest("button, input, textarea, select, a"));
+  const control = target.closest("button, input, textarea, select, a");
+  return Boolean(control && control.closest(".header-actions, .center-controls, .progress"));
+};
+
+// This is the complete access policy. Renderers change state; only this policy decides
+// which regions can receive input, including nested dialogs and sleeping controls.
+const playerAccessState = () => {
+  const canOpenModal = !playbackErrorText() && !isPipLocked && !isOpeningOverlayActive() && !state.isInMiniPlayer;
+  const modal = modalByName[activeModal] || null;
+  const promptsAllowed = !playbackErrorText() && !state.isInPip && !state.isInMiniPlayer;
+  const skipVisible = Boolean(promptsAllowed && state.skipPromptVisible &&
+    (!state.skipPromptDismissed || state.controlsVisible) && (!skipPromptAutoHidden || state.controlsVisible));
+  const nextVisible = Boolean(promptsAllowed && state.nextEpisodeVisible);
+  const party = currentParty();
+  const partyVisible = Boolean(party.active && partyMembers().length &&
+    (state.controlsVisible || party.pillPinned) && !activeModal && !state.isInPip && !state.isInMiniPlayer && !playbackErrorText());
+  const overlay = playbackErrorText() ? playbackError
+    : isPipLocked ? pipLockBadge
+    : isOpeningOverlayActive() ? openingOverlay
+    : fontPickerOpen ? subtitleFontModal
+    : isPartyConfirmOpen() ? partyConfirm : modal;
+  const blocked = new Set();
+  const block = element => { if (element) blocked.add(element); };
+  if (overlay) {
+    const blockSiblings = parent => {
+      Array.from(parent.children).forEach(child => {
+        if (child === overlay) return;
+        if (child.contains(overlay)) blockSiblings(child);
+        else if (child.matches("button, input, textarea, select, a[href], [tabindex]") ||
+          child.querySelector("button, input, textarea, select, a[href], [tabindex]")) block(child);
+      });
+    };
+    blockSiblings(root);
+  } else {
+    [openingOverlay, playbackError, pipLockBadge, subtitleFontModal, partyConfirm, ...modalElements].forEach(block);
+    if (!state.controlsVisible || state.isInMiniPlayer) {
+      root.querySelectorAll(".header-actions, .center-controls, .progress").forEach(block);
+    }
+    if (!skipVisible) block(skipPrompt);
+    if (!nextVisible) block(nextEpisodeCard);
+    if (!partyVisible) block(partyPill);
+  }
+  return { overlay, blocked, canOpenModal, skipVisible, nextVisible, partyVisible };
+};
+const keyboardManagedRegions = new Set();
+const keyboardOverlay = () => playerAccessState().overlay;
+const syncKeyboardAccess = () => {
+  const { blocked } = playerAccessState();
+  const focused = document.activeElement;
+  blocked.forEach(element => keyboardManagedRegions.add(element));
+  keyboardManagedRegions.forEach(element => { element.inert = blocked.has(element); });
+  if (focused && focused !== root && focused.closest("[inert]")) focusShortcutRoot();
+};
+const trapOverlayTab = event => {
+  if (event.key !== "Tab") return false;
+  const { overlay, canOpenModal, skipVisible, nextVisible } = playerAccessState();
+  if (!overlay) {
+    // Reveal before native traversal, so focus never visits transparent HUD controls.
+    if (canOpenModal && !state.controlsVisible && !skipVisible && !nextVisible) setChromeVisibleFromKeyboard(true);
+    return false;
+  }
+  const items = getModalFocusableElements(overlay).filter(element => {
+    for (let node = element; node && node !== root; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (node.inert || node.hidden || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  });
+  const index = items.indexOf(document.activeElement);
+  // Preserve native traversal within the boundary, including the browser's focus-visible update.
+  if (index >= 0 && (event.shiftKey ? index > 0 : index < items.length - 1)) return false;
+  event.preventDefault();
+  if (items.length === 0) {
+    overlay.tabIndex = -1;
+    overlay.focus({ preventScroll: true });
+  } else {
+    const next = index < 0 ? (event.shiftKey ? items.length - 1 : 0)
+      : (index + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+    focusControlForKeyboard(items[next]);
+  }
+  return true;
 };
 
 const focusControlForKeyboard = element => {
@@ -3536,7 +3627,7 @@ const setChromeVisibleFromKeyboard = (visible, { focusAction = false } = {}) => 
 };
 
 const revealChromeForKeyboardFocus = target => {
-  if (!isPlayerControlElement(target)) return;
+  if (!isHudControl(target) || activeModal || playbackErrorText() || isOpeningOverlayActive() || isPipLocked) return;
   if (!state.controlsVisible) {
     setChromeVisibleFromKeyboard(true);
   } else {
@@ -3621,8 +3712,7 @@ document.addEventListener("pointerleave", event => {
   }
 }, true);
 document.addEventListener("focusin", event => {
-  const control = isPlayerControlElement(event.target);
-  isChromeFocusInside = isTextEntryTarget(event.target) || control;
+  const control = isHudControl(event.target);
   syncNativeChromeInteraction();
   const actionButton = event.target.closest && event.target.closest(".action-pill .action");
   if (actionButton) {
@@ -3630,14 +3720,12 @@ document.addEventListener("focusin", event => {
   }
   if (control) {
     revealChromeForKeyboardFocus(event.target);
-  } else if (isChromeFocusInside) {
+  } else if (isTextEntryTarget(event.target)) {
     noteChromeActivity(true);
   }
 }, true);
 document.addEventListener("focusout", () => {
   window.setTimeout(() => {
-    const active = document.activeElement;
-    isChromeFocusInside = isTextEntryTarget(active) || isPlayerControlElement(active);
     syncNativeChromeInteraction();
     syncChromeAutoHideTimer(isOpeningOverlayActive());
   }, 0);
@@ -3645,7 +3733,6 @@ document.addEventListener("focusout", () => {
 const resetTransientPointerAndFocusState = () => {
   isChromePointerInside = false;
   isChromePointerDown = false;
-  isChromeFocusInside = false;
   lastPointerMoveX = null;
   lastPointerMoveY = null;
   clearPressedButton();
@@ -4306,6 +4393,7 @@ const sameControlValue = (left, right) => {
 // The countdown changes every second. Rebuilding the open menus for that tick steals focus.
 const onlySleepClockChanged = (current, next) => {
   if (!next || typeof next !== "object") return false;
+  if ("isLoading" in next && !sameControlValue(current.isLoading, next.isLoading)) return false;
   const keys = Object.keys(next);
   for (let index = 0; index < keys.length; index += 1) {
     const key = keys[index];
@@ -4740,7 +4828,7 @@ root.addEventListener("dblclick", event => {
 });
 
 root.addEventListener("wheel", event => {
-  if (state.isInMiniPlayer || playbackErrorText() || activeModal) return;
+  if (!playerAccessState().canOpenModal || activeModal) return;
   const isProgressTarget = Boolean(event.target.closest("#seek, .time-row, .time-pill, .scrub"));
   const delta = event.deltaY !== 0 ? Math.sign(event.deltaY) * -1 : Math.sign(event.deltaX);
   if (delta === 0) return;
@@ -4761,7 +4849,7 @@ document.addEventListener("keyup", event => {
   }
   if (event.code === "Space") {
     if (clearSpaceHoldTimerAndStopSpeedBoost()) return;
-    if (playbackErrorText()) return;
+    if (!playerAccessState().canOpenModal) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (activeModal || pendingSubtitleMenuToken !== null || isTextEntryTarget(event.target)) return;
     event.preventDefault();
@@ -4781,7 +4869,13 @@ document.addEventListener("keydown", () => {
 }, true);
 
 document.addEventListener("keydown", event => {
+  if (trapOverlayTab(event)) return;
   if (state.isInMiniPlayer) return;
+  if (event.key === "Escape" && fontPickerOpen) {
+    event.preventDefault();
+    setFontPickerOpen(false);
+    return;
+  }
   if (event.key === "Escape" && isPartyConfirmOpen()) {
     event.preventDefault();
     closePartyConfirm();
@@ -4807,7 +4901,7 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
-  if (playbackErrorText()) return;
+  if (!playerAccessState().canOpenModal) return;
   const isMacFullscreenShortcut = event.code === "KeyF" && event.metaKey && event.ctrlKey && !event.altKey;
   const isPlainKeyF = event.code === "KeyF" && !event.metaKey && !event.ctrlKey && !event.altKey;
   if (event.code === "F11" || isMacFullscreenShortcut || (isPlainKeyF && !isTextEntryTarget(event.target))) {
@@ -4901,11 +4995,11 @@ document.addEventListener("keydown", event => {
 
   if (activeModal && event.code.startsWith("Arrow") && (!document.activeElement || document.activeElement.tagName === "BODY" || document.activeElement === root)) {
     let items;
-    if (activeModal === "subtitles") {
-      items = Array.from(document.querySelectorAll('.subtitle-language-row:not([disabled]):not([hidden])'))
+    if (activeModal === "subtitles" && !fontPickerOpen) {
+      items = Array.from(getActiveModalElement().querySelectorAll('.subtitle-language-row:not([disabled]):not([hidden])'))
         .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
     } else {
-      items = Array.from(document.querySelectorAll('.track-row:not([disabled]):not([hidden])'))
+      items = Array.from(getActiveModalElement().querySelectorAll('.track-row:not([disabled]):not([hidden])'))
         .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
     }
     if (items.length) {
@@ -4924,7 +5018,7 @@ document.addEventListener("keydown", event => {
   }
 
   if (activeModal && event.code.startsWith("Arrow") && document.activeElement && document.activeElement.tagName !== "BODY" && document.activeElement !== root) {
-    const modalEl = isPartyConfirmOpen() ? partyConfirm : modalByName[activeModal];
+    const modalEl = getActiveModalElement();
     if (!modalEl) return;
     const focusable = Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])'))
       .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
@@ -5129,6 +5223,11 @@ document.addEventListener("keydown", event => {
       isSpaceBoosting = true;
       startSpeedBoost();
     }, 220);
+    return;
+  }
+  // Let the browser adjust a focused range and emit its normal input/change events.
+  if (event.target && event.target.matches('input[type="range"]') && event.code.startsWith("Arrow")) {
+    noteChromeActivity();
     return;
   }
   const command = shortcutCommandForEvent(event);
