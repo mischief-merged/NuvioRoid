@@ -27,6 +27,15 @@ private const val AMBIGUOUS_MARKER = "__ambiguous__"
 
 private val log = Logger.withTag("WatchedBadgeBulk")
 
+/**
+ * What the badge check reads from watch progress: which videos are finished. Ordinary progress
+ * updates during playback leave this unchanged, so they do not start the check again.
+ */
+internal fun watchedBadgeProgressKey(entries: List<WatchProgressEntry>): Set<Pair<String, String>> =
+    entries.asSequence()
+        .filter { entry -> entry.isEffectivelyCompleted }
+        .mapTo(HashSet()) { entry -> entry.parentMetaId to entry.videoId }
+
 suspend fun resolveWatchedBadgesBulk(
     watchedItems: List<WatchedItem>,
     progressEntries: List<WatchProgressEntry>,
@@ -71,7 +80,9 @@ suspend fun resolveWatchedBadgesBulk(
             async {
                 semaphore.withPermit {
                     val meta = try {
-                        MetaDetailsRepository.fetch(type = "series", id = contentId, cacheResult = false, skipRecentFailure = true)
+                        // Kept in the shared details cache: this runs again whenever the inputs change,
+                        // and must not download every show again each time.
+                        MetaDetailsRepository.fetch(type = "series", id = contentId, skipRecentFailure = true)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
