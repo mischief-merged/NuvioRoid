@@ -71,7 +71,7 @@ suspend fun resolveWatchedBadgesBulk(
             async {
                 semaphore.withPermit {
                     val meta = try {
-                        MetaDetailsRepository.fetch(type = "series", id = contentId, cacheResult = false)
+                        MetaDetailsRepository.fetch(type = "series", id = contentId, cacheResult = false, skipRecentFailure = true)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {

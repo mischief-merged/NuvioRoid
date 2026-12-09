@@ -12,7 +12,8 @@ class MemoryRetentionTest {
         checkMaps("features.tmdb.TmdbService", "imdbToTmdbCache", "tmdbToImdbCache")
         checkMaps("features.trakt.TraktEpisodeMappingServiceKt", "normalizedTitleCache")
         checkMaps("features.watchprogress.ContinueWatchingEnrichmentCache", "cachedPayloads", "migratedLegacyProfileIds")
-        checkMaps("features.details.MetaDetailsRepository", "cachedMetaByRequestKey")
+        // Larger than the rest: Home works through more than 128 titles for a long Continue Watching list.
+        checkMaps("features.details.MetaDetailsRepository", "cachedMetaByRequestKey", expected = 384)
         checkMaps("features.details.ImdbEpisodeRatingsRepository", "cache")
         checkMaps("features.trakt.TraktRelatedRepository", "cache")
         checkMaps("features.trakt.TraktCommentsRepository", "cache")
