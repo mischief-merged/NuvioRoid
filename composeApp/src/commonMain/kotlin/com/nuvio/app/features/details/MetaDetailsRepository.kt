@@ -1,6 +1,7 @@
 package com.nuvio.app.features.details
 
 import com.nuvio.app.core.memory.BoundedCache
+import com.nuvio.app.core.memory.SharedLoads
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.AddonManifest
 import com.nuvio.app.features.addons.AddonRepository
@@ -40,6 +41,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 import com.nuvio.app.features.streams.WantedContent
@@ -56,7 +60,16 @@ object MetaDetailsRepository {
     private val _uiState = MutableStateFlow(MetaDetailsUiState())
     val uiState: StateFlow<MetaDetailsUiState> = _uiState.asStateFlow()
     private var activeRequestKey: String? = null
-    private val cachedMetaByRequestKey = BoundedCache<String, CachedMetaEntry>()
+    // Declared before the fields that use them: an object sets its fields up in order.
+    private val FailedFetchRetryAfter = 1.minutes
+    private val RateLimitPause = 1.minutes
+
+    // Home alone works through well over a hundred titles for a long Continue Watching list. A
+    // store smaller than that list drops each title just before it is asked for again.
+    private val cachedMetaByRequestKey = BoundedCache<String, CachedMetaEntry>(capacity = MetaCacheCapacity)
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val sharedFetches = SharedLoads<String, MetaDetails>(backgroundScope, retryFailedAfter = FailedFetchRetryAfter)
+    private val rateLimitedManifests = BoundedCache<String, TimeMark>(capacity = 32)
     internal var loadMetaForTest: (suspend (type: String, id: String) -> MetaDetails?)? = null
 
     internal fun putCachedMetaForTest(meta: MetaDetails) {
@@ -76,6 +89,8 @@ object MetaDetailsRepository {
     internal fun removeCachedMetaForTest(type: String, id: String) {
         val requestKey = "$type:$id"
         cachedMetaByRequestKey.remove(requestKey)
+        sharedFetches.clear()
+        rateLimitedManifests.clear()
         if (activeRequestKey == requestKey) {
             activeRequestKey = null
             _uiState.value = MetaDetailsUiState()
@@ -264,6 +279,8 @@ object MetaDetailsRepository {
     fun clear() {
         activeRequestKey = null
         cachedMetaByRequestKey.clear()
+        sharedFetches.clear()
+        rateLimitedManifests.clear()
         _uiState.value = MetaDetailsUiState()
     }
 
@@ -272,6 +289,10 @@ object MetaDetailsRepository {
         id: String,
         cacheResult: Boolean = true,
         useCached: Boolean = true,
+        // For callers that work through long lists again and again, such as Home and watched
+        // badges: a title that just could not be loaded is skipped for a short while. A lookup
+        // someone asked for, such as planning a trip or trying again, never sets this.
+        skipRecentFailure: Boolean = false,
     ): MetaDetails? {
         val requestKey = "$type:$id"
         if (useCached) cachedMetaByRequestKey[requestKey]?.let { return it.baseMeta }
@@ -282,26 +303,27 @@ object MetaDetailsRepository {
                 ?.also { if (cacheResult) cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = it) }
         }
 
+        // These lookups often ask for the same title at once: one request is shared.
+        if (skipRecentFailure && sharedFetches.failedRecently(requestKey)) return null
+        return sharedFetches.load(requestKey) { fetchFromSources(type, id) }?.also { result ->
+            if (cacheResult) {
+                cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = result)
+            }
+        }
+    }
+
+    private suspend fun fetchFromSources(type: String, id: String): MetaDetails? {
         val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
         val manifests = findReadyMetaManifests(type = type, id = metaLookupId)
 
         for (manifest in manifests) {
             val result = withTimeoutOrNull(FETCH_TIMEOUT_MS) {
-                tryFetchMeta(manifest, type, metaLookupId, includeMdbList = false)
+                tryFetchMeta(manifest, type, metaLookupId, includeMdbList = false, background = true)
             }
-            if (result != null) {
-                if (cacheResult) {
-                    cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = result)
-                }
-                return result
-            }
+            if (result != null) return result
         }
 
-        return tryFetchTmdbFallbackMeta(type = type, id = id)?.also { result ->
-            if (cacheResult) {
-                cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = result)
-            }
-        }
+        return tryFetchTmdbFallbackMeta(type = type, id = id)
     }
 
     private fun loadServerMeta(requestKey: String, ref: ServerItemRef) {
@@ -336,6 +358,7 @@ object MetaDetailsRepository {
     }
 
     private const val FETCH_TIMEOUT_MS = 5_000L
+    private const val MetaCacheCapacity = 384
     private const val METADATA_PROVIDER_READY_TIMEOUT_MS = 10_000L
     private const val TMDB_ENRICH_TIMEOUT_MS = 5_000L
     private const val MDBLIST_ENRICH_TIMEOUT_MS = 5_000L
@@ -345,7 +368,13 @@ object MetaDetailsRepository {
         type: String,
         id: String,
         includeMdbList: Boolean,
+        // A background lookup stays away from an add-on that just said it is getting too many
+        // requests. Opening a title's own page always tries.
+        background: Boolean = false,
     ): MetaDetails? {
+        if (background && rateLimitedManifests[manifest.transportUrl]?.let { it.elapsedNow() < RateLimitPause } == true) {
+            return null
+        }
         val url = buildAddonResourceUrl(
             manifestUrl = manifest.transportUrl,
             resource = "meta",
@@ -357,7 +386,7 @@ object MetaDetailsRepository {
             TmdbSettingsRepository.ensureLoaded()
             log.d { "Fetching meta from: $url" }
             val payload = fetchAddonResponseText(url)
-            log.d { "Raw payload length=${payload.length}, first 500 chars: ${payload.take(500)}" }
+            log.d { "Raw payload length=${payload.length}" }
             val result = MetaDetailsParser.parse(payload)
             val tmdbEnriched = withTimeoutOrNull(TMDB_ENRICH_TIMEOUT_MS) {
                 TmdbMetadataService.enrichMeta(
@@ -386,6 +415,9 @@ object MetaDetailsRepository {
             enriched
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
+            if (e.message?.contains("HTTP 429") == true) {
+                rateLimitedManifests[manifest.transportUrl] = TimeSource.Monotonic.markNow()
+            }
             log.e(e) { "Failed to fetch/parse meta from $url (manifest=${manifest.transportUrl})" }
             null
         }
