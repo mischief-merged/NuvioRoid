@@ -1449,7 +1449,7 @@ object ControllerFocusEngine {
             node.id.startsWith("home_hero_") ||
             node.id == "search_input_field" ||
             node.groupKey == "recent_searches" ||
-            node.groupKey == "discover_filters"
+            node.groupKey == com.nuvio.app.core.ui.TopOfPageFilterFocusGroup
         if (isTopOfPageNode) {
             _isTopBarVisibleByScroll.value = true
             activeVerticalScrollJob?.cancel()

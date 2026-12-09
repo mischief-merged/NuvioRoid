@@ -49,6 +49,9 @@ import com.nuvio.app.isDesktop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Focus group of filter chips that sit at the top of a page. */
+const val TopOfPageFilterFocusGroup = "discover_filters"
+
 data class NuvioDropdownOption(
     val key: String,
     val label: String,
@@ -66,6 +69,11 @@ fun NuvioDropdownChip(
     modifier: Modifier = Modifier,
     focusId: String? = null,
     fillWidth: Boolean = false,
+    /**
+     * The focus group of the chip. The default group belongs to filters at the top of a page:
+     * focusing one scrolls the page back to its top. A chip further down a page needs its own.
+     */
+    focusGroupKey: String = TopOfPageFilterFocusGroup,
 ) {
     val tokens = MaterialTheme.nuvio
     var isSheetVisible by remember { mutableStateOf(false) }
@@ -85,7 +93,7 @@ fun NuvioDropdownChip(
                             .controllerFocusable(
                                 id = focusId ?: "dropdown_chip_$title",
                                 zone = ControllerFocusZone.Content,
-                                groupKey = "discover_filters",
+                                groupKey = focusGroupKey,
                                 enabled = enabled,
                                 selectLabel = label,
                                 onSelect = { isSheetVisible = true },
