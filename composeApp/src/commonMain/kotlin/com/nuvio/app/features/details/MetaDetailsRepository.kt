@@ -313,6 +313,7 @@ object MetaDetailsRepository {
     }
 
     private suspend fun fetchFromSources(type: String, id: String): MetaDetails? {
+        loadMetaForTest?.let { testLoader -> return testLoader(type, id) }
         val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
         val manifests = findReadyMetaManifests(type = type, id = metaLookupId)
 

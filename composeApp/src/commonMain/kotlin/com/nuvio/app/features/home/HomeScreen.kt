@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,6 +76,7 @@ import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.WatchedUiState
 import com.nuvio.app.features.watched.episodePlaybackId
 import com.nuvio.app.features.watched.resolveWatchedBadgesBulk
+import com.nuvio.app.features.watched.watchedBadgeProgressKey
 import com.nuvio.app.features.watched.watchedItemKey
 import com.nuvio.app.features.watchprogress.CachedInProgressItem
 import com.nuvio.app.features.watchprogress.CachedNextUpItem
@@ -936,21 +938,25 @@ fun HomeScreen(
         enabledHomeItems.withDuplicateSafeLazyKeys(HomeCatalogSettingsItem::key)
     }
     val resolvedBadgeInputs = remember(activeProfileId, effectiveWatchProgressSource) {
-        mutableStateOf<Triple<WatchedUiState, List<WatchProgressEntry>, String>?>(null)
+        mutableStateOf<Triple<WatchedUiState, Set<Pair<String, String>>, String>?>(null)
     }
+    val badgeProgressKey = remember(watchProgressUiState.entries) {
+        watchedBadgeProgressKey(watchProgressUiState.entries)
+    }
+    val badgeProgressEntries by rememberUpdatedState(watchProgressUiState.entries)
     ScreenActivityEffect(
         activeProfileId,
         effectiveWatchProgressSource,
         watchedUiState,
-        watchProgressUiState.entries,
+        badgeProgressKey,
     ) { active ->
         if (!active) return@ScreenActivityEffect
-        val inputs = Triple(watchedUiState, watchProgressUiState.entries, CurrentDateProvider.todayIsoDate())
+        val inputs = Triple(watchedUiState, badgeProgressKey, CurrentDateProvider.todayIsoDate())
         if (resolvedBadgeInputs.value == inputs) return@ScreenActivityEffect
         if (
             resolveWatchedBadgesBulk(
                 watchedItems = watchedUiState.items,
-                progressEntries = watchProgressUiState.entries,
+                progressEntries = badgeProgressEntries,
                 todayIsoDate = inputs.third,
             )
         ) {
