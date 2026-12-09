@@ -145,6 +145,34 @@ class ServerPlaybackTest {
     }
 
     @Test
+    fun aSessionClosedBeforeAnythingPlayedSaysItsStopHasNoPosition() = runTest {
+        val provider = FakeServerProvider()
+        val connection = installFakeServer(provider)
+        val url = assertNotNull(ServerPlayback.prepare(ServerStreams.candidates(ServerItemRef(connection.id, "42")).single()).playableDirectUrl)
+
+        ServerPlayback.onPlaybackSnapshot(url, 0L, isPlaying = false, isLoading = true, isEnded = false)
+        ServerPlayback.stop(url)
+
+        awaitReports(provider, 1)
+        val stop = provider.reportedEvents.single()
+        assertEquals(ServerPlaybackEventType.STOP, stop.type)
+        assertFalse(stop.played, "a stop at zero for a session that never played would clear the server's resume point")
+    }
+
+    @Test
+    fun aPlayedSessionStopsWithARealPosition() = runTest {
+        val provider = FakeServerProvider()
+        val connection = installFakeServer(provider)
+        val url = assertNotNull(ServerPlayback.prepare(ServerStreams.candidates(ServerItemRef(connection.id, "42")).single()).playableDirectUrl)
+
+        ServerPlayback.onPlaybackSnapshot(url, 40_000L, isPlaying = true, isLoading = false, isEnded = false)
+        ServerPlayback.stop(url)
+
+        awaitReports(provider, 2)
+        assertTrue(provider.reportedEvents.last().played)
+    }
+
+    @Test
     fun anEndedSampleWithAResetClockKeepsTheLastPosition() = runTest {
         val provider = FakeServerProvider()
         val connection = installFakeServer(provider)

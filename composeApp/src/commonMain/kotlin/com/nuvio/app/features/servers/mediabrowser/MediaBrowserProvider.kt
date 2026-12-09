@@ -518,6 +518,21 @@ internal abstract class MediaBrowserProvider(
         playback: ServerPlaybackSession,
         event: ServerPlaybackEvent,
     ) {
+        if (event.type == ServerPlaybackEventType.STOP && !event.played) {
+            // A stop report at zero clears the saved resume point even when nothing played.
+            // Only a server conversion needs ending, and it has its own request.
+            val playSessionId = playback.playSessionId
+            if (playback.playMethod != ServerPlayMethod.DIRECT_PLAY && !playSessionId.isNullOrBlank()) {
+                client.execute(
+                    method = HttpMethod.Delete,
+                    baseUrl = session.apiRoot,
+                    path = "/Videos/ActiveEncodings",
+                    token = session.token,
+                    query = mapOf("deviceId" to client.deviceId, "playSessionId" to playSessionId),
+                )
+            }
+            return
+        }
         val path = when (event.type) {
             ServerPlaybackEventType.START -> "/Sessions/Playing"
             ServerPlaybackEventType.STOP -> "/Sessions/Playing/Stopped"

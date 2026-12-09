@@ -194,6 +194,8 @@ data class ServerPlaybackEvent(
     val type: ServerPlaybackEventType,
     val positionMs: Long,
     val isPaused: Boolean,
+    /** False on a stop for a session that never played: its position is not a real playhead. */
+    val played: Boolean = true,
 )
 
 enum class ServerFailure {
