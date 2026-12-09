@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Native memory no longer grows while the app runs: temporary objects made by the player bridge are freed (#208) ([#208](https://github.com/mischief-merged/NuvioRoid/pull/208)).
 - Closing a Jellyfin or Emby item before it starts playing no longer clears the resume point saved on the server (#206) ([#206](https://github.com/mischief-merged/NuvioRoid/pull/206)).
 - Home no longer re-downloads the details of every watched show on each progress update (#205) ([#205](https://github.com/mischief-merged/NuvioRoid/pull/205)).
 - A download notice is no longer dropped when the permission request it was waiting on is abandoned before the prompt appears (#203) ([#203](https://github.com/mischief-merged/NuvioRoid/pull/203)).
