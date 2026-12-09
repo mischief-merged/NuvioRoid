@@ -4527,15 +4527,19 @@ static std::string jstringToString(JNIEnv *env, jstring value) {
     if (!chars) {
         return std::string();
     }
-    NSString *string = [NSString stringWithCharacters:(const unichar *)chars length:(NSUInteger)length];
-    env->ReleaseStringChars(value, chars);
+    // Java threads have no autorelease pool of their own: without one here the
+    // temporary string and its bytes would stay allocated for the life of the thread.
+    @autoreleasepool {
+        NSString *string = [NSString stringWithCharacters:(const unichar *)chars length:(NSUInteger)length];
+        env->ReleaseStringChars(value, chars);
 
-    NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data) {
-        return std::string();
+        NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data) {
+            return std::string();
+        }
+        std::string result((const char *)data.bytes, data.length);
+        return result;
     }
-    std::string result((const char *)data.bytes, data.length);
-    return result;
 }
 
 static NSArray<NSString *> *jstringArrayToNSArray(JNIEnv *env, jobjectArray values) {
@@ -4562,6 +4566,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setMacosWindowFull
     jlong windowViewPtr,
     jboolean fullscreen
 ) {
+    @autoreleasepool {
     NSView *windowView = (__bridge NSView *)(void *)(intptr_t)windowViewPtr;
     if (!windowView) return;
     BOOL requestedFullscreen = fullscreen == JNI_TRUE;
@@ -4573,6 +4578,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setMacosWindowFull
             [window toggleFullScreen:nil];
         }
     });
+    }
 }
 
 
@@ -4767,6 +4773,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
     jboolean allowUnverified,
     jstring warning
 ) {
+    @autoreleasepool {
     return createMacosPlayerHandle(
         env,
         hostViewPtr,
@@ -4785,6 +4792,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
         allowUnverified,
         warning
     );
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4802,6 +4810,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     jboolean /* nvidiaRtxHdrEnabled */,
     jobject eventSink
 ) {
+    @autoreleasepool {
     return createMacosPlayerHandle(
         env,
         hostViewPtr,
@@ -4820,6 +4829,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
         JNI_FALSE,
         nullptr
     );
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4837,6 +4847,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMacos(
     jboolean remoteCommandsEnabled,
     jobject eventSink
 ) {
+    @autoreleasepool {
     return createMacosPlayerHandle(
         env,
         hostViewPtr,
@@ -4855,6 +4866,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMacos(
         JNI_FALSE,
         nullptr
     );
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4868,6 +4880,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createHeadlessMaco
     jboolean inMiniPlayer,
     jobject eventSink
 ) {
+    @autoreleasepool {
     return createMacosPlayerHandle(
         env,
         0,
@@ -4886,15 +4899,18 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createHeadlessMaco
         JNI_FALSE,
         nullptr
     );
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_hasRenderedFrameForTest(
     JNIEnv *, jobject, jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_FALSE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player hasRenderedFrameForTest] ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jdouble JNICALL
@@ -4903,9 +4919,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_activeSyncTimerInt
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0.0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player activeSyncTimerIntervalSecondsForTest];
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -4914,6 +4932,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_attemptedInitialFo
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_FALSE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     __block BOOL attempted = NO;
@@ -4921,6 +4940,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_attemptedInitialFo
         attempted = [player attemptedInitialFocusForTest];
     }];
     return attempted ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jdouble JNICALL
@@ -4929,6 +4949,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_lastNowPlayingRate
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0.0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     __block double rate = 0.0;
@@ -4936,30 +4957,36 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_lastNowPlayingRate
         rate = [player lastNowPlayingRateForTest];
     }];
     return rate;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setPositionReadFailureForTest(
     JNIEnv *, jobject, jlong handle, jboolean failed
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player setPositionReadFailureForTest:failed == JNI_TRUE];
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_failedPositionPollsForTest(
     JNIEnv *, jobject, jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return (jlong)[player failedPositionPollsForTest];
+    }
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_controlsSyncQueueCountsForTest(
     JNIEnv *env, jobject, jlong handle
 ) {
+    @autoreleasepool {
     jlong values[2] = {0, 0};
     if (handle != 0) {
         MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
@@ -4970,6 +4997,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_controlsSyncQueueC
     jlongArray result = env->NewLongArray(2);
     env->SetLongArrayRegion(result, 0, 2, values);
     return result;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4978,9 +5006,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_dispose(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge_transfer MpvWebPlayer *)(void *)(intptr_t)handle;
     [player shutdown];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5027,6 +5057,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setNowPlayingMetad
     jstring subtitle,
     jstring artworkUrl
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     std::string titleText = jstringToString(env, title);
     std::string subtitleText = jstringToString(env, subtitle);
@@ -5037,6 +5068,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setNowPlayingMetad
                           subtitle:[NSString stringWithUTF8String:subtitleText.c_str()]
                         artworkUrl:[NSString stringWithUTF8String:url.c_str()]];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5046,12 +5078,14 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setRemoteCommandsE
     jlong handle,
     jboolean enabled
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     BOOL allowCommands = enabled == JNI_TRUE;
     [player runOnUiAsync:^{
         [player setRemoteCommandsEnabled:allowCommands];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5061,12 +5095,14 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setMiniPlayerMode(
     jlong handle,
     jboolean inMiniPlayer
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     BOOL miniMode = inMiniPlayer == JNI_TRUE;
     [player runOnUiAsync:^{
         [player applyMiniPlayerMode:miniMode];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5075,47 +5111,58 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(
     jobject,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player requestFocus];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_beginWindowDrag(
     JNIEnv *, jobject, jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowResizable(
     JNIEnv *, jobject, jlong, jboolean
 ) {
+    @autoreleasepool {
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowAspectRatio(
     JNIEnv *, jobject, jlong windowViewPtr, jfloat ratio
 ) {
+    @autoreleasepool {
     if (windowViewPtr == 0 || !(ratio > 0.0f)) return;
     NSView *view = (__bridge NSView *)(void *)(intptr_t)windowViewPtr;
     runOnMainAsync(^{
         view.window.contentAspectRatio = NSMakeSize(ratio, 1.0);
     });
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_layoutNativeSubviews(
     JNIEnv *, jobject, jlong
 ) {
+    @autoreleasepool {
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_reparentSurfaceNative(
     JNIEnv *, jobject, jlong handle, jlong hostViewPtr
 ) {
+    @autoreleasepool {
     if (handle == 0 || hostViewPtr == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSView *hostView = (__bridge NSView *)(void *)(intptr_t)hostViewPtr;
@@ -5127,6 +5174,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_reparentSurfaceNat
                             withObject:hostView
                          waitUntilDone:YES
                                  modes:@[NSRunLoopCommonModes, @"AWTRunLoopMode"]];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5136,11 +5184,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setPaused(
     jlong handle,
     jboolean paused
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player setPaused:paused == JNI_TRUE];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5150,11 +5200,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekTo(
     jlong handle,
     jlong positionMs
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player seekToMilliseconds:positionMs];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5164,33 +5216,39 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekBy(
     jlong handle,
     jlong offsetMs
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player seekByMilliseconds:offsetMs];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekToForCaptionReplay(
     JNIEnv * /* env */, jobject /* bridge */, jlong handle, jlong positionMs, jlong requestId
 ) {
+    @autoreleasepool {
     if (handle == 0 || requestId <= 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player seekToMilliseconds:positionMs replayId:(uint64_t)requestId];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekByForCaptionReplay(
     JNIEnv * /* env */, jobject /* bridge */, jlong handle, jlong offsetMs, jlong requestId
 ) {
+    @autoreleasepool {
     if (handle == 0 || requestId <= 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player seekByMilliseconds:offsetMs replayId:(uint64_t)requestId];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5200,11 +5258,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSpeed(
     jlong handle,
     jfloat speed
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player setSpeed:speed];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5214,11 +5274,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_adjustVolume(
     jlong handle,
     jfloat delta
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player adjustVolume:delta];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5228,11 +5290,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setVolume(
     jlong handle,
     jfloat level
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player setVolume:level];
     }];
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -5241,9 +5305,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_durationMs(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player durationMs];
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -5252,9 +5318,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionMs(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player positionMs];
+    }
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL
@@ -5263,6 +5331,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionSample(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0 || env == nullptr) return nullptr;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     uint64_t serial = 0;
@@ -5275,6 +5344,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionSample(
     jlong values[5] = { position, (jlong)serial, (jlong)replayId, (jlong)cancelledId, ended ? 1LL : 0LL };
     env->SetLongArrayRegion(array, 0, 5, values);
     return array;
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -5283,9 +5353,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_bufferedPositionMs
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player bufferedPositionMs];
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -5294,9 +5366,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isLoading(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_TRUE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player isLoading] ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -5305,9 +5379,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isEnded(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_FALSE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player isEnded] ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -5316,9 +5392,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isPaused(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_TRUE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player isPaused] ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
@@ -5327,9 +5405,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_speed(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 1.0f;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return (jfloat)[player speed];
+    }
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
@@ -5338,9 +5418,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_volume(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 1.0f;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return (jfloat)[player volume];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5350,11 +5432,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setResizeMode(
     jlong handle,
     jint mode
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     runOnMainAsync(^{
         [player setResizeMode:(int)mode];
     });
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -5363,10 +5447,12 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_audioTracksJson(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return env->NewStringUTF("[]");
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSString *json = [player cachedTracks:NO] ?: @"[]";
     return env->NewStringUTF(json.UTF8String);
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -5392,10 +5478,12 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_subtitleTracksJson
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return env->NewStringUTF("[]");
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSString *json = [player cachedTracks:YES] ?: @"[]";
     return env->NewStringUTF(json.UTF8String);
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5405,11 +5493,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_selectAudioTrack(
     jlong handle,
     jint trackId
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player selectAudioTrackId:(int)trackId];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5419,12 +5509,14 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setAudioLanguages(
     jlong handle,
     jstring languages
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSString *value = [NSString stringWithUTF8String:jstringToString(env, languages).c_str()] ?: @"";
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player setAudioLanguages:value];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5434,11 +5526,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_selectSubtitleTrac
     jlong handle,
     jint trackId
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player selectSubtitleTrackId:(int)trackId];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5448,11 +5542,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_confirmSubtitleSel
     jlong handle,
     jlong requestId
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player sendPlayerEvent:@"subtitleSelectionConfirmed" value:(double)requestId];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5462,6 +5558,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleUrl(
     jlong handle,
     jstring url
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     std::string subtitleUrl = jstringToString(env, url);
     NSString *nsUrl = [NSString stringWithUTF8String:subtitleUrl.c_str()] ?: @"";
@@ -5469,6 +5566,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleUrl(
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player addSubtitleUrl:nsUrl];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5481,6 +5579,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleTrack(
     jstring language,
     jboolean select
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     NSString *nsUrl = [NSString stringWithUTF8String:jstringToString(env, url).c_str()] ?: @"";
     NSString *nsTitle = [NSString stringWithUTF8String:jstringToString(env, title).c_str()] ?: @"";
@@ -5490,6 +5589,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleTrack(
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player addSubtitleTrack:nsUrl title:nsTitle language:nsLanguage select:shouldSelect];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5503,6 +5603,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_configureStartupSu
     jint selectedIndex,
     jboolean disableAutoSelect
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     NSArray<NSString *> *urlList = jstringArrayToNSArray(env, urls);
     NSArray<NSString *> *titleList = jstringArrayToNSArray(env, titles);
@@ -5513,6 +5614,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_configureStartupSu
                                     languages:langList
                                 selectedIndex:(int)selectedIndex
                             disableAutoSelect:disableAutoSelect == JNI_TRUE];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5521,11 +5623,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_clearExternalSubti
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player removeExternalSubtitles];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5535,11 +5639,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_clearExternalSubti
     jlong handle,
     jint trackId
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player removeExternalSubtitlesAndSelect:(int)trackId];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5549,11 +5655,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleVisible
     jlong handle,
     jboolean visible
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player setSubtitleVisible:visible == JNI_TRUE];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5563,11 +5671,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleDelayMs
     jlong handle,
     jint delayMs
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player setSubtitleDelayMs:(int)delayMs];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5585,6 +5695,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applySubtitleStyle
     jboolean useLibass,
     jboolean stripSdh
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     std::string text = jstringToString(env, textColor);
     std::string background = jstringToString(env, backgroundColor);
@@ -5601,6 +5712,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applySubtitleStyle
                                        useLibass:useLibass == JNI_TRUE
                                         stripSdh:stripSdh == JNI_TRUE];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5614,6 +5726,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleAppeara
     jfloat shadowOffset,
     jfloat shadowBlur
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     std::string fontName = jstringToString(env, font);
     std::string dir = jstringToString(env, fontsDir);
@@ -5626,6 +5739,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleAppeara
                                    shadowOffset:(double)shadowOffset
                                      shadowBlur:(double)shadowBlur];
     }];
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5884,6 +5998,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_sampleFrames(
     jlong positionTimeoutMs,
     jlong budgetMs
 ) {
+    @autoreleasepool {
     if (!path || !fractions) return nullptr;
     SampleNumericLocale numericLocale;
     if (!numericLocale.ready()) return nullptr;
@@ -5965,6 +6080,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_sampleFrames(
         env->DeleteLocalRef(bytes);
     }
     return result;
+    }
 }
 
 // ---- Network path monitor (limited connections) ----
@@ -6193,6 +6309,7 @@ static void NuvioStopPathMonitorLocked(JNIEnv *env) {
 // listener knows the path before this returns. False when it could not be started.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_downloads_MacNetworkPathNative_startMonitor(JNIEnv *env, jobject, jobject listener) {
+    @autoreleasepool {
     if (!listener) return JNI_FALSE;
     jclass listenerClass = env->GetObjectClass(listener);
     if (!listenerClass) return JNI_FALSE;
@@ -6243,12 +6360,15 @@ Java_com_nuvio_app_features_downloads_MacNetworkPathNative_startMonitor(JNIEnv *
     }
     dispatch_semaphore_wait(firstReport, dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC));
     return JNI_TRUE;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_downloads_MacNetworkPathNative_stopMonitor(JNIEnv *env, jobject) {
+    @autoreleasepool {
     std::lock_guard<std::mutex> guard(gPathMonitorMutex);
     NuvioStopPathMonitorLocked(env);
+    }
 }
 
 // Power-source notifications arrive on the main run loop; transfer updates come from worker threads.
@@ -6308,7 +6428,9 @@ static void NuvioDownloadPowerChanged(void *) {
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadPowerNative_powerState(JNIEnv *, jobject) {
+    @autoreleasepool {
     return NuvioDownloadPowerState();
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -6334,19 +6456,24 @@ Java_com_nuvio_app_features_downloads_MacDownloadPowerNative_setSleepPrevention(
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_playbackNetworkIdentity(JNIEnv *env, jobject) {
+    @autoreleasepool {
     NuvioStartPlaybackMonitor();
     return env->NewStringUTF(NuvioPlaybackNetwork().UTF8String);
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_systemTrustPem(JNIEnv *env, jobject) {
+    @autoreleasepool {
     NSString *pem = NuvioSystemTrustPEM();
     if (!pem) { throwJavaError(env, @"PLAYBACK_TRUST_SETUP"); return nullptr; }
     return env->NewStringUTF(pem.UTF8String);
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_retryUnverified(JNIEnv *env, jobject, jlong handle, jstring network) {
+    @autoreleasepool {
     if (!handle) return JNI_FALSE;
     NSString *key = [NSString stringWithUTF8String:jstringToString(env, network).c_str()];
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
@@ -6354,13 +6481,16 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_retryUnverified(JN
     __block BOOL result = NO;
     [player runOnUiSync:^{ result = [player retryUnverifiedOnNetwork:key]; }];
     return result ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requireVerifiedPlayback(JNIEnv *, jobject) {
+    @autoreleasepool {
     runOnMainAsync(^{
         [[NSNotificationCenter defaultCenter] postNotificationName:@"NuvioPlaybackNetworkChanged" object:nil userInfo:@{@"force": @YES}];
     });
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -6600,6 +6730,7 @@ Java_com_nuvio_app_features_downloads_MacDownloadNotifications_install(JNIEnv *e
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_uninstall(JNIEnv *env, jobject) {
+    @autoreleasepool {
     downloadNotificationClosing = true;
     std::shared_ptr<DownloadNotificationSession> session;
     {
@@ -6624,20 +6755,26 @@ Java_com_nuvio_app_features_downloads_MacDownloadNotifications_uninstall(JNIEnv 
         if (downloadNotificationSession == session) downloadNotificationSession.reset();
     }
     downloadNotificationAuthorization = 3;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_refreshAuthorization(JNIEnv *, jobject) {
+    @autoreleasepool {
     auto session = downloadNotificationLease();
     if (!session) { downloadNotificationAuthorization = 3; return; }
     runOnMainAsync(^{ refreshDownloadNotificationAuthorization(session); });
+    }
 }
 extern "C" JNIEXPORT jint JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorization(JNIEnv *, jobject) {
+    @autoreleasepool {
     return downloadNotificationAuthorization.load();
+    }
 }
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_requestAuthorization(JNIEnv *env, jobject, jstring identifier) {
+    @autoreleasepool {
     auto session = downloadNotificationLease();
     if (!session || downloadNotificationAuthorization != 0 || session->asking.exchange(true)) return JNI_FALSE;
     const std::string raw = jstringToString(env, identifier);
@@ -6658,11 +6795,14 @@ Java_com_nuvio_app_features_downloads_MacDownloadNotifications_requestAuthorizat
         } @catch (NSException *) { downloadNotificationAuthorization = 3; session->asking = false; }
     });
     return JNI_TRUE;
+    }
 }
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorizationRequestPending(JNIEnv *, jobject) {
+    @autoreleasepool {
     auto session = downloadNotificationLease();
     return session && session->asking ? JNI_TRUE : JNI_FALSE;
+    }
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadNotifications_post(JNIEnv *env, jobject, jstring identifier, jstring title, jstring body) {
@@ -6710,6 +6850,7 @@ extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_replayLandingForTest(
     JNIEnv *env, jobject, jlong handle, jlong targetMs, jlong positionMs, jlong requestId, jint phase
 ) {
+    @autoreleasepool {
     if (handle == 0) return nullptr;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     jlong values[3] = {};
@@ -6728,11 +6869,14 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_replayLandingForTe
     jlongArray result = env->NewLongArray(3);
     if (result) env->SetLongArrayRegion(result, 0, 3, values);
     return result;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_shutdownForTest(JNIEnv *, jobject, jlong handle) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player shutdownForTest];
+    }
 }
