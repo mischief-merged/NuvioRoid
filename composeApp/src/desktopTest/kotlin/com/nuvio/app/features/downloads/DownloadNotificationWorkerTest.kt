@@ -203,6 +203,25 @@ class DownloadNotificationWorkerTest {
         assertEquals(2, native.posts.size)
     }
 
+    @Test fun aNoticeAsksAgainWhenTheRequestItWaitedOnWasDroppedBeforeThePrompt() = runBlocking {
+        load(listOf(item().copy(pausedByFolder = true), item(2, DownloadStatus.Failed)))
+        native.status = 0
+        native.onRequest = { native.beginRequest() }
+        start()
+        until { native.requests.get() == 2 && native.pending }
+        // The first request ends without a prompt or an answer.
+        native.pending = false
+        until { native.requests.get() == 3 && native.pending }
+        assertTrue(native.posts.isEmpty())
+        native.status = 2
+        native.pending = false
+        until { native.posts.isNotEmpty() }
+        delay(100)
+        assertEquals(3, native.requests.get())
+        // The first notice may also post if it was still waiting when the second one asked.
+        assertTrue(native.posts.size in 1..2)
+    }
+
     @Test fun aRefusedRequestStillPostsWhenPermissionWasJustGranted() = runBlocking {
         load(listOf(item().copy(pausedByFolder = true)))
         native.status = 0

@@ -222,11 +222,18 @@ internal object DesktopDownloadNotifications {
                                             delay(pollMs)
                                         }
                                         if (!mayDeliver(key)) return@withTimeoutOrNull false
-                                        if (native.authorization() == 0) native.requestAuthorization(key)
-                                        // A refused request can share another prompt or already have permission.
-                                        while (native.authorizationRequestPending()) {
-                                            if (!mayDeliver(key)) return@withTimeoutOrNull false
-                                            delay(pollMs)
+                                        while (native.authorization() == 0) {
+                                            val asked = native.requestAuthorization(key)
+                                            // A refused request can share another prompt or already have permission.
+                                            var shared = false
+                                            while (native.authorizationRequestPending()) {
+                                                if (!mayDeliver(key)) return@withTimeoutOrNull false
+                                                shared = !asked
+                                                delay(pollMs)
+                                            }
+                                            // The request this one waited on can be dropped before the prompt is
+                                            // shown, when its own notice stopped applying. Then this one asks.
+                                            if (!shared || !mayDeliver(key)) break
                                         }
                                         native.authorization() == 2 && mayDeliver(key)
                                     } == true
