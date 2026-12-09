@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Moving focus to the Finish within chip on Home no longer scrolls the page back to the top (#183) ([#200](https://github.com/mischief-merged/NuvioRoid/pull/200)).
 - Finish within no longer labels an unsuitable download as Length unknown, and lengths no longer flash to unknown when the list changes (#183) ([#199](https://github.com/mischief-merged/NuvioRoid/pull/199)).
 - Choosing another source before playback starts no longer loses your resume point (#180) ([#198](https://github.com/mischief-merged/NuvioRoid/pull/198)).
 - Finish within no longer hangs when a download sits on a stalled or disconnected drive (#183) ([#197](https://github.com/mischief-merged/NuvioRoid/pull/197)).

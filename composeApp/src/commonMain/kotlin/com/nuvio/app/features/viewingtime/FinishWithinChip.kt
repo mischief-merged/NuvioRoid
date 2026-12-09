@@ -6,12 +6,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.nuvio.app.core.ui.NuvioDropdownChip
 import com.nuvio.app.core.ui.NuvioDropdownOption
+import com.nuvio.app.core.ui.TopOfPageFilterFocusGroup
 import com.nuvio.app.features.downloads.formatTimeLeft
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
-internal fun FinishWithinChip(minutes: Int?, onSelected: (Int?) -> Unit, modifier: Modifier = Modifier) {
+internal fun FinishWithinChip(
+    minutes: Int?,
+    onSelected: (Int?) -> Unit,
+    modifier: Modifier = Modifier,
+    focusGroupKey: String = TopOfPageFilterFocusGroup,
+) {
     val title = stringResource(Res.string.finish_within_title)
     NuvioDropdownChip(
         title = title,
@@ -21,6 +27,7 @@ internal fun FinishWithinChip(minutes: Int?, onSelected: (Int?) -> Unit, modifie
             listOf(30, 60, 120).map { NuvioDropdownOption(it.toString(), stringResource(Res.string.finish_within_minutes, it)) },
         onSelected = { onSelected(it.key.toIntOrNull()) },
         modifier = modifier,
+        focusGroupKey = focusGroupKey,
     )
 }
 

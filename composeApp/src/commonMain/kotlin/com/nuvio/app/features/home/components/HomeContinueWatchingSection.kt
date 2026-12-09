@@ -393,7 +393,14 @@ private fun HomeContinueWatchingSectionContent(
 
         Column(modifier = modifier) {
             if (showFinishWithin) {
-                FinishWithinChip(finishMinutes, onFinishMinutesSelected, Modifier.padding(horizontal = sectionPadding, vertical = 6.dp))
+                // Below the hero: its own focus group, so focusing it keeps this row in view instead
+                // of scrolling Home back to the top.
+                FinishWithinChip(
+                    finishMinutes,
+                    onFinishMinutesSelected,
+                    Modifier.padding(horizontal = sectionPadding, vertical = 6.dp),
+                    focusGroupKey = "continue_watching_filters",
+                )
             }
             NuvioShelfSection(
                 title = title ?: stringResource(Res.string.compose_settings_page_continue_watching),
