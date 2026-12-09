@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Closing a Jellyfin or Emby item before it starts playing no longer clears the resume point saved on the server (#206) ([#206](https://github.com/mischief-merged/NuvioRoid/pull/206)).
 - Home no longer re-downloads the details of every watched show on each progress update (#205) ([#205](https://github.com/mischief-merged/NuvioRoid/pull/205)).
 - A download notice is no longer dropped when the permission request it was waiting on is abandoned before the prompt appears (#203) ([#203](https://github.com/mischief-merged/NuvioRoid/pull/203)).
 - The app no longer asks for the same title details over and over, which made the metadata service refuse requests (#201) ([#202](https://github.com/mischief-merged/NuvioRoid/pull/202)).

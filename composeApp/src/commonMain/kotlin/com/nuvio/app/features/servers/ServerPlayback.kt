@@ -257,7 +257,9 @@ internal object ServerPlayback {
         }
 
         fun stop() = synchronized(lock) {
-            send(ServerPlaybackEventType.STOP, lastPositionMs, isPaused = true)
+            // A session that never played and has no position must not report a stop at zero:
+            // the server would take it as the new resume point.
+            send(ServerPlaybackEventType.STOP, lastPositionMs, isPaused = true, played = started || lastPositionMs > 0L)
             controlEvents.close()
             while (progressEvents.tryReceive().isSuccess) {
                 // Drop pending progress reports; the session is over.
@@ -265,10 +267,10 @@ internal object ServerPlayback {
             progressEvents.close()
         }
 
-        private fun send(type: ServerPlaybackEventType, positionMs: Long, isPaused: Boolean) {
+        private fun send(type: ServerPlaybackEventType, positionMs: Long, isPaused: Boolean, played: Boolean = true) {
             lastReportAtMs = nowMs()
             lastReportPositionMs = positionMs
-            val queued = QueuedEvent(sequence++, ServerPlaybackEvent(type, positionMs, isPaused))
+            val queued = QueuedEvent(sequence++, ServerPlaybackEvent(type, positionMs, isPaused, played))
             if (type == ServerPlaybackEventType.PROGRESS) {
                 progressEvents.trySend(queued)
             } else {
