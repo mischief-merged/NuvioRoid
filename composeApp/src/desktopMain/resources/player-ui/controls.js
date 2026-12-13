@@ -460,6 +460,7 @@ let submitIntroDraft = {
   status: "",
 };
 let hasReceivedPlayerControls = false;
+let hasReceivedPlayerUpdate = false;
 let lastKotlinControlsVisible = undefined;
 let parentalGuideRunId = 0;
 let parentalGuideStartedKey = "";
@@ -4187,6 +4188,7 @@ timeLabel.addEventListener("click", () => {
 });
 
 window.playerUpdate = update => {
+  hasReceivedPlayerUpdate = true;
   const durationMs = Math.round((Number(update.duration) || 0) * 1000);
   const positionMs = Math.round((Number(update.position) || 0) * 1000);
   const bufferedPositionMs = Math.round((Number(update.bufferedPosition) || 0) * 1000);
@@ -4438,6 +4440,15 @@ window.playerControls = nextState => {
   state = {
     ...state,
     ...nextState,
+    // The player's own samples carry the playhead. This message holds whatever the app last
+    // drew, which can be minutes old, so it must not move the timeline once a sample has arrived.
+    ...(hasReceivedPlayerUpdate
+      ? {
+        positionMs: state.positionMs,
+        bufferedPositionMs: state.bufferedPositionMs,
+        durationMs: state.durationMs > 0 ? state.durationMs : nextState.durationMs,
+      }
+      : {}),
     controlsVisible: resolvedControlsVisible,
     isPlaying: currentPlaybackState,
     volumeLevel: currentVolumeLevel ?? nextState.volumeLevel,
