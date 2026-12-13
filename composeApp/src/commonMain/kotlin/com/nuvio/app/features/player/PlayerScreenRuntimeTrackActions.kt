@@ -406,7 +406,7 @@ private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTrack
     if (playbackSnapshot.isLoading) return
 
     val usableAddons = usableAddonSubtitles()
-    val addonMatch = selectionPlan.targets.firstNotNullOfOrNull { target ->
+    val addonMatch = if (isLoadingAddonSubtitles) null else selectionPlan.targets.firstNotNullOfOrNull { target ->
         usableAddons.firstOrNull { subtitle ->
             (!subtitleStyle.useForcedSubtitles || !addonSubtitleIsForced(subtitle)) &&
                 SubtitleLanguageMatching.matchesLanguageCode(subtitle.language, target)

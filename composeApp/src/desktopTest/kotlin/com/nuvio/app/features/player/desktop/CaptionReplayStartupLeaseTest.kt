@@ -25,12 +25,12 @@ class CaptionReplayStartupLeaseTest {
             }
         }
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> 42 }, nativeDispose = { disposed.countDown() },
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> 42 }, nativeDispose = { disposed.countDown() },
             isHostDisplayable = { true }, resolveHostView = { 1 }, startupIsOffline = { false })
         var worker: Thread? = null
         try {
             val source = "https://example.invalid/video"
-            controller.attach(source, emptyMap(), false, 0, 2, false) {}
+            controller.attach(source, emptyMap(), "", false, 0, 2, false) {}
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
             val handle = controller.javaClass.getDeclaredField("handle").also { it.isAccessible = true }
             while (handle.getLong(controller) != 42L && System.nanoTime() < deadline) Thread.sleep(10)

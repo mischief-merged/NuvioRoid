@@ -1353,7 +1353,6 @@ class MiniPlayerSessionTest {
                             MainAppContent(
                                 initialRoute = TabsRoute,
                                 ownsAppRuntime = false,
-                                showLaunchOverlay = false,
                                 sessionController = sessionController,
                                 onSwitchProfile = { switchProfileCount.incrementAndGet() },
                             )

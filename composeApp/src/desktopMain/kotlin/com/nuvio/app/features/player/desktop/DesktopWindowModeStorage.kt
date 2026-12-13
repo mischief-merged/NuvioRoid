@@ -17,7 +17,16 @@ internal data class DesktopWindowGeometry(
     val y: Float,
     val width: Float,
     val height: Float,
-)
+) {
+    // A window caught mid-transition (fullscreen toggle, monitor change) can report
+    // a sliver such as 1x38. Restoring that leaves an invisible window (#1116).
+    val hasUsableSize: Boolean
+        get() = width >= MinUsableSize && height >= MinUsableSize
+
+    companion object {
+        const val MinUsableSize = 200f
+    }
+}
 
 internal object DesktopWindowModeStorage {
     private const val WasFullscreenKey = "was_fullscreen"
@@ -47,10 +56,23 @@ internal object DesktopWindowModeStorage {
         val y = store.getFloat(WindowYKey) ?: return null
         val width = store.getFloat(WindowWidthKey) ?: return null
         val height = store.getFloat(WindowHeightKey) ?: return null
-        return DesktopWindowGeometry(x = x, y = y, width = width, height = height)
+        val geometry = DesktopWindowGeometry(x = x, y = y, width = width, height = height)
+        if (!geometry.hasUsableSize) return null
+        val onScreen = runCatching {
+            java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.any { device ->
+                val bounds = device.defaultConfiguration.bounds
+                val centerX = x + width / 2
+                val centerY = y + height / 2
+                centerX >= bounds.x && centerX < bounds.x + bounds.width &&
+                    centerY >= bounds.y && centerY < bounds.y + bounds.height
+            }
+        }.getOrDefault(true)
+        if (!onScreen) return null
+        return geometry
     }
 
     fun saveWindowedGeometry(geometry: DesktopWindowGeometry) {
+        if (!geometry.hasUsableSize) return
         saveSnapshot(wasMaximized = null, geometry = geometry)
     }
 
@@ -62,7 +84,8 @@ internal object DesktopWindowModeStorage {
     ) {
         val entries = LinkedHashMap<String, String?>()
         if (wasMaximized != null) entries[WasMaximizedKey] = wasMaximized.toString()
-        if (geometry != null) {
+        // A sliver reported mid-transition is not written; the last good geometry stays.
+        if (geometry != null && geometry.hasUsableSize) {
             entries[WindowXKey] = geometry.x.toString()
             entries[WindowYKey] = geometry.y.toString()
             entries[WindowWidthKey] = geometry.width.toString()

@@ -36,6 +36,7 @@ import com.nuvio.app.core.network.NetworkStatusRepository
 import coil3.compose.AsyncImage
 import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.NuvioCardDepthSurface
+import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import com.nuvio.app.core.ui.NuvioPosterWatchedOverlay
 import com.nuvio.app.core.ui.SkeletonPoster
 import com.nuvio.app.core.ui.desktopPosterHoverScale
@@ -170,6 +171,7 @@ private fun PosterGridTile(
                             contentDescription = item.name,
                             modifier = Modifier.fillMaxSize().then(image.modifier),
                             contentScale = ContentScale.Crop,
+                            desktopImageScaling = NuvioDesktopImageScaling.Card,
                             desktopAnimation = rememberAnimatedArtworkAnimation(),
                         )
                     } else {

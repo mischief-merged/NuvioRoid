@@ -27,7 +27,6 @@ class CaptionReplayNativeSeekTest {
                     object : AutoSyncMpvPlatform {
                         override suspend fun writeSubtitleFile(fileName: String, stalePrefix: String, content: String): String? =
                             error("a result within tolerance must not write a file")
-                        override fun showMessage(text: String) = Unit
                     }, analyzeTimeline = {
                         finishAnalysis.await()
                         AutoSyncResolvedTimeline(addon.url, emptyMap(), body,
@@ -140,7 +139,6 @@ class CaptionReplayNativeSeekTest {
                 val coordinator = AutoSyncMpvCoordinator(scope, "file:/local", emptyMap(), { emptyMap() }, { "en" },
                     object : AutoSyncMpvPlatform {
                         override suspend fun writeSubtitleFile(fileName: String, stalePrefix: String, content: String): String? = null
-                        override fun showMessage(text: String) = Unit
                     })
                 val controller = coordinator.wrap(base) { _, path -> base.setSubtitleUri(path) }
                 val runtime = captionReplayRuntimeForTest(controller, scope, "")
@@ -185,7 +183,7 @@ class CaptionReplayNativeSeekTest {
         val disposed = CountDownLatch(1)
         val backend = object : NativePlayerBackend by RealNativePlayerBackend {}
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
-            nativeCreate = { _, source, headers, play, position, _, _, _, _, sink ->
+            nativeCreate = { _, source, headers, _, play, position, _, _, _, _, sink ->
                 NativePlayerBridge.createHeadlessMacosForTest(source, headers, play, position, true, sink)
             },
             nativeDispose = { RealNativePlayerBackend.dispose(it); disposed.countDown() },
@@ -201,7 +199,7 @@ class CaptionReplayNativeSeekTest {
             return sample
         }
         try {
-            controller.attach(media.toURI().toString(), emptyMap(), false, 0L, 2, false) { if (it != null) error(it) }
+            controller.attach(media.toURI().toString(), emptyMap(), "", false, 0L, 2, false) { if (it != null) error(it) }
             awaitSample { !it.isLoading && it.durationMs > 0 }
             controller.seekTo(1_600)
             awaitSample { it.positionMs >= 1_500 }
@@ -409,14 +407,14 @@ class CaptionReplayNativeSeekTest {
         val nativeHandle = java.util.concurrent.atomic.AtomicLong()
         val backend = object : NativePlayerBackend by RealNativePlayerBackend {}
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
-            nativeCreate = { _, source, headers, play, position, _, _, _, _, sink ->
+            nativeCreate = { _, source, headers, _, play, position, _, _, _, _, sink ->
                 NativePlayerBridge.createHeadlessMacosForTest(source, headers, play, position, true, sink).also(nativeHandle::set)
             },
             nativeDispose = { RealNativePlayerBackend.dispose(it); disposed.countDown() },
             isHostDisplayable = { true }, resolveHostView = { 1L }, startupIsOffline = { false },
             resolvePlayableLocalSubtitle = resolveSubtitle)
         try {
-            controller.attach(media.toURI().toString(), emptyMap(), false, 0L, 2, false) { if (it != null) error(it) }
+            controller.attach(media.toURI().toString(), emptyMap(), "", false, 0L, 2, false) { if (it != null) error(it) }
             awaitNative { !controller.snapshot().isLoading && controller.snapshot().durationMs > 0 }
             test(controller, nativeHandle.get())
         } finally {

@@ -22,7 +22,11 @@ internal object DesktopStorage {
     }
 
     private val defaultCacheDir: Path by lazy {
-        resolveCacheDir().also { Files.createDirectories(it) }
+        runCatching { resolveCacheDir().also { Files.createDirectories(it) } }
+            .getOrElse {
+                Paths.get(System.getProperty("java.io.tmpdir")).resolve("nuvio-cache")
+                    .also { Files.createDirectories(it) }
+            }
     }
 
     @Volatile

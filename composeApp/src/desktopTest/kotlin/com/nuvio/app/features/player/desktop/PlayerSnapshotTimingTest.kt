@@ -15,13 +15,13 @@ class PlayerSnapshotTimingTest {
         val disposed = CountDownLatch(1)
         val backend = object : NativePlayerBackend by RealNativePlayerBackend {}
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
-            nativeCreate = { _, source, headers, play, position, _, _, _, _, sink ->
+            nativeCreate = { _, source, headers, _, play, position, _, _, _, _, sink ->
                 NativePlayerBridge.createHeadlessMacosForTest(source, headers, play, position, true, sink)
             },
             nativeDispose = { RealNativePlayerBackend.dispose(it); disposed.countDown() },
             isHostDisplayable = { true }, resolveHostView = { 1L }, startupIsOffline = { false })
         try {
-            controller.attach(media.toURI().toString(), emptyMap(), false, 0L, 2, false) { if (it != null) error(it) }
+            controller.attach(media.toURI().toString(), emptyMap(), "", false, 0L, 2, false) { if (it != null) error(it) }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (controller.snapshot().isLoading && System.nanoTime() < deadline) Thread.sleep(10)
             assertFalse(controller.snapshot().isLoading)

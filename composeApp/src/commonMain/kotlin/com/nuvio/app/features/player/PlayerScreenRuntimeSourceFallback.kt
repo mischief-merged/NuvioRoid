@@ -19,6 +19,8 @@ import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.cachedFirst
 import com.nuvio.app.features.streams.saysNotCached
 import com.nuvio.app.isDesktop
+import com.nuvio.app.features.usenet.UsenetPlayback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
@@ -82,6 +84,8 @@ internal fun PlayerScreenRuntime.playReplacementSource(
     }
     flushWatchProgress()
     stopActiveP2pStream()
+    // A newer engine session has already replaced it; otherwise the source it played is left.
+    UsenetPlayback.release(activeSourceUrl)
     externalSubtitles = preparedSubtitles?.subtitles ?: stream.externalSubtitles
     startupSubtitleSelection = preparedSubtitles?.selection
     activeSourceUrl = url
@@ -108,6 +112,10 @@ internal fun PlayerScreenRuntime.playReplacementSource(
 /** Where moving on to another source looks for sources. */
 internal interface FailoverSourceSearch {
     fun start(type: String, videoId: String, season: Int?, episode: Int?)
+
+    /** As [start], also given the title's own id; a search that has no use for it keeps the plain one. */
+    fun start(type: String, videoId: String, season: Int?, episode: Int?, parentMetaId: String?) =
+        start(type, videoId, season, episode)
     fun state(): com.nuvio.app.features.streams.StreamsUiState
     fun stop()
 
@@ -115,6 +123,14 @@ internal interface FailoverSourceSearch {
     object Player : FailoverSourceSearch {
         override fun start(type: String, videoId: String, season: Int?, episode: Int?) =
             PlayerStreamsRepository.loadSources(type = type, videoId = videoId, season = season, episode = episode)
+        override fun start(type: String, videoId: String, season: Int?, episode: Int?, parentMetaId: String?) =
+            PlayerStreamsRepository.loadSources(
+                type = type,
+                parentMetaId = parentMetaId,
+                videoId = videoId,
+                season = season,
+                episode = episode,
+            )
         override fun state() = PlayerStreamsRepository.sourceState.value
         override fun stop() = PlayerStreamsRepository.stopSourcesLoading()
     }
@@ -122,6 +138,7 @@ internal interface FailoverSourceSearch {
 
 /** Shows [message] as the playback error unless the next source is tried instead. */
 internal fun PlayerScreenRuntime.showErrorUnlessSourceFallback(message: String?) {
+    if (tryNextUsenetReleaseAfterError(message)) return
     if (tryFallbackToNextSourceAfterError(message)) return
     errorMessage = message
     controlsVisible = !playerControlsLocked
@@ -130,7 +147,50 @@ internal fun PlayerScreenRuntime.showErrorUnlessSourceFallback(message: String?)
 /** The user pressed Back: nothing is started after this, and a source being looked up is dropped. */
 internal fun PlayerScreenRuntime.cancelSourceFailoverOnExit() {
     sourceFailoverCancelled = true
+    usenetFallbackJob?.cancel()
+    usenetFallbackJob = null
     endSourceFailover()
+}
+
+/**
+ * When the engine gave up on the Usenet release playing now, plays the next release of its
+ * automatic Usenet fallback, from the current position. It applies to releases the user picked
+ * too, and only while Automatic Usenet fallback is on.
+ *
+ * Returns `true` when a fallback was started and the error must not be shown yet.
+ */
+internal fun PlayerScreenRuntime.tryNextUsenetReleaseAfterError(message: String?): Boolean {
+    if (usenetFallbackJob?.isActive == true) return true
+    val failedUrl = activeSourceUrl
+    if (!UsenetPlayback.failedForGood(failedUrl)) return false
+    val session = usenetFallbackSession?.takeIf { it.ownsPlayback(failedUrl) }
+        ?: UsenetPlayback.takeFallback(failedUrl)?.also { usenetFallbackSession = it }
+        ?: return false
+    if (!session.canFallbackFrom(failedUrl)) return false
+    val videoId = activeVideoId ?: return false
+    val season = activeSeasonNumber
+    val episode = activeEpisodeNumber
+    session.playbackFailed()
+    errorMessage = null
+
+    usenetFallbackJob = scope.launch {
+        val next = session.resolveNext { candidate, attempt ->
+            NuvioToastController.show(UsenetPlayback.nextReleaseMessage(attempt, session.lastFailureReason))
+            UsenetPlayback.prepare(candidate, season, episode)
+        }
+        // The user switched source or left meanwhile; that choice wins.
+        if (sourceFailoverCancelled) return@launch
+        if (activeSourceUrl != failedUrl || usenetFallbackSession !== session) return@launch
+        val url = next?.playableDirectUrl
+        if (next == null || url.isNullOrBlank()) {
+            errorMessage = UsenetPlayback.exhaustedMessage(session, otherwise = message)
+            controlsVisible = !playerControlsLocked
+            return@launch
+        }
+        log.i { "Usenet release failed, falling back to the next release from ${next.addonName}" }
+        playReplacementSource(next, url, videoId)
+    }
+    return true
 }
 
 /**
@@ -419,7 +479,7 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
         var stopReason = SourceFailoverStop.Exhausted
         try {
             // Joins the shared source search, so results the stream screen already found are reused.
-            failoverSourceSearch.start(contentType ?: parentMetaType, videoId, season, episode)
+            failoverSourceSearch.start(contentType ?: parentMetaType, videoId, season, episode, parentMetaId)
             val preferences = StreamAutoPlayPolicy.preferencesFor(settings.streamAutoPlayMode)
             val runtimeMinutes = if (settings.streamAutoPlayMode == StreamAutoPlayMode.PREFERRED) {
                 expectedRuntimeMinutes(videoId, season, episode)
@@ -471,7 +531,7 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
                 sourceFallbackAttempts++
                 sourceFailoverTryingName = next.failoverDisplayName()
 
-                val (resolved, preparedSubs) = SubtitleStartupCoordinator.prepareStreamInParallelWithSource(
+                val (playable, preparedSubs) = SubtitleStartupCoordinator.prepareStreamInParallelWithSource(
                     request = StartupSubtitleRequest(
                         type = contentType ?: parentMetaType,
                         videoId = videoId,
@@ -483,16 +543,24 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
                         filename = next.behaviorHints.filename,
                     ),
                     resolveSource = {
-                        DirectDebridPlaybackResolver.resolveToPlayableStream(next, season, episode)
+                        if (next.needsUsenetPreparation) {
+                            try {
+                                UsenetPlayback.prepare(next, season, episode)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // The engine remembered a release that cannot play; the next one is tried.
+                                null
+                            }
+                        } else {
+                            when (val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(next, season, episode)) {
+                                is DirectDebridPlayableResult.Success -> resolved.stream
+                                else -> null
+                            }
+                        }
                     },
-                    extractStreamSubtitles = { res ->
-                        (res as? DirectDebridPlayableResult.Success)?.stream?.externalSubtitles.orEmpty()
-                    },
+                    extractStreamSubtitles = { stream -> stream?.externalSubtitles.orEmpty() },
                 )
-                val playable = when (resolved) {
-                    is DirectDebridPlayableResult.Success -> resolved.stream
-                    else -> null
-                }
                 val url = playable?.playableDirectUrl
                 if (playable == null || url.isNullOrBlank() || url == failedUrl) {
                     log.d { "Fallback source from ${next.addonName} has no playable link, trying the next one" }
@@ -584,7 +652,8 @@ internal fun rankedSourceFailoverCandidates(
     preferences: com.nuvio.app.features.downloads.SeasonDownloadDefaults = com.nuvio.app.features.downloads.SeasonDownloadDefaults(),
     runtimeMinutes: Int? = null,
     wanted: com.nuvio.app.features.streams.WantedContent? = null,
-    installedAddonNames: Set<String> = AddonRepository.uiState.value.addons.enabledAddons().map { it.displayTitle }.toSet(),
+    installedAddonNames: Set<String> = AddonRepository.uiState.value.addons.enabledAddons().map { it.displayTitle }.toSet() +
+        UsenetPlayback.autoPlayAddonNames(),
     debridEnabled: Boolean = DebridSettingsRepository.snapshot().canResolvePlayableLinks,
     activeResolverProviderId: String? = DebridSettingsRepository.snapshot().activeResolverProviderId,
 ): List<StreamItem> {

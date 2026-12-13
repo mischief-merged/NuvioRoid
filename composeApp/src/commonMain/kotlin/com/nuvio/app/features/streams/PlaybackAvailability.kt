@@ -18,6 +18,8 @@ import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.plugins.PluginsUiState
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.ServerStreams
+import com.nuvio.app.features.usenet.UsenetRepository
+import com.nuvio.app.features.usenet.UsenetStreamSource
 
 internal fun AddonManifest.supportsStream(type: String, videoId: String): Boolean =
     supportsResource("stream", type, videoId)
@@ -40,7 +42,9 @@ internal class PlaybackAvailability(
         if (!isOnline) return false
         return hasCompatiblePlaybackSource(addons, plugins, type, videoId) ||
             MetaDetailsRepository.findEmbeddedStreams(videoId).isNotEmpty() ||
-            ServerStreams.canServe(type, videoId)
+            ServerStreams.canServe(type, videoId) ||
+            // Built-in sources are searched on play, so a title can play even with no addon installed.
+            UsenetStreamSource.create(type, videoId, season = null, episode = null) != null
     }
 
     fun hasLocalDownload(
@@ -111,7 +115,11 @@ internal fun rememberPlaybackAvailability(): PlaybackAvailability {
     }.collectAsStateWithLifecycle()
     val networkStatus by NetworkStatusRepository.uiState.collectAsStateWithLifecycle()
     val isOnline = networkStatus.hasInternet
-    return remember(addons, plugins, offlineIndex, servers.revision, isOnline) {
+    val usenet by remember {
+        UsenetRepository.ensureLoaded()
+        UsenetRepository.uiState
+    }.collectAsStateWithLifecycle()
+    return remember(addons, plugins, offlineIndex, servers.revision, isOnline, usenet.sources.ready) {
         PlaybackAvailability(
             addons = addons.addons,
             plugins = plugins,

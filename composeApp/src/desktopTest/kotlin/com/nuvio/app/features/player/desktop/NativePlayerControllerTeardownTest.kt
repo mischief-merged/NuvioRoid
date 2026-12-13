@@ -15,7 +15,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-private val failNativeCreate: NativePlayerCreate = { _, _, _, _, _, _, _, _, _, _ ->
+private val failNativeCreate: NativePlayerCreate = { _, _, _, _, _, _, _, _, _, _, _ ->
     error("native create must not run in lifecycle unit tests")
 }
 
@@ -79,7 +79,7 @@ class NativePlayerControllerTeardownTest {
         val disposedHandles = Collections.synchronizedList(mutableListOf<Long>())
         val controller = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, source, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, source, _, _, _, _, _, _, _, _, _ ->
                 createdSources += source
                 when (source) {
                     sourceA -> {
@@ -860,7 +860,7 @@ class NativePlayerControllerTeardownTest {
 
         val second = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, source, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, source, _, _, _, _, _, _, _, _, _ ->
                 events += "create-$source"
                 secondCreated.countDown()
                 202L
@@ -912,7 +912,7 @@ class NativePlayerControllerTeardownTest {
 
         val first = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ ->
                 events += "create-1-start"
                 firstCreateStarted.countDown()
                 allowFirstCreate.await()
@@ -926,7 +926,7 @@ class NativePlayerControllerTeardownTest {
         )
         val second = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ ->
                 events += "create-2"
                 secondCreated.countDown()
                 222L
@@ -1051,6 +1051,7 @@ class NativePlayerControllerTeardownTest {
                 hostViewPtr: Long,
                 sourceUrl: String,
                 headerLines: Array<String>,
+                lavfOptions: String,
                 playWhenReady: Boolean,
                 initialPositionMs: Long,
                 controlsPageUrl: String,
