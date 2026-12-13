@@ -34,11 +34,25 @@ class PlayerControlsPollingTest {
         check(state.positionMs === 1250, 'native sample was discarded');
     """)
 
+    @Test
+    fun a_controls_message_does_not_move_the_timeline_back() = runScript("""
+        window.playerControls({...controls, isFullscreen: true});
+        check(state.positionMs === 600000, 'first message did not set the starting position');
+        window.playerUpdate({...update, position: 1800, bufferedPosition: 1830, duration: 3600});
+        window.playerControls({...controls, isFullscreen: false});
+        check(state.isFullscreen === false, 'controls message was not applied');
+        check(state.positionMs === 1800000, 'timeline jumped back to ' + state.positionMs);
+        check(state.bufferedPositionMs === 1830000, 'buffer bar jumped back to ' + state.bufferedPositionMs);
+        check(state.durationMs === 3600000, 'duration replaced by ' + state.durationMs);
+    """)
+
     private fun runScript(checks: String) {
         val source = listOf(File("src/desktopMain/resources/player-ui/controls.js"),
             File("composeApp/src/desktopMain/resources/player-ui/controls.js")).first { it.isFile }.readText()
         val handler = source.substringAfter("window.playerUpdate = update => {")
             .substringBefore("\nconst handleNativeModalNavigation")
+        val controlsHandler = source.substringAfter("window.playerControls = nextState => {")
+            .substringBefore("\n};\n")
         val script = """
             let state = {durationMs:90000, positionMs:0, bufferedPositionMs:0, isPlaying:true,
                 isLoading:false, volumeLevel:1, audioTracks:[], subtitleTracks:[]};
@@ -47,6 +61,14 @@ class PlayerControlsPollingTest {
             let lastNativeIsPlaying = true, appliedRememberedVolume = true, preMuteVolumeLevel = 1;
             let activeModal = '', activeSubtitleLanguageKey = '', pendingSubtitleOptionId = '';
             let isScrubbing = false, scrubPositionMs = 0;
+            let hasReceivedPlayerUpdate = false, hasReceivedPlayerControls = false;
+            let lastKotlinControlsVisible, pendingSettingToastCommand = '';
+            const submitIntroDraft = {};
+            const onlySleepClockChanged = () => false;
+            const closePlayerModal = () => {}, openPlayerModal = () => {}, showPlayerToast = () => {};
+            const applyPartyControls = () => {}, finishSubtitleMenuOpen = () => {};
+            const resetSubtitleSelectionState = () => {}, render = () => {};
+            const controls = {durationMs:0, positionMs:600000, bufferedPositionMs:0, controlsVisible:true};
             let chrome = 0, progress = 0, marks = 0, prompts = 0, modals = 0, lastPosition = -1;
             const normalizeTracks = tracks => tracks || [];
             const trackListSignature = JSON.stringify;
@@ -62,6 +84,9 @@ class PlayerControlsPollingTest {
             const check = (condition, message) => { if (!condition) throw Error(message); };
             window.playerUpdate = update => {
             ${handler}
+            window.playerControls = nextState => {
+            ${controlsHandler}
+            };
             ${checks}
         """.trimIndent()
         val process = ProcessBuilder("node", "-e", script).redirectErrorStream(true).start()
