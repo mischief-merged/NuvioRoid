@@ -70,7 +70,7 @@ import nuvio.composeapp.generated.resources.downloads_cover_open_show
 import nuvio.composeapp.generated.resources.downloads_cover_open_show_description
 import nuvio.composeapp.generated.resources.downloads_cover_show_in_list
 import nuvio.composeapp.generated.resources.downloads_cover_status_description
-import nuvio.composeapp.generated.resources.downloads_episode_count_size
+import nuvio.composeapp.generated.resources.downloads_cover_episodes_size
 import nuvio.composeapp.generated.resources.downloads_episodes
 import nuvio.composeapp.generated.resources.downloads_kept
 import nuvio.composeapp.generated.resources.downloads_library_view_covers
@@ -458,8 +458,12 @@ private fun ShowCover(
             posterPatternOverride = posterPatternOverride,
         ) {
             Text(
-                // The same line as the row of the show in the list.
-                text = stringResource(Res.string.downloads_episode_count_size, episodes.size, formatBytes(episodes.sumOf { it.moveBytes })),
+                // Shorter than the row's line, so it fits under a cover.
+                text = stringResource(
+                    Res.string.downloads_cover_episodes_size,
+                    pluralStringResource(Res.plurals.downloads_episodes, episodes.size, episodes.size),
+                    formatBytes(episodes.sumOf { it.moveBytes }),
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,

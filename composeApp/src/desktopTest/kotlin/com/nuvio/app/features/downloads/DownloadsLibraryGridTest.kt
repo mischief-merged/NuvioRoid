@@ -201,7 +201,7 @@ class DownloadsLibraryGridTest {
             )
         // The title and the size are under the cover; a show says how many episodes it stands for.
         compose.onNodeWithText("Film one").assertIsDisplayed()
-        compose.onNodeWithText(text(Res.string.downloads_episode_count_size, 2, formatBytes(200L))).assertExists()
+        compose.onNodeWithText("2 episodes • ${formatBytes(200L)}").assertExists()
         // The buttons of the rows are not on screen with the covers.
         compose.onAllNodesWithContentDescription(text(Res.string.downloads_delete_description, "Film one")).assertCountEquals(0)
     }
