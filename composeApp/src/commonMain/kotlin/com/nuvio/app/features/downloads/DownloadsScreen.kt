@@ -2414,11 +2414,13 @@ internal fun TravelModeStatusBanner(travel: TravelState) {
         Text(
             text = stringResource(Res.string.travel_status, (travel.capBytesPerSecond / 1000).toInt()),
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (travel.remembered) {
             Text(
                 text = stringResource(Res.string.travel_network_remembered),
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
