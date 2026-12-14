@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -65,6 +66,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.network.NetworkStatusRepository
@@ -213,6 +215,10 @@ internal fun DownloadsScreenContent(
         { item: DownloadItem -> item.watchStatus(watchProgressState) }
     }
     var finishMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    // How the library is laid out, kept the way the "Finish within" choice beside it is.
+    var libraryViewName by rememberSaveable { mutableStateOf(DownloadsLibraryView.Covers.name) }
+    var screenSize by remember { mutableStateOf(IntSize.Zero) }
+    val coverColumnsNow = downloadsCoverColumns(screenSize)
     val finishEnabled = finishMinutes != null
     val completedForTime = uiState.completedItems
     // The lengths read so far stay on screen while a changed list is read again, so a download
@@ -346,6 +352,12 @@ internal fun DownloadsScreenContent(
     val totalStorageLimitNow = totalStorageLimitGb
     val selectingNow = selecting
     val selectedNow = selectedIds
+    // Downloads are selected in the list, so the list is shown while selecting and the chosen layout after it.
+    val libraryViewNow = if (selectingNow) {
+        DownloadsLibraryView.List
+    } else {
+        DownloadsLibraryView.entries.firstOrNull { it.name == libraryViewName } ?: DownloadsLibraryView.Covers
+    }
 
     // The last run of each season, movie set and movie downloaded in one go, kept until dismissed.
     val batchRunProfileId = ProfileRepository.activeProfileId
@@ -525,7 +537,7 @@ internal fun DownloadsScreenContent(
         }
     }
 
-    NuvioScreen {
+    NuvioScreen(modifier = Modifier.onSizeChanged { screenSize = it }) {
         stickyHeader {
             NuvioScreenHeader(
                 title = when {
@@ -722,7 +734,7 @@ internal fun DownloadsScreenContent(
             )
         }
 
-        val finishWithinItem: LazyListScope.() -> Unit = {
+        val finishWithinItem: LazyListScope.(Boolean) -> Unit = { withLibraryView ->
             item(key = "finish-within") {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -730,6 +742,13 @@ internal fun DownloadsScreenContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FinishWithinChip(finishMinutes, { finishMinutes = it })
+                    if (withLibraryView) {
+                        DownloadsLibraryViewSwitch(
+                            view = libraryViewNow,
+                            onSelect = { libraryViewName = it.name },
+                            enabled = !selectingNow,
+                        )
+                    }
                     if (finishEnabled) Text(stringResource(Res.string.finish_within_ready_only), style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -851,11 +870,13 @@ internal fun DownloadsScreenContent(
                     }
                 }
                 DownloadsSection.Library -> {
-                    finishWithinItem()
+                    finishWithinItem(true)
                     downloadsLibraryContent(
                         uiState = uiState,
                         completed = completedFits,
                         unknown = completedUnknown,
+                        coverColumns = coverColumnsNow.takeIf { libraryViewNow == DownloadsLibraryView.Covers },
+                        onShowInList = { libraryViewName = DownloadsLibraryView.List.name },
                         clock = clock,
                         watchStatusOf = watchStatusOf,
                         onChooseAnotherSource = onChooseAnotherSource,
@@ -922,7 +943,7 @@ internal fun DownloadsScreenContent(
                 }
             }
         } else {
-            if (!showingTripReady) finishWithinItem()
+            if (!showingTripReady) finishWithinItem(false)
             selectionBarItem()
             val goodCopies = completedRoot.goodCopies
             downloadsShowContent(
@@ -1139,7 +1160,7 @@ private fun SectionEmptyText(text: String) {
 }
 
 /** The time and network state that the rows work out their status from. */
-private data class RowClock(
+internal data class RowClock(
     val nowEpochMs: State<Long>,
     val runtimeMinutes: (DownloadItem) -> Int?,
     val offline: Boolean,
@@ -1158,7 +1179,7 @@ private data class RowClock(
 )
 
 /** What the rows need to know about locations, selection and moving. Null where there are no locations. */
-private class RowExtras(
+internal class RowExtras(
     val folderState: DownloadFolderState,
     val locationIdOf: (DownloadItem) -> String,
     val selecting: Boolean,
@@ -1220,7 +1241,7 @@ private fun LocationBanner(unreachable: List<DownloadLocationInfo>) {
     }
 }
 
-private class CompletedGroups(
+internal class CompletedGroups(
     val movies: List<DownloadItem>,
     val shows: List<Pair<DownloadItem, List<DownloadItem>>>,
     val goodCopies: Set<String>,
@@ -1344,16 +1365,29 @@ private fun LazyListScope.downloadsLibraryContent(
     onDeleteDownload: (String) -> Unit,
     onCheckAgain: ((DownloadItem) -> Unit)?,
     posterPatternOverride: String? = null,
+    /** How many covers go side by side, or null where the downloads are shown as the rows of a list. */
+    coverColumns: Int? = null,
+    onShowInList: () -> Unit = {},
 ) {
     val groups = listOfNotNull(completed, unknown)
     groups.forEachIndexed { index, group ->
-        completedDownloadsContent(
-            completed = group, clock = clock, watchStatusOf = watchStatusOf,
-            onChooseAnotherSource = onChooseAnotherSource, onOpenDetails = onOpenDetails,
-            onOpenDownload = onOpenDownload, onOpenShow = onOpenShow, onDeleteDownload = onDeleteDownload,
-            onCheckAgain = onCheckAgain, posterPatternOverride = posterPatternOverride,
-            suffix = index.toString(),
-        )
+        if (coverColumns != null) {
+            downloadsLibraryCovers(
+                completed = group, columns = coverColumns, clock = clock, watchStatusOf = watchStatusOf,
+                onOpenDetails = onOpenDetails,
+                onOpenDownload = onOpenDownload, onOpenShow = onOpenShow, onDeleteDownload = onDeleteDownload,
+                onCheckAgain = onCheckAgain, onShowInList = onShowInList,
+                posterPatternOverride = posterPatternOverride, suffix = index.toString(),
+            )
+        } else {
+            completedDownloadsContent(
+                completed = group, clock = clock, watchStatusOf = watchStatusOf,
+                onChooseAnotherSource = onChooseAnotherSource, onOpenDetails = onOpenDetails,
+                onOpenDownload = onOpenDownload, onOpenShow = onOpenShow, onDeleteDownload = onDeleteDownload,
+                onCheckAgain = onCheckAgain, posterPatternOverride = posterPatternOverride,
+                suffix = index.toString(),
+            )
+        }
     }
     if (clock.finishEnabled && groups.all { it.movies.isEmpty() && it.shows.isEmpty() }) {
         item(key = "finish-empty") {
@@ -2092,7 +2126,7 @@ private fun downloadDisplaySubtitle(
 }
 
 @Composable
-private fun SectionTitle(
+internal fun SectionTitle(
     title: String,
     actionText: String? = null,
     onAction: () -> Unit = {},

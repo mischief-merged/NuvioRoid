@@ -3324,6 +3324,7 @@
     <string name="downloads_unit_megabytes">megabytes</string>
     <string name="downloads_unit_gigabytes">gigabytes</string>
     <string name="downloads_episode_count_size">%1$d downloaded episode(s) • %2$s</string>
+    <string name="downloads_cover_episodes_size">%1$s • %2$s</string>
     <string name="download_folder_problem_move_in_progress">A move is in progress in another window.</string>
     <string name="download_folder_problem_previous_move">Finish the previous move first. See Leftover copies under Storage locations in Settings.</string>
     <string name="download_folder_reason_kept_both">a step could not be confirmed, so the copy and the original were both kept</string>
@@ -3784,4 +3785,11 @@
     <string name="downloads_downloading_empty">Nothing is downloading</string>
     <string name="downloads_library_empty">Nothing has finished downloading yet</string>
     <string name="downloads_recent_empty">Nothing was deleted recently</string>
+    <string name="downloads_library_view_covers">Covers</string>
+    <string name="downloads_library_view_list">List</string>
+    <string name="downloads_cover_open_show">Open show</string>
+    <string name="downloads_cover_open_show_description">Open %1$s, %2$s</string>
+    <string name="downloads_cover_show_in_list">Show in list</string>
+    <string name="downloads_cover_status_description">%1$s: %2$s</string>
+    <string name="downloads_cover_attention_count">%1$d episodes need attention</string>
 </resources>

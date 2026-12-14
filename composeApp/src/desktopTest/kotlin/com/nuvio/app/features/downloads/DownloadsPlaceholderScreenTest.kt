@@ -127,6 +127,7 @@ class DownloadsPlaceholderScreenTest {
         compose.onNodeWithContentDescription(text(Res.string.downloads_play_description, "Film a")).assertDoesNotExist()
         // The good one is the only movie of the library.
         compose.openDownloadsSection(DownloadsSection.Library)
+        compose.showLibraryAsList()
         compose.onNodeWithText(text(Res.string.downloads_section_active)).assertDoesNotExist()
         compose.onNodeWithText(text(Res.string.downloads_section_movies)).assertIsDisplayed()
         compose.onNodeWithContentDescription(text(Res.string.downloads_play_description, "Film b")).assertIsDisplayed()
