@@ -33,9 +33,9 @@ import com.nuvio.app.features.player.desktop.NativePlayerController
 import com.nuvio.app.features.player.desktop.NativePlayerHost
 import com.nuvio.app.features.player.desktop.NativePlayerLifecycleCoordinator
 import com.nuvio.app.features.player.desktop.desktopFullscreenChanges
+import com.nuvio.app.features.audiosync.createDesktopAudioSyncFallback
 import com.nuvio.app.features.autosync.AutoSyncMpvCoordinator
 import com.nuvio.app.features.autosync.DesktopAutoSyncMpvPlatform
-import com.nuvio.app.features.autosync.withAutoSyncMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
@@ -78,6 +78,7 @@ actual fun PlatformPlayerSurface(
     sourceAudioUrl: String?,
     sourceHeaders: Map<String, String>,
     sourceResponseHeaders: Map<String, String>,
+    clearKeys: String?,
     externalSubtitles: List<com.nuvio.app.features.streams.StreamSubtitle>,
     streamType: String?,
     useYoutubeChunkedPlayback: Boolean,
@@ -107,6 +108,7 @@ actual fun PlatformPlayerSurface(
             sourceUrl = sourceUrl,
             sourceAvailable = sourceAvailable,
             sourceHeaders = sourceHeaders,
+            clearKeys = clearKeys,
             externalSubtitles = externalSubtitles,
             modifier = modifier,
             playWhenReady = playWhenReady,
@@ -141,6 +143,7 @@ private fun NativePlayerSurface(
     sourceUrl: String,
     sourceAvailable: Boolean,
     sourceHeaders: Map<String, String>,
+    clearKeys: String?,
     externalSubtitles: List<com.nuvio.app.features.streams.StreamSubtitle>,
     modifier: Modifier,
     playWhenReady: Boolean,
@@ -168,27 +171,30 @@ private fun NativePlayerSurface(
     val latestExternalSubtitles = rememberUpdatedState(externalSubtitles)
     val startupSubtitleSelection = LocalStartupSubtitlePlan.current
     val latestStartupSelection = rememberUpdatedState(startupSubtitleSelection)
-    val latestPlayerControlsState = rememberUpdatedState(playerControlsState)
     val autoSyncScope = rememberCoroutineScope()
-    // Kept across sources so its message count, part of the overlay's notification token, only grows.
-    val autoSyncPlatform = remember {
-        DesktopAutoSyncMpvPlatform(
-            currentNotificationToken = { latestPlayerControlsState.value.notificationToken },
-        )
-    }
     val autoSyncCoordinator = remember(sourceUrl, playbackHeaders, autoSyncScope) {
+        val subtitleHeaders: (String) -> Map<String, String> = { subtitleUrl ->
+            latestExternalSubtitles.value
+                .firstOrNull { it.url == subtitleUrl }
+                ?.headers
+                .orEmpty()
+        }
         AutoSyncMpvCoordinator(
             scope = autoSyncScope,
             sourceUrl = sourceUrl,
             sourceHeaders = playbackHeaders,
-            getSubtitleHeaders = { subtitleUrl ->
-                latestExternalSubtitles.value
-                    .firstOrNull { it.url == subtitleUrl }
-                    ?.headers
-                    .orEmpty()
-            },
+            getSubtitleHeaders = subtitleHeaders,
             getPreferredLanguage = { PlayerSettingsRepository.uiState.value.preferredSubtitleLanguage },
-            platform = autoSyncPlatform,
+            platform = DesktopAutoSyncMpvPlatform,
+            audioFallbackFactory = {
+                createDesktopAudioSyncFallback(
+                    scope = autoSyncScope,
+                    controller = controller,
+                    sourceUrl = sourceUrl,
+                    sourceHeaders = playbackHeaders,
+                    getSubtitleHeaders = subtitleHeaders,
+                )
+            },
         )
     }
     DisposableEffect(autoSyncCoordinator) {
@@ -198,8 +204,7 @@ private fun NativePlayerSurface(
         // setSubtitleUri replaces the external subtitles, so the retimed copy takes the original's place.
         autoSyncCoordinator.wrap(controller) { _, path -> controller.setSubtitleUri(path) }
     }
-    val controlsState = playerControlsState.withAutoSyncMessage(autoSyncPlatform.message)
-    val latestControlsState = rememberUpdatedState(controlsState)
+    val latestControlsState = rememberUpdatedState(playerControlsState)
     val latestOnPlayerControlsAction = rememberUpdatedState(onPlayerControlsAction)
     val latestOnPlayerControlsEvent = rememberUpdatedState(onPlayerControlsEvent)
     val latestOnPlayerControlsScrubChange = rememberUpdatedState(onPlayerControlsScrubChange)
@@ -213,7 +218,7 @@ private fun NativePlayerSurface(
 
     SideEffect {
         controller.setRemoteCommandsEnabled(useNativeController)
-        controller.setMiniPlayerMode(controlsState.isInMiniPlayer)
+        controller.setMiniPlayerMode(playerControlsState.isInMiniPlayer)
         onControllerReady(readyController)
     }
 
@@ -257,7 +262,7 @@ private fun NativePlayerSurface(
         )
     }
 
-    DisposableEffect(controller, sourceAvailable, sourceUrl, playbackHeaders) {
+    DisposableEffect(controller, sourceAvailable, sourceUrl, playbackHeaders, clearKeys) {
         onDispose { controller.dispose() }
     }
 
@@ -268,7 +273,7 @@ private fun NativePlayerSurface(
     // When minimized or in PiP, focus stays with the main Compose window so
     // search inputs and navigation shortcuts work normally.
     val focusForwardingEnabled = hostFirstFullSizePaintComplete.value &&
-        !controlsState.isInMiniPlayer &&
+        !playerControlsState.isInMiniPlayer &&
         !isInPip
     DisposableEffect(controller, focusForwardingEnabled) {
         val uninstall = if (focusForwardingEnabled) {
@@ -286,6 +291,7 @@ private fun NativePlayerSurface(
         sourceAvailable,
         sourceUrl,
         playbackHeaders,
+        clearKeys,
         decoderPriority,
         nvidiaRtxSuperResolutionEnabled,
         nvidiaRtxHdrEnabled,
@@ -302,6 +308,7 @@ private fun NativePlayerSurface(
         controller.attach(
             sourceUrl = sourceUrl,
             sourceHeaders = playbackHeaders,
+            lavfOptions = clearKeys?.let(::clearKeyLavfOptions).orEmpty(),
             playWhenReady = playWhenReady,
             initialPositionMs = initialPositionMs,
             decoderPriority = decoderPriority,
@@ -346,10 +353,10 @@ private fun NativePlayerSurface(
         controller.setResizeMode(resizeMode)
     }
 
-    LaunchedEffect(controller, controlsState, useNativeController) {
-        controller.updateControls(controlsState)
+    LaunchedEffect(controller, playerControlsState, useNativeController) {
+        controller.updateControls(playerControlsState)
         if (useNativeController) {
-            DesktopPlayerPictureInPicture.setWindowTitle(controlsState.pipWindowTitle)
+            DesktopPlayerPictureInPicture.setWindowTitle(playerControlsState.pipWindowTitle)
         }
     }
 
@@ -360,11 +367,33 @@ private fun NativePlayerSurface(
         }
     }
 
-    LaunchedEffect(controller, useNativeController) {
+    val mprisPlayer = remember(controller, useNativeController) {
+        if (useNativeController && DesktopHostOs.current == DesktopHostOs.LINUX) {
+            LinuxMprisPlayer(onCommand = { command ->
+                controller.dispatchMediaPlayback(
+                    when (command) {
+                        LinuxMediaCommand.Play -> true
+                        LinuxMediaCommand.Pause, LinuxMediaCommand.Stop -> false
+                        LinuxMediaCommand.PlayPause -> null
+                    },
+                )
+            })
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(mprisPlayer) {
+        mprisPlayer?.start()
+        onDispose { mprisPlayer?.close() }
+    }
+
+    LaunchedEffect(controller, useNativeController, mprisPlayer) {
         if (!useNativeController) return@LaunchedEffect
         AppPresenceState.current.collect { snapshot ->
             val player = snapshot as? PresenceSnapshot.Player
             controller.updatePresenceNowPlayingFallback(player?.title, player?.episodeLabel, player?.posterUrl)
+            mprisPlayer?.setMetadata(player?.title, player?.episodeLabel, player?.posterUrl)
         }
     }
 
@@ -374,8 +403,8 @@ private fun NativePlayerSurface(
         }
     }
 
-    val isInMiniPlayer = controlsState.isInMiniPlayer
-    LaunchedEffect(controller, sourceUrl, sourceAvailable, isInMiniPlayer, playWhenReady) {
+    val isInMiniPlayer = playerControlsState.isInMiniPlayer
+    LaunchedEffect(controller, sourceUrl, sourceAvailable, isInMiniPlayer, playWhenReady, mprisPlayer) {
         val pollIntervalMs = desktopSnapshotPollIntervalMs(isInMiniPlayer)
         val includeVideoSize = !isInMiniPlayer
         while (true) {
@@ -388,6 +417,10 @@ private fun NativePlayerSurface(
                     ?.also(onSnapshot)
             } else {
                 null
+            }
+            if (mprisPlayer != null && snapshot != null) {
+                val paused = withContext(Dispatchers.IO) { controller.isPausedForMediaControls() }
+                if (!controller.isReleasing) mprisPlayer.setPlaying(!paused)
             }
             if (
                 isInMiniPlayer &&

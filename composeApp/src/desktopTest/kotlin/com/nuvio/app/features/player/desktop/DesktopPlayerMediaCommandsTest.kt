@@ -18,7 +18,7 @@ class DesktopPlayerMediaCommandsTest {
         val events = mutableListOf<String>()
         val controller = NativePlayerController(
             host = host,
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> error("unused") },
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> error("unused") },
             nativeDispose = {},
             nativeSeekBy = { _, offset -> seekOffsets += offset },
             nativeUpdateControls = { _, _ -> },
@@ -47,7 +47,7 @@ class DesktopPlayerMediaCommandsTest {
         val seekOffsets = mutableListOf<Long>()
         val controller = NativePlayerController(
             host = host,
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> error("unused") },
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> error("unused") },
             nativeDispose = {},
             nativeSeekBy = { _, offset -> seekOffsets += offset },
             nativeUpdateControls = { _, _ -> },

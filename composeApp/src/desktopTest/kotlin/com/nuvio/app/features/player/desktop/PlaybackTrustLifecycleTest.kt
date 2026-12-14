@@ -11,7 +11,7 @@ class PlaybackTrustLifecycleTest {
     private fun NativePlayerController.handle(value: Long) {
         javaClass.getDeclaredField("handle").apply { isAccessible = true }.setLong(this, value)
     }
-    private fun NativePlayerController.attachSource(source: String) = attach(source, emptyMap(), true, 0, 0, false) {}
+    private fun NativePlayerController.attachSource(source: String) = attach(source, emptyMap(), "", true, 0, 0, false) {}
 
     @Test fun `certificate event from a replaced source cannot prompt for the replacement`() {
         val started = CountDownLatch(1)
@@ -21,7 +21,7 @@ class PlaybackTrustLifecycleTest {
         val prompts = AtomicInteger()
         var displayable = true
         val controller = NativePlayerController(NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, sink -> oldSink = sink; started.countDown(); finish.await(); 41L },
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, sink -> oldSink = sink; started.countDown(); finish.await(); 41L },
             nativeDispose = { disposed.countDown() }, isHostDisplayable = { displayable }, resolveHostView = { 1L },
             networkIdentity = { "session:1" }, confirmUnverified = { prompts.incrementAndGet(); false })
         try {

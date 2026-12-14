@@ -160,6 +160,13 @@ static NSString *NuvioPlaybackNetwork(void) {
 
 @end
 
+static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
+    NSUInteger length = value.length;
+    std::vector<unichar> characters(length);
+    [value getCharacters:characters.data() range:NSMakeRange(0, length)];
+    return env->NewString(reinterpret_cast<const jchar *>(characters.data()), (jsize)length);
+}
+
 @interface MpvWebPlayer : NSObject
 - (instancetype)initWithHostView:(NSView *)hostView
                        sourceUrl:(NSString *)sourceUrl
@@ -175,6 +182,7 @@ static NSString *NuvioPlaybackNetwork(void) {
                            javaVm:(JavaVM *)javaVm
                         eventSink:(jobject)eventSink
                       eventMethod:(jmethodID)eventMethod
+                        logMethod:(jmethodID)logMethod
                            caFile:(NSString *)caFile
                           network:(NSString *)network
                   allowUnverified:(BOOL)allowUnverified
@@ -183,10 +191,15 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (void)runOnUiAsync:(dispatch_block_t)block;
 - (void)shutdown;
 - (void)abandonEventSinkForFailedCreate;
-- (void)startMpvWithSource:(NSString *)sourceUrl headerLines:(NSArray<NSString *> *)headers
-           playWhenReady:(BOOL)play initialPositionMs:(long long)position decoderPriority:(int)decoder;
+- (void)startMpvWithSource:(NSString *)sourceUrl
+               headerLines:(NSArray<NSString *> *)headerLines
+               lavfOptions:(NSString *)lavfOptions
+              playWhenReady:(BOOL)playWhenReady
+           initialPositionMs:(long long)initialPositionMs
+            decoderPriority:(int)decoderPriority;
 - (int)initializeCore:(mpv_handle *)core;
 - (void)startPlaybackWithSource:(NSString *)sourceUrl headerLines:(NSArray<NSString *> *)headers
+                   lavfOptions:(NSString *)lavfOptions
                  playWhenReady:(BOOL)play initialPositionMs:(long long)position decoderPriority:(int)decoder;
 - (void)updatePeriodicTimers;
 - (void)syncControls;
@@ -253,6 +266,7 @@ static NSString *NuvioPlaybackNetwork(void) {
                                   subPos:(int)subPos
                                useLibass:(BOOL)useLibass
                                 stripSdh:(BOOL)stripSdh;
+- (void)syncSubtitleTrackOverride;
 - (void)applySubtitleAppearanceWithFont:(NSString *)font
                               fontsDir:(NSString *)fontsDir
                            shadowColor:(NSString *)shadowColor
@@ -1323,6 +1337,7 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     JavaVM *_javaVm;
     jobject _eventSink;
     jmethodID _eventMethod;
+    jmethodID _logMethod;
     NSString *_lastConfiguredHdrKey;
     NSString *_lastResizeRefreshKey;
     dispatch_queue_t _mpvEventQueue;
@@ -1393,6 +1408,7 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     NSLock *_propertyCacheLock;
     NSMutableDictionary<NSString *, NSString *> *_propertyCache;
     std::atomic_bool _tracksDirty;
+    std::mutex _subtitleStyleMutex;
     BOOL _hasAppliedSubtitleStyle;
     BOOL _appliedSubtitleUseLibass;
     NSString *_appliedSubtitleTextColor;
@@ -1401,7 +1417,11 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     double _appliedSubtitleOutlineSize;
     BOOL _appliedSubtitleBold;
     double _appliedSubtitleFontSize;
+    int64_t _appliedSubtitleRawPosition;
     int64_t _appliedSubtitlePosition;
+    double _appliedSubtitleScale;
+    NSString *_appliedSubtitleAssOverride;
+    NSString *_appliedSubtitleAssStyleOverride;
     BOOL _appliedSubtitleStripSdh;
 }
 
@@ -1446,6 +1466,7 @@ static char kPlayerUiQueueKey;
                            javaVm:(JavaVM *)javaVm
                         eventSink:(jobject)eventSink
                       eventMethod:(jmethodID)eventMethod
+                        logMethod:(jmethodID)logMethod
                            caFile:(NSString *)caFile
                           network:(NSString *)network
                   allowUnverified:(BOOL)allowUnverified
@@ -1493,6 +1514,7 @@ static char kPlayerUiQueueKey;
     _javaVm = javaVm;
     _eventSink = eventSink;
     _eventMethod = eventMethod;
+    _logMethod = logMethod;
     _trustBundleFile = caFile;
     _playbackNetwork = network;
     _playbackSource = sourceUrl;
@@ -2059,6 +2081,7 @@ static char kPlayerUiQueueKey;
 
 - (void)startMpvWithSource:(NSString *)sourceUrl
                headerLines:(NSArray<NSString *> *)headerLines
+               lavfOptions:(NSString *)lavfOptions
               playWhenReady:(BOOL)playWhenReady
            initialPositionMs:(long long)initialPositionMs
             decoderPriority:(int)decoderPriority {
@@ -2082,13 +2105,15 @@ static char kPlayerUiQueueKey;
     if (!NuvioSecureMpv(mpv, _trustBundleFile.fileSystemRepresentation, _allowUnverified)) {
         @throw [NSException exceptionWithName:@"PlayerBridgeError" reason:@"PLAYBACK_TRUST_SETUP" userInfo:nil];
     }
-    mpv_request_log_messages(mpv, "warn");
+    // Info level carries the load-error details reported to the app; certificate failures are warnings.
+    mpv_request_log_messages(mpv, "info");
     if (_allowUnverified) [self runOnUiAsync:^{ [self showTrustBanner]; }];
     setMpvOptionString(mpv, "config", "no");
     setMpvOptionString(mpv, "osc", "no");
     setMpvOptionString(mpv, "input-default-bindings", "no");
     setMpvOptionString(mpv, "input-vo-keyboard", "no");
     setMpvOptionString(mpv, "keep-open", "yes");
+    setMpvOptionString(mpv, "sub-ass-override", "no");
     setMpvOptionString(mpv, "volume-max", "200");
     if (_headlessForTest) {
         setMpvOptionString(mpv, "vo", "null");
@@ -2134,6 +2159,10 @@ static char kPlayerUiQueueKey;
         }
         NSString *headers = [escaped componentsJoinedByString:@","];
         setMpvOptionString(mpv, "http-header-fields", headers.UTF8String);
+    }
+    // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions). Never logged.
+    if (lavfOptions.length > 0) {
+        setMpvOptionString(mpv, "demuxer-lavf-o", lavfOptions.UTF8String);
     }
 
     int initResult = [self initializeCore:mpv];
@@ -2183,9 +2212,10 @@ static char kPlayerUiQueueKey;
 
 // The factory calls this on its create worker, after the native views are attached.
 - (void)startPlaybackWithSource:(NSString *)sourceUrl headerLines:(NSArray<NSString *> *)headers
+                   lavfOptions:(NSString *)lavfOptions
                  playWhenReady:(BOOL)play initialPositionMs:(long long)position decoderPriority:(int)decoder {
     @try {
-        [self startMpvWithSource:sourceUrl headerLines:headers playWhenReady:play
+        [self startMpvWithSource:sourceUrl headerLines:headers lavfOptions:lavfOptions playWhenReady:play
               initialPositionMs:position decoderPriority:decoder];
         [self runOnUiSync:^{
             [self updatePeriodicTimers];
@@ -2487,6 +2517,42 @@ static char kPlayerUiQueueKey;
     return env;
 }
 
+- (void)sendPlayerLog:(const char *)prefix level:(int)level text:(const char *)text {
+    if (!_eventSink || !_logMethod || !text) {
+        return;
+    }
+    // Called for every log line on the event-drain thread, which has no pool of its own per line.
+    @autoreleasepool {
+    NSString *prefixString = prefix ? [NSString stringWithUTF8String:prefix] : nil;
+    NSString *textString = [NSString stringWithUTF8String:text];
+    if (!textString) {
+        return;
+    }
+
+    BOOL didAttach = NO;
+    JNIEnv *env = [self jniEnvDidAttach:&didAttach];
+    if (!env) {
+        return;
+    }
+
+    jstring prefixText = javaStringFromNSString(env, prefixString ?: @"");
+    jstring messageText = javaStringFromNSString(env, textString);
+    env->CallVoidMethod(_eventSink, _logMethod, prefixText, (jint)level, messageText);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (prefixText) {
+        env->DeleteLocalRef(prefixText);
+    }
+    if (messageText) {
+        env->DeleteLocalRef(messageText);
+    }
+    if (didAttach) {
+        _javaVm->DetachCurrentThread();
+    }
+    }
+}
+
 - (void)sendPlayerEvent:(NSString *)type value:(double)value {
     if (!_eventSink || !_eventMethod) {
         return;
@@ -2713,6 +2779,7 @@ static char kPlayerUiQueueKey;
         _eventSink = nullptr;
     }
     _eventMethod = nullptr;
+    _logMethod = nullptr;
     _javaVm = nullptr;
 }
 
@@ -2819,6 +2886,7 @@ static void nuvioMpvWakeup(void *ctx) {
 
 static constexpr uint64_t kObserveAoUserdata = 2;
 static constexpr uint64_t kObserveEofUserdata = 4;
+static constexpr uint64_t kObserveSubCodecUserdata = 5;
 
 - (void)startMpvEventDrain {
     mpv_handle *mpv = _mpv;
@@ -2827,6 +2895,7 @@ static constexpr uint64_t kObserveEofUserdata = 4;
     mpv_observe_property(mpv, kObserveAoUserdata, "current-ao", MPV_FORMAT_STRING);
     mpv_observe_property(mpv, 3, "track-list", MPV_FORMAT_NONE);
     mpv_observe_property(mpv, kObserveEofUserdata, "eof-reached", MPV_FORMAT_FLAG);
+    mpv_observe_property(mpv, kObserveSubCodecUserdata, "current-tracks/sub/codec", MPV_FORMAT_STRING);
     mpv_set_wakeup_callback(mpv, nuvioMpvWakeup, (__bridge void *)self);
 }
 
@@ -2849,6 +2918,9 @@ static constexpr uint64_t kObserveEofUserdata = 4;
         switch (event->event_id) {
             case MPV_EVENT_LOG_MESSAGE: {
                 mpv_event_log_message *line = (mpv_event_log_message *)event->data;
+                if (line) {
+                    [self sendPlayerLog:line->prefix level:line->log_level text:line->text];
+                }
                 if (line && NuvioCertificateFailure(line->text)) {
                     _certificateFailureSeen = YES;
                     if (!_certificatePromptSent) {
@@ -2898,6 +2970,8 @@ static constexpr uint64_t kObserveEofUserdata = 4;
                 [self sendPlayerEvent:@"playbackStopped" value:0.0];
                 [self sendPlayerEvent:@"playbackSampleChanged" value:0.0];
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR && !_certificateFailureSeen) {
+                    // The detailed error goes first: it may restart the source, which retires this player's events.
+                    [self sendPlayerEvent:@"mpvEndFileError" value:end->error];
                     [self sendPlayerEvent:@"playbackFailed" value:0.0];
                 }
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR && _certificateFailureSeen && !_certificatePromptSent) {
@@ -2959,6 +3033,12 @@ static constexpr uint64_t kObserveEofUserdata = 4;
                             [self applyVolumeSplit:_requestedVolumePercent.load()];
                         }
                     }
+                }
+                if (event->reply_userdata == kObserveSubCodecUserdata) {
+                    // Runs with the other style work, on the engine queue, and not at all once shutdown began.
+                    [self enqueueMpvBlock:^(mpv_handle * /* mpv */) {
+                        [self syncSubtitleTrackOverride];
+                    }];
                 }
                 break;
             }
@@ -3760,57 +3840,54 @@ static constexpr uint64_t kObserveEofUserdata = 4;
                                useLibass:(BOOL)useLibass
                                 stripSdh:(BOOL)stripSdh {
     if (!_mpv) return;
-    double size = MAX(18.0, MIN(96.0, fontSize));
-    double scale = 1.0;
+    std::lock_guard<std::mutex> styleLock(_subtitleStyleMutex);
+    double size = MAX(18.0, MIN(120.0, fontSize));
     int64_t position = MAX(0, MIN(150, subPos));
     double outline = MAX(0.0, MIN(8.0, outlineSize));
     NSString *resolvedTextColor = textColor ?: @"#FFFFFFFF";
     NSString *resolvedBackgroundColor = backgroundColor ?: @"#00000000";
     NSString *resolvedOutlineColor = outlineColor ?: @"#FF000000";
 
-    BOOL modeChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleUseLibass != useLibass;
-    BOOL sizeChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleFontSize != size;
-    BOOL positionChanged = !_hasAppliedSubtitleStyle || _appliedSubtitlePosition != position;
-    BOOL boldChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleBold != bold;
-    BOOL textColorChanged = !_hasAppliedSubtitleStyle || ![_appliedSubtitleTextColor isEqualToString:resolvedTextColor];
+    BOOL firstApply = !_hasAppliedSubtitleStyle;
+    BOOL modeChanged = firstApply || _appliedSubtitleUseLibass != useLibass;
+    BOOL sizeChanged = firstApply || _appliedSubtitleFontSize != size;
+    BOOL boldChanged = firstApply || _appliedSubtitleBold != bold;
+    BOOL textColorChanged = firstApply || ![_appliedSubtitleTextColor isEqualToString:resolvedTextColor];
     BOOL backgroundColorChanged =
-        !_hasAppliedSubtitleStyle || ![_appliedSubtitleBackgroundColor isEqualToString:resolvedBackgroundColor];
+        firstApply || ![_appliedSubtitleBackgroundColor isEqualToString:resolvedBackgroundColor];
     BOOL outlineColorChanged =
-        !_hasAppliedSubtitleStyle || ![_appliedSubtitleOutlineColor isEqualToString:resolvedOutlineColor];
-    BOOL outlineSizeChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleOutlineSize != outline;
-    BOOL stripSdhChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleStripSdh != stripSdh;
+        firstApply || ![_appliedSubtitleOutlineColor isEqualToString:resolvedOutlineColor];
+    BOOL outlineSizeChanged = firstApply || _appliedSubtitleOutlineSize != outline;
+    BOOL stripSdhChanged = firstApply || _appliedSubtitleStripSdh != stripSdh;
 
-    if (modeChanged) {
-        [self setStringProperty:"sub-ass-override" value:@"no"];
-    }
-    if (modeChanged) {
-        const char *styleOverridesCommand[] = {"change-list", "sub-ass-style-overrides", "clr", "", NULL};
-        mpv_command(_mpv, styleOverridesCommand);
-    }
-    if (modeChanged || sizeChanged) {
-        mpv_set_property(_mpv, "sub-scale", MPV_FORMAT_DOUBLE, &scale);
+    _appliedSubtitleUseLibass = useLibass;
+    _appliedSubtitleBold = bold;
+    _appliedSubtitleFontSize = size;
+    _appliedSubtitleRawPosition = position;
+    _hasAppliedSubtitleStyle = YES;
+
+    BOOL assModeChanged = [self syncSubtitleTrackOverrideLocked:firstApply];
+
+    if (firstApply || sizeChanged || assModeChanged) {
         mpv_set_property(_mpv, "sub-font-size", MPV_FORMAT_DOUBLE, &size);
-    }
-    if (modeChanged || positionChanged) {
-        mpv_set_property(_mpv, "sub-pos", MPV_FORMAT_INT64, &position);
     }
 
     {
-        if (modeChanged || textColorChanged) {
+        if (modeChanged || assModeChanged || textColorChanged) {
             [self setStringProperty:"sub-color" value:resolvedTextColor];
         }
-        if (modeChanged || backgroundColorChanged) {
+        if (modeChanged || assModeChanged || backgroundColorChanged) {
             [self setStringProperty:"sub-back-color" value:resolvedBackgroundColor];
             [self setStringProperty:"sub-border-style"
                               value:[resolvedBackgroundColor hasPrefix:@"#00"] ? @"outline-and-shadow" : @"background-box"];
         }
-        if (modeChanged || outlineColorChanged) {
+        if (modeChanged || assModeChanged || outlineColorChanged) {
             [self setStringProperty:"sub-outline-color" value:resolvedOutlineColor];
         }
-        if (modeChanged || boldChanged) {
+        if (modeChanged || assModeChanged || boldChanged) {
             [self setStringProperty:"sub-bold" value:bold ? @"yes" : @"no"];
         }
-        if (modeChanged || outlineSizeChanged) {
+        if (modeChanged || assModeChanged || outlineSizeChanged) {
             mpv_set_property(_mpv, "sub-outline-size", MPV_FORMAT_DOUBLE, &outline);
         }
     }
@@ -3819,16 +3896,65 @@ static constexpr uint64_t kObserveEofUserdata = 4;
         [self setStringProperty:"sub-filter-sdh-harder" value:stripSdh ? @"yes" : @"no"];
     }
 
-    _hasAppliedSubtitleStyle = YES;
-    _appliedSubtitleUseLibass = useLibass;
     _appliedSubtitleTextColor = resolvedTextColor;
     _appliedSubtitleBackgroundColor = resolvedBackgroundColor;
     _appliedSubtitleOutlineColor = resolvedOutlineColor;
     _appliedSubtitleOutlineSize = outline;
-    _appliedSubtitleBold = bold;
-    _appliedSubtitleFontSize = size;
-    _appliedSubtitlePosition = position;
     _appliedSubtitleStripSdh = stripSdh;
+}
+
+- (void)syncSubtitleTrackOverride {
+    if (!_mpv) return;
+    std::lock_guard<std::mutex> styleLock(_subtitleStyleMutex);
+    if (!_hasAppliedSubtitleStyle) return;
+    [self syncSubtitleTrackOverrideLocked:NO];
+}
+
+- (BOOL)syncSubtitleTrackOverrideLocked:(BOOL)force {
+    if (!_mpv) return NO;
+    NSString *subCodec = [[[self stringProperty:"current-tracks/sub/codec" fallback:@""]
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    BOOL isAss = [subCodec isEqualToString:@"ass"] || [subCodec isEqualToString:@"ssa"];
+    double assScale = _appliedSubtitleFontSize / 54.0;
+    NSString *assOverride = !isAss
+        ? @"no"
+        : (!_appliedSubtitleUseLibass ? @"force" : (fabs(assScale - 1.0) <= 0.001 ? @"no" : @"scale"));
+    double effectiveScale = [assOverride isEqualToString:@"scale"] ? assScale : 1.0;
+    int64_t effectivePosition = [assOverride isEqualToString:@"scale"] ? 100 : _appliedSubtitleRawPosition;
+    NSString *styleOverride = [assOverride isEqualToString:@"force"]
+        ? (_appliedSubtitleBold ? @"Bold=1" : @"Bold=0")
+        : @"";
+
+    BOOL overrideChanged = force || ![_appliedSubtitleAssOverride isEqualToString:assOverride];
+    BOOL styleOverrideChanged = force || overrideChanged || ![_appliedSubtitleAssStyleOverride isEqualToString:styleOverride];
+    BOOL scaleChanged = force || _appliedSubtitleScale != effectiveScale;
+    BOOL positionChanged = force || _appliedSubtitlePosition != effectivePosition;
+
+    if (overrideChanged) {
+        [self setStringProperty:"sub-ass-override" value:assOverride];
+    }
+    if (styleOverrideChanged) {
+        const char *styleOverridesCommand[] = {
+            "change-list",
+            "sub-ass-style-overrides",
+            styleOverride.length == 0 ? "clr" : "set",
+            styleOverride.length == 0 ? "" : styleOverride.UTF8String,
+            NULL
+        };
+        mpv_command(_mpv, styleOverridesCommand);
+    }
+    if (scaleChanged) {
+        mpv_set_property(_mpv, "sub-scale", MPV_FORMAT_DOUBLE, &effectiveScale);
+    }
+    if (positionChanged) {
+        mpv_set_property(_mpv, "sub-pos", MPV_FORMAT_INT64, &effectivePosition);
+    }
+
+    _appliedSubtitleAssOverride = assOverride;
+    _appliedSubtitleAssStyleOverride = styleOverride;
+    _appliedSubtitleScale = effectiveScale;
+    _appliedSubtitlePosition = effectivePosition;
+    return overrideChanged;
 }
 
 - (double)doubleProperty:(const char *)name fallback:(double)fallback {
@@ -3939,6 +4065,7 @@ static constexpr uint64_t kObserveEofUserdata = 4;
             @"label": label ?: @"",
             @"language": language ?: @"",
             @"externalFilename": [self trackStringAtIndex:index field:@"external-filename"] ?: @"",
+            @"codec": codec ?: @"",
             @"selected": @(selected),
             @"forced": @(forced),
         }];
@@ -3968,7 +4095,9 @@ static constexpr uint64_t kObserveEofUserdata = 4;
         ?: ([type isEqualToString:@"sub"]
             ? [NSString stringWithFormat:@"Subtitle %d", index + 1]
             : [NSString stringWithFormat:@"Track %d", index + 1]);
-    NSString *codecName = [self codecDisplayName:codec] ?: [self codecDisplayName:decoderDescription];
+    NSString *codecName = [type isEqualToString:@"sub"]
+        ? nil
+        : ([self codecDisplayName:codec] ?: [self codecDisplayName:decoderDescription]);
     NSString *channelName = [type isEqualToString:@"audio"]
         ? [self channelLayoutNameWithChannels:channels channelCount:channelCount]
         : nil;
@@ -4623,6 +4752,7 @@ static jlong createMacosPlayerHandle(
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
+    jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
     jstring controlsPageUrl,
@@ -4646,10 +4776,16 @@ static jlong createMacosPlayerHandle(
     env->GetJavaVM(&javaVm);
     jobject eventSinkRef = nullptr;
     jmethodID eventMethod = nullptr;
+    jmethodID logMethod = nullptr;
     if (eventSink) {
         eventSinkRef = env->NewGlobalRef(eventSink);
         jclass eventSinkClass = env->GetObjectClass(eventSink);
         eventMethod = env->GetMethodID(eventSinkClass, "onPlayerEvent", "(Ljava/lang/String;D)V");
+        logMethod = env->GetMethodID(eventSinkClass, "onPlayerLog", "(Ljava/lang/String;ILjava/lang/String;)V");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            logMethod = nullptr;
+        }
         env->DeleteLocalRef(eventSinkClass);
         if (!eventMethod) {
             if (eventSinkRef) {
@@ -4697,6 +4833,7 @@ static jlong createMacosPlayerHandle(
     if (headlessForTest && uiQueue) {
         dispatch_queue_set_specific(uiQueue, &kPlayerUiQueueKey, (void *)1, NULL);
     }
+    std::string lavf = jstringToString(env, lavfOptions);
     __block MpvWebPlayer *player = nil;
     __block NSString *error = nil;
     dispatch_block_t createBlock = ^{
@@ -4716,6 +4853,7 @@ static jlong createMacosPlayerHandle(
                           javaVm:javaVm
                        eventSink:eventSinkRef
                      eventMethod:eventMethod
+                       logMethod:logMethod
                           caFile:trustFile
                          network:networkKey
                  allowUnverified:resolvedAllowUnverified
@@ -4734,6 +4872,7 @@ static jlong createMacosPlayerHandle(
         @try {
             [player startPlaybackWithSource:[NSString stringWithUTF8String:source.c_str()]
                           headerLines:headers
+                          lavfOptions:[NSString stringWithUTF8String:lavf.c_str()]
                          playWhenReady:playWhenReady == JNI_TRUE
                       initialPositionMs:initialPositionMs
                        decoderPriority:decoderPriority];
@@ -4760,6 +4899,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
+    jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
     jstring controlsPageUrl,
@@ -4779,6 +4919,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
         hostViewPtr,
         sourceUrl,
         headerLines,
+        lavfOptions,
         playWhenReady,
         initialPositionMs,
         controlsPageUrl,
@@ -4802,6 +4943,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
+    jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
     jstring controlsPageUrl,
@@ -4816,6 +4958,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
         hostViewPtr,
         sourceUrl,
         headerLines,
+        lavfOptions,
         playWhenReady,
         initialPositionMs,
         controlsPageUrl,
@@ -4853,6 +4996,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMacos(
         hostViewPtr,
         sourceUrl,
         headerLines,
+        nullptr,
         playWhenReady,
         initialPositionMs,
         controlsPageUrl,
@@ -4886,6 +5030,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createHeadlessMaco
         0,
         sourceUrl,
         headerLines,
+        nullptr,
         playWhenReady,
         initialPositionMs,
         nullptr,

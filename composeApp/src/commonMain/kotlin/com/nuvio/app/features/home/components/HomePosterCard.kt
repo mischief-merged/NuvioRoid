@@ -1,7 +1,9 @@
 package com.nuvio.app.features.home.components
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
@@ -13,6 +15,7 @@ import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.features.downloads.rememberOfflineDownloadIndex
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
+import com.nuvio.app.isDesktop
 
 @Composable
 fun HomePosterCard(
@@ -40,12 +43,26 @@ fun HomePosterCard(
     } else {
         item.rawPosterUrl
     }
+    val detailLine = if (isLandscapeMode || posterCardStyle.hideLabelsEnabled) {
+        null
+    } else {
+        androidx.compose.runtime.remember(item.releaseInfo) {
+            item.releaseInfo?.let { formatReleaseDateForDisplay(it) }
+        }
+    }
+
+    val sharedHoverSource = if (isDesktop && posterCardStyle.hoverPreviewEnabled) {
+        remember { MutableInteractionSource() }
+    } else {
+        null
+    }
 
     HomePosterHoverPreview(
         item = item,
         isWatched = isWatched,
         onClick = onClick,
         onLongClick = onLongClick,
+        anchorInteractionSource = sharedHoverSource,
     ) { hoverModifier ->
         NuvioPosterCard(
             title = item.name,
@@ -54,7 +71,7 @@ fun HomePosterCard(
             fallbackImageUrl = fallbackImageUrl,
             basePosterWidthDp = desktopCatalogShelfPosterBaseWidthDp(posterCardStyle.widthDp),
             shape = if (isLandscapeMode) NuvioPosterShape.Landscape else item.posterShape.toNuvioPosterShape(),
-            detailLine = if (isLandscapeMode || posterCardStyle.hideLabelsEnabled) null else item.releaseInfo?.let { formatReleaseDateForDisplay(it) },
+            detailLine = detailLine,
             showTitleBelow = !posterCardStyle.hideLabelsEnabled,
             bottomLeftLogoUrl = if (isLandscapeMode && showLandscapeOverlay && effectiveLandscapePoster.isNullOrBlank()) item.logo else null,
             bottomLeftText = if (isLandscapeMode && showLandscapeOverlay && effectiveLandscapePoster.isNullOrBlank() && item.logo.isNullOrBlank() && !posterCardStyle.hideLabelsEnabled) item.name else null,
@@ -63,6 +80,7 @@ fun HomePosterCard(
             isUnavailableOffline = isUnavailableOffline,
             onClick = onClick,
             onLongClick = onLongClick,
+            hoverInteractionSource = sharedHoverSource,
         )
     }
 }

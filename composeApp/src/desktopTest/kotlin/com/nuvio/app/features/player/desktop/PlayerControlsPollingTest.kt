@@ -67,6 +67,7 @@ class PlayerControlsPollingTest {
             const onlySleepClockChanged = () => false;
             const closePlayerModal = () => {}, openPlayerModal = () => {}, showPlayerToast = () => {};
             const applyPartyControls = () => {}, finishSubtitleMenuOpen = () => {};
+            const clearPendingCustomSubtitleStyling = () => {};
             const resetSubtitleSelectionState = () => {}, render = () => {};
             const controls = {durationMs:0, positionMs:600000, bufferedPositionMs:0, controlsVisible:true};
             let chrome = 0, progress = 0, marks = 0, prompts = 0, modals = 0, lastPosition = -1;

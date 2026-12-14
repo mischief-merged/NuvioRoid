@@ -57,7 +57,7 @@ class NativePlayerControllerFallbackHideTimerTest {
         val cursorVisibility = mutableListOf<Boolean>()
         val controller = NativePlayerController(
             host = host,
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> error("unused") },
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> error("unused") },
             nativeDispose = {},
             nativeUpdateControls = { _, _ -> },
             hideTimerNowMs = { clock.nowMs },
@@ -111,7 +111,7 @@ class NativePlayerControllerFallbackHideTimerTest {
         val cursorVisibility = mutableListOf<Boolean>()
         val controller = NativePlayerController(
             host = host,
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> error("unused") },
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> error("unused") },
             nativeDispose = {},
             nativeUpdateControls = { _, _ -> },
             hideTimerNowMs = { clock.nowMs },

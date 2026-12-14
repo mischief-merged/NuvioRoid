@@ -73,7 +73,6 @@ class CaptionReplayControllerOrderingTest(private val ordering: String) {
         val coordinator = AutoSyncMpvCoordinator(scope, "https://example.invalid/video", emptyMap(), { emptyMap() }, { "en" },
             object : AutoSyncMpvPlatform {
                 override suspend fun writeSubtitleFile(fileName: String, stalePrefix: String, content: String): String? = null
-                override fun showMessage(text: String) = Unit
             })
         val controller = coordinator.wrap(base) { _, path -> base.setSubtitleUri(path) }
         val runtime = captionReplayRuntimeForTest(controller, scope, "")
@@ -241,7 +240,6 @@ class CaptionReplayControllerOrderingTest(private val ordering: String) {
                     files[1].writeText(content)
                     return files[1].toURI().toString()
                 }
-                override fun showMessage(text: String) = Unit
             }, analyzeTimeline = {
                 analysis.await()
                 if (ordering.contains("failed")) throw IllegalStateException("unavailable")

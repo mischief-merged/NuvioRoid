@@ -98,7 +98,7 @@ class PlayerMediaEpisodeTransitionTest {
         val seeks = mutableListOf<Long>()
         val controller = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> error("unused") },
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> error("unused") },
             nativeDispose = {},
             nativeSeekBy = { _, offset -> seeks += offset },
             nativeUpdateControls = { _, _ -> },

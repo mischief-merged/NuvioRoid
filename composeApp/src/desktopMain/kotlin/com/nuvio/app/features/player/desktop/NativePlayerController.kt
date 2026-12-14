@@ -24,9 +24,11 @@ import com.nuvio.app.features.player.PlayerControlsAction
 import com.nuvio.app.features.player.PlayerControlsState
 import com.nuvio.app.features.player.PlayerChapter
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.MpvErrorLog
 import com.nuvio.app.features.player.PlayerEngineController
 import com.nuvio.app.features.player.PlayerSubtitleAttachment
 import com.nuvio.app.features.player.PlayerMediaInfo
+import com.nuvio.app.features.player.mpvHttpStatusCode
 import com.nuvio.app.features.player.mpvMediaInfo
 import com.nuvio.app.features.player.PlayerNowPlayingInfo
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
@@ -44,6 +46,7 @@ import com.nuvio.app.features.player.SubtitleStyleState
 import com.nuvio.app.features.player.SubtitleTrack
 import com.nuvio.app.features.player.inferForcedSubtitleTrack
 import com.nuvio.app.features.player.isLocalSubtitleUri
+import com.nuvio.app.features.player.subtitleFormatBadgeForCodec
 import com.nuvio.app.features.player.toStorageHexString
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,6 +98,7 @@ internal typealias NativePlayerCreate = (
     Long,
     String,
     Array<String>,
+    String,
     Boolean,
     Long,
     String,
@@ -253,6 +257,8 @@ internal class NativePlayerController(
     @Volatile
     private var pendingSource: PendingSource? = null
     @Volatile
+    private var fallbackUserAgentHostToRemember: String? = null
+    @Volatile
     private var releaseRequested: Boolean = false
     val isReleasing: Boolean
         get() = releaseRequested
@@ -324,19 +330,43 @@ internal class NativePlayerController(
     private var startupSelectedLocalPath: String? = null
     @Volatile
     private var startupSelectedOriginalUrl: String? = null
-    private fun eventSink(pending: PendingSource, token: Any) = NativePlayerEventSink { type, value ->
-        if (type == "stateSynchronized" || type == "playbackSampleChanged") {
-            val current = synchronized(lifecycleLock) {
-                !releaseRequested && pendingSource === pending && activeEventToken === token
+    private fun isCurrentEvent(pending: PendingSource, token: Any): Boolean = synchronized(lifecycleLock) {
+        !releaseRequested && pendingSource === pending && activeEventToken === token
+    }
+
+    private fun eventSink(pending: PendingSource, token: Any): NativePlayerEventSink {
+        val errorLog = MpvErrorLog()
+        return object : NativePlayerEventSink {
+            override fun onPlayerEvent(type: String, value: Double) {
+                if (type == "stateSynchronized" || type == "playbackSampleChanged") {
+                    if (isCurrentEvent(pending, token)) _manualRefreshTick.update { it + 1L }
+                    return
+                }
+                if (type == "mpvEndFileError") {
+                    if (!isCurrentEvent(pending, token)) return
+                    val logLine = errorLog.logLine()
+                    val errorMessage = mpvEndFileErrorMessage(value.toInt(), logLine)
+                    log.w {
+                        "mpv_error code=${value.toInt()} source=${pending.sourceUrl.toPlaybackLogKey()} " +
+                            "message=${errorMessage.replace('\n', ' ')}"
+                    }
+                    SwingUtilities.invokeLater {
+                        if (!isCurrentEvent(pending, token)) return@invokeLater
+                        if (!retryWithOtherUserAgent(pending, mpvHttpStatusCode(logLine))) {
+                            failStartup(pending) { errorMessage }
+                        }
+                    }
+                    return
+                }
+                SwingUtilities.invokeLater {
+                    if (isCurrentEvent(pending, token)) handlePlayerEvent(type, value, token)
+                }
             }
-            if (current) _manualRefreshTick.update { it + 1L }
-            return@NativePlayerEventSink
-        }
-        SwingUtilities.invokeLater {
-            val current = synchronized(lifecycleLock) {
-                !releaseRequested && pendingSource === pending && activeEventToken === token
+
+            override fun onPlayerLog(prefix: String, level: Int, text: String) {
+                mpvDiagnosticLogLine(prefix, level, text)?.let { line -> log.w { line } }
+                errorLog.onLog(prefix, level, text)
             }
-            if (current) handlePlayerEvent(type, value, token)
         }
     }
 
@@ -347,6 +377,8 @@ internal class NativePlayerController(
     fun attach(
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
+        // libmpv `demuxer-lavf-o` value (ClearKey keys), empty for clear streams.
+        lavfOptions: String = "",
         playWhenReady: Boolean,
         initialPositionMs: Long,
         decoderPriority: Int,
@@ -356,23 +388,86 @@ internal class NativePlayerController(
         startupSubtitleSelection: StartupSubtitleSelection? = null,
         onError: (String?) -> Unit,
     ) {
-        val headerLines = try { sourceHeaders.toHeaderLines() } catch (error: IllegalArgumentException) {
+        val requestedHeaders = DesktopPlaybackUserAgent.withDefaultUserAgent(sourceHeaders)
+        val fallbackFromHostCache = DesktopPlaybackUserAgent.usesFallbackForHost(sourceUrl, requestedHeaders)
+        val sentHeaders = if (fallbackFromHostCache) {
+            DesktopPlaybackUserAgent.withFallbackUserAgent(requestedHeaders)
+        } else {
+            requestedHeaders
+        }
+        val headerLines = try { sentHeaders.toHeaderLines() } catch (error: IllegalArgumentException) {
             onError(error.message)
             return
         }
-        val pending = PendingSource(
-            sourceUrl = sourceUrl,
-            headerLines = headerLines,
-            playWhenReady = playWhenReady,
-            initialPositionMs = initialPositionMs.coerceAtLeast(0L),
-            decoderPriority = decoderPriority,
-            nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
-            nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
-            externalSubtitles = externalSubtitles,
-            startupSubtitleSelection = startupSubtitleSelection,
-            onError = onError,
-            startupStartedAtMs = startupNowMs(),
+        fallbackUserAgentHostToRemember = null
+        attachSource(
+            PendingSource(
+                sourceUrl = sourceUrl,
+                headerLines = headerLines,
+                requestedHeaders = requestedHeaders,
+                fallbackFromHostCache = fallbackFromHostCache,
+                userAgentRetried = false,
+                lavfOptions = lavfOptions,
+                playWhenReady = playWhenReady,
+                initialPositionMs = initialPositionMs.coerceAtLeast(0L),
+                decoderPriority = decoderPriority,
+                nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
+                nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
+                externalSubtitles = externalSubtitles,
+                startupSubtitleSelection = startupSubtitleSelection,
+                onError = onError,
+                startupStartedAtMs = startupNowMs(),
+            )
         )
+    }
+
+    /** Starts the same source again with the other User-Agent after the server rejected the first one. */
+    private fun retryWithOtherUserAgent(source: PendingSource, httpStatus: Int?): Boolean {
+        val retryHeaders = DesktopPlaybackUserAgent.retryHeaders(
+            httpStatus = httpStatus,
+            sentHeaders = source.headerLines.toHeaderMap(),
+            requestedHeaders = source.requestedHeaders,
+            fallbackFromHostCache = source.fallbackFromHostCache,
+            alreadyRetried = source.userAgentRetried,
+        ) ?: return false
+        val retryHeaderLines = try { retryHeaders.toHeaderLines() } catch (_: IllegalArgumentException) {
+            return false
+        }
+        if (source.fallbackFromHostCache) {
+            DesktopPlaybackUserAgent.forgetFallbackUserAgentHost(source.sourceUrl)
+        }
+        val positionMs = handle.takeIf { it != 0L }
+            ?.let { current -> withNativeHandle(current, source) { runCatching { backend.positionMs(current) }.getOrNull() } }
+            ?.takeIf { it > 0L }
+            ?: source.initialPositionMs
+        log.w {
+            "retrying source=${source.sourceUrl.toPlaybackLogKey()} with " +
+                "${if (source.fallbackFromHostCache) "browser" else "fallback"} User-Agent after HTTP $httpStatus"
+        }
+        fallbackUserAgentHostToRemember = source.sourceUrl.takeIf { !source.fallbackFromHostCache }
+        attachSource(
+            PendingSource(
+                sourceUrl = source.sourceUrl,
+                headerLines = retryHeaderLines,
+                requestedHeaders = source.requestedHeaders,
+                fallbackFromHostCache = false,
+                userAgentRetried = true,
+                lavfOptions = source.lavfOptions,
+                playWhenReady = source.playWhenReady,
+                initialPositionMs = positionMs,
+                decoderPriority = source.decoderPriority,
+                nvidiaRtxSuperResolutionEnabled = source.nvidiaRtxSuperResolutionEnabled,
+                nvidiaRtxHdrEnabled = source.nvidiaRtxHdrEnabled,
+                externalSubtitles = source.externalSubtitles,
+                startupSubtitleSelection = source.startupSubtitleSelection,
+                onError = source.onError,
+                startupStartedAtMs = startupNowMs(),
+            )
+        )
+        return true
+    }
+
+    private fun attachSource(pending: PendingSource) {
         cancelControlsImages()
         controlsRequestedSeason = null
         startupConfiguredForSource = null
@@ -401,8 +496,9 @@ internal class NativePlayerController(
             return
         }
         log.d {
-            "attach requested source=${sourceUrl.toPlaybackLogKey()} headers=${sourceHeaders.size} " +
-                "playWhenReady=$playWhenReady initialPositionMs=$initialPositionMs decoderPriority=$decoderPriority"
+            "attach requested source=${pending.sourceUrl.toPlaybackLogKey()} headers=${pending.headerLines.size} " +
+                "playWhenReady=${pending.playWhenReady} initialPositionMs=${pending.initialPositionMs} " +
+                "decoderPriority=${pending.decoderPriority}"
         }
         host.onPeerReady = { attachPending() }
         if (isHostDisplayable()) {
@@ -578,6 +674,7 @@ internal class NativePlayerController(
                             hostViewPtr,
                             resolvedSource,
                             pending.headerLines.toTypedArray(),
+                            pending.lavfOptions,
                             pending.playWhenReady,
                             pending.initialPositionMs,
                             controlsPageUrlProvider(),
@@ -591,6 +688,7 @@ internal class NativePlayerController(
                             hostViewPtr = hostViewPtr,
                             sourceUrl = resolvedSource,
                             headerLines = pending.headerLines.toTypedArray(),
+                            lavfOptions = pending.lavfOptions,
                             playWhenReady = pending.playWhenReady,
                             initialPositionMs = pending.initialPositionMs,
                             controlsPageUrl = controlsPageUrlProvider(),
@@ -930,6 +1028,26 @@ internal class NativePlayerController(
                         image,
                     )
                 }
+            }
+        }
+    }
+
+    fun isPausedForMediaControls(): Boolean {
+        val current = handle.takeIf { it != 0L } ?: return true
+        return withNativeHandle(current) {
+            runCatching { backend.isPaused(current) || backend.isEnded(current) }.getOrDefault(true)
+        } ?: true
+    }
+
+    fun dispatchMediaPlayback(play: Boolean?) {
+        SwingUtilities.invokeLater {
+            val current = handle
+            if (current == 0L || releaseRequested) return@invokeLater
+            val paused = withNativeHandle(current) {
+                runCatching { backend.isPaused(current) }.getOrDefault(true)
+            } ?: return@invokeLater
+            if (play == null || play == paused) {
+                handlePlayerEvent("keyboardToggle", 0.0)
             }
         }
     }
@@ -1411,6 +1529,12 @@ internal class NativePlayerController(
                 val videoSize = lastKnownVideoSize
                 val sample = backend.positionSample(current)
                 val isEnded = sample.getOrNull(4)?.let { it != 0L } ?: backend.isEnded(current)
+                fallbackUserAgentHostToRemember?.let { url ->
+                    if (!isLoading && videoSize.width > 0) {
+                        fallbackUserAgentHostToRemember = null
+                        DesktopPlaybackUserAgent.rememberFallbackUserAgentHost(url)
+                    }
+                }
                 PlayerPlaybackSnapshot(
                     isLoading = isLoading,
                     isPlaying = !backend.isPaused(current) && !isLoading && !isEnded,
@@ -1787,7 +1911,8 @@ internal class NativePlayerController(
         val pending = pendingSource ?: return
         attach(
             sourceUrl = pending.sourceUrl,
-            sourceHeaders = pending.headerLines.toHeaderMap(),
+            sourceHeaders = pending.requestedHeaders,
+            lavfOptions = pending.lavfOptions,
             playWhenReady = pending.playWhenReady,
             initialPositionMs = pending.initialPositionMs,
             decoderPriority = pending.decoderPriority,
@@ -1836,12 +1961,13 @@ internal class NativePlayerController(
         } ?: PlayerMediaInfo()
     }
 
-    override fun getSubtitleTracks(): List<SubtitleTrack> =
-        decodeTracks { backend.subtitleTracksJson(it) }.map { track ->
+    override fun getSubtitleTracks(): List<SubtitleTrack> {
+        val externalTrackIds = externalSubtitleTrackIds()
+        return decodeTracks { backend.subtitleTracksJson(it) }.map { track ->
             SubtitleTrack(
                 index = track.index,
                 id = track.id,
-                label = track.label,
+                label = track.label.takeUnless { it.equals(track.language, ignoreCase = true) }.orEmpty(),
                 language = track.language.takeUnless(String::isBlank),
                 isSelected = track.selected,
                 isForced = track.forced || inferForcedSubtitleTrack(
@@ -1849,9 +1975,33 @@ internal class NativePlayerController(
                     language = track.language,
                     trackId = track.id,
                 ),
-                isExternal = track.externalFilename.isNotBlank(),
+                formatBadge = subtitleFormatBadgeForCodec(track.codec),
+                isExternal = track.externalFilename.isNotBlank() || track.id in externalTrackIds,
             )
         }
+    }
+
+    /**
+     * The macOS track list already names each external file. Other platforms do not, so mpv is asked
+     * which subtitle tracks are external. The tracks stay in the list, marked external, because caption
+     * replay and startup subtitles look them up there.
+     */
+    private fun externalSubtitleTrackIds(): Set<String> {
+        if (DesktopHostOs.current == DesktopHostOs.MACOS) return emptySet()
+        val current = handle.takeIf { it != 0L } ?: return emptySet()
+        return withNativeHandle(current) {
+            runCatching {
+                val count = backend.stringProperty(current, "track-list/count").toIntOrNull() ?: return@runCatching emptySet()
+                (0 until count)
+                    .filter { index ->
+                        backend.stringProperty(current, "track-list/$index/type") == "sub" &&
+                            backend.stringProperty(current, "track-list/$index/external") == "yes"
+                    }
+                    .map { index -> backend.stringProperty(current, "track-list/$index/id") }
+                    .toSet()
+            }.getOrDefault(emptySet())
+        } ?: emptySet()
+    }
 
     override fun applyAudioLanguagePreferences(languages: List<String>) {
         handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setAudioLanguages(current, languages.joinToString(",")) } }
@@ -2154,11 +2304,15 @@ internal class NativePlayerController(
         }
     }
 
+    override val supportsAssStyleCustomization = true
+
+    override val rendersAssNatively = true
+
     override fun applySubtitleStyle(style: SubtitleStyleState, useLibass: Boolean) {
         pendingSubtitleStyle = style
-        pendingUseLibass = useLibass
+        pendingUseLibass = !style.appearance.customizeAss
         handle.takeIf { it != 0L }?.let { current ->
-            withNativeHandle(current) { applySubtitleStyle(current, style, useLibass) }
+            withNativeHandle(current) { applySubtitleStyle(current, style, !style.appearance.customizeAss) }
         }
     }
 
@@ -2243,6 +2397,7 @@ private data class NativeMpvTrack(
     val id: String = "",
     val label: String = "",
     val language: String = "",
+    val codec: String = "",
     val selected: Boolean = false,
     val forced: Boolean = false,
     val externalFilename: String = "",
@@ -2310,7 +2465,7 @@ private fun SubtitleStyleState.toMpvSubtitleShadow(): MpvSubtitleShadow {
 }
 
 private fun SubtitleStyleState.toMpvSubtitleFontSize(): Float =
-    (fontSizeSp * 3f).coerceIn(18f, 96f)
+    (fontSizeSp * 3f).coerceIn(18f, 120f)
 
 private fun Int.toHexByte(): String {
     val digits = "0123456789ABCDEF"
@@ -2334,6 +2489,10 @@ private class StartupSubtitles(
 private class PendingSource(
     val sourceUrl: String,
     val headerLines: List<String>,
+    val requestedHeaders: Map<String, String>,
+    val fallbackFromHostCache: Boolean,
+    val userAgentRetried: Boolean,
+    val lavfOptions: String,
     val playWhenReady: Boolean,
     val initialPositionMs: Long,
     val decoderPriority: Int,
@@ -2487,6 +2646,14 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("mutedLabel", mutedLabel)
         append(',')
+        appendJsonField("muteLabel", muteLabel)
+        append(',')
+        appendJsonField("unmuteLabel", unmuteLabel)
+        append(',')
+        appendJsonField("showRemainingTimeLabel", showRemainingTimeLabel)
+        append(',')
+        appendJsonField("showElapsedTimeLabel", showElapsedTimeLabel)
+        append(',')
         appendJsonField("volumeLevelLabelFormat", volumeLevelLabelFormat)
         append(',')
         appendJsonField("submitIntroLabel", submitIntroLabel)
@@ -2563,11 +2730,13 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("subtitleStyleTabLabel", subtitleStyleTabLabel)
         append(',')
+        appendJsonField("customSubtitleStyleLabel", customSubtitleStyleLabel)
+        append(',')
         appendJsonField("forcedLabel", forcedLabel)
         append(',')
         appendJsonField("noneLabel", noneLabel)
         append(',')
-        appendJsonField("fetchSubtitlesLabel", fetchSubtitlesLabel)
+        appendJsonField("noSubtitlesLabel", noSubtitlesLabel)
         append(',')
         appendJsonField("subtitleDelayLabel", subtitleDelayLabel)
         append(',')
@@ -2635,47 +2804,47 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("offLabel", offLabel)
         append(',')
-        appendJsonField("themeAccentColor", themeAccentColor)
+        appendJsonField("themeAccentColor", theme.themeAccentColor)
         append(',')
-        appendJsonArrayField("themeAccentGradientColors", themeAccentGradientColors) { append(it.toJsonString()) }
+        appendJsonArrayField("themeAccentGradientColors", theme.themeAccentGradientColors) { append(it.toJsonString()) }
         append(',')
-        appendJsonField("themeAccentStrongColor", themeAccentStrongColor)
+        appendJsonField("themeAccentStrongColor", theme.themeAccentStrongColor)
         append(',')
-        appendJsonField("themeOnAccentColor", themeOnAccentColor)
+        appendJsonField("themeOnAccentColor", theme.themeOnAccentColor)
         append(',')
-        appendJsonField("themeFocusColor", themeFocusColor)
+        appendJsonField("themeFocusColor", theme.themeFocusColor)
         append(',')
-        appendJsonField("themeSelectedSurfaceColor", themeSelectedSurfaceColor)
+        appendJsonField("themeSelectedSurfaceColor", theme.themeSelectedSurfaceColor)
         append(',')
-        appendJsonField("themeSelectedSurfaceHoverColor", themeSelectedSurfaceHoverColor)
+        appendJsonField("themeSelectedSurfaceHoverColor", theme.themeSelectedSurfaceHoverColor)
         append(',')
-        appendJsonField("themeSelectedRingColor", themeSelectedRingColor)
+        appendJsonField("themeSelectedRingColor", theme.themeSelectedRingColor)
         append(',')
-        appendJsonField("themeTimelineFillColor", themeTimelineFillColor)
+        appendJsonField("themeTimelineFillColor", theme.themeTimelineFillColor)
         append(',')
-        appendJsonField("themeTimelineTrackColor", themeTimelineTrackColor)
+        appendJsonField("themeTimelineTrackColor", theme.themeTimelineTrackColor)
         append(',')
-        appendJsonField("themeBufferingColor", themeBufferingColor)
+        appendJsonField("themeBufferingColor", theme.themeBufferingColor)
         append(',')
-        appendJsonField("themeBufferingTrackColor", themeBufferingTrackColor)
+        appendJsonField("themeBufferingTrackColor", theme.themeBufferingTrackColor)
         append(',')
-        appendJsonField("themeControlForegroundColor", themeControlForegroundColor)
+        appendJsonField("themeControlForegroundColor", theme.themeControlForegroundColor)
         append(',')
-        appendJsonField("themeSurfaceElevatedColor", themeSurfaceElevatedColor)
+        appendJsonField("themeSurfaceElevatedColor", theme.themeSurfaceElevatedColor)
         append(',')
-        appendJsonField("themeSurfaceCardColor", themeSurfaceCardColor)
+        appendJsonField("themeSurfaceCardColor", theme.themeSurfaceCardColor)
         append(',')
-        appendJsonField("themeSurfacePopoverColor", themeSurfacePopoverColor)
+        appendJsonField("themeSurfacePopoverColor", theme.themeSurfacePopoverColor)
         append(',')
-        appendJsonField("themeTextPrimaryColor", themeTextPrimaryColor)
+        appendJsonField("themeTextPrimaryColor", theme.themeTextPrimaryColor)
         append(',')
-        appendJsonField("themeTextSecondaryColor", themeTextSecondaryColor)
+        appendJsonField("themeTextSecondaryColor", theme.themeTextSecondaryColor)
         append(',')
-        appendJsonField("themeTextMutedColor", themeTextMutedColor)
+        appendJsonField("themeTextMutedColor", theme.themeTextMutedColor)
         append(',')
-        appendJsonField("themeBorderDefaultColor", themeBorderDefaultColor)
+        appendJsonField("themeBorderDefaultColor", theme.themeBorderDefaultColor)
         append(',')
-        appendJsonField("themeDangerColor", themeDangerColor)
+        appendJsonField("themeDangerColor", theme.themeDangerColor)
         append(',')
         appendJsonField("isPlaying", isPlaying)
         append(',')
@@ -2748,6 +2917,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("nextEpisodePlayable", nextEpisodePlayable)
         append(',')
+        appendJsonField("nextEpisodeExitLabel", nextEpisodeExitLabel)
+        append(',')
         appendJsonField("showSubmitIntro", showSubmitIntro)
         append(',')
         appendJsonField("showVideoSettings", showVideoSettings)
@@ -2818,6 +2989,10 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("useCustomSubtitles", useCustomSubtitles)
         append(',')
+        appendJsonField("showCustomSubtitleStyleToggle", showCustomSubtitleStyleToggle)
+        append(',')
+        appendJsonField("customSubtitleStylingEnabled", customSubtitleStylingEnabled)
+        append(',')
         appendJsonField("subtitleDelayMs", subtitleDelayMs)
         append(',')
         appendJsonField("hasSelectedAddonSubtitle", hasSelectedAddonSubtitle)
@@ -2872,6 +3047,12 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         appendJsonField("chapterRemainingTemplate", chapterRemainingTemplate)
         append(',')
         appendJsonField("autoSyncedLabel", autoSyncedLabel)
+        append(',')
+        appendJsonField("subtitleSyncState", subtitleSyncState)
+        append(',')
+        appendJsonField("subtitleSyncStateLabel", subtitleSyncStateLabel)
+        append(',')
+        appendJsonField("subtitleSyncStatusTitle", subtitleSyncStatusTitle)
         append(',')
         appendJsonField("streamInfoLabel", streamInfoLabel)
         append(',')
@@ -3142,6 +3323,8 @@ private fun StringBuilder.appendSubtitleOptionItemJson(item: PlayerControlSubtit
     appendJsonField("title", item.title)
     append(',')
     appendJsonField("metadata", item.metadata)
+    append(',')
+    appendJsonField("formatBadge", item.formatBadge)
     append(',')
     appendJsonField("isSelected", item.isSelected)
     append(',')

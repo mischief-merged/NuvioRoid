@@ -34,6 +34,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -106,6 +107,9 @@ class PluginRuntimeDesktopTest(private val round: Int) : TrustedLocalServerTest(
             assertTrue(elapsedMs < 1_500, "Pending jobs ignored cancellation for $elapsedMs ms")
         }
     }
+
+    @BeforeTest
+    fun resumeSearch() = PluginRuntime.setSearchPaused(false)
 
     @Test
     fun `desktop runtime executes scraper code`() = runBlocking {
