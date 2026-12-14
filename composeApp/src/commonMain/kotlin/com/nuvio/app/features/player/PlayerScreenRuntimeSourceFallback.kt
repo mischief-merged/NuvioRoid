@@ -464,8 +464,12 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
     val season = activeSeasonNumber
     val episode = activeEpisodeNumber
     val resumeMs = when (failure) {
-        // The placeholder's position means nothing for the real video.
-        SourceFailure.PlaceholderClip -> 0L
+        // The placeholder's position means nothing for the real video; the resume point asked for does.
+        SourceFailure.PlaceholderClip -> placeholderFailoverResumeMs(
+            requestedPositionMs = activeInitialPositionMs,
+            pendingFraction = activeInitialProgressFraction,
+            initialSeekApplied = initialSeekApplied,
+        )
         SourceFailure.DiedDuringPlayback, SourceFailure.StalledDuringPlayback -> sourceFailoverResumePositionMs(
             positionMs = playbackSnapshot.positionMs,
             durationMs = playbackSnapshot.durationMs,
