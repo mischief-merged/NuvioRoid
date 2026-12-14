@@ -264,6 +264,7 @@ class OfflineRecoveryStatusTest {
             "A row actively receiving bytes must not say Waiting for the internet",
         )
 
+        compose.openDownloadsMenu()
         compose.onNodeWithText("Trip ready").performClick()
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Pantheon S01E02"))
         assertTrue(

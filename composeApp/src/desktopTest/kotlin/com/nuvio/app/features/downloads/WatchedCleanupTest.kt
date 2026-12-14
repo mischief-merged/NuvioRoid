@@ -40,6 +40,7 @@ import com.nuvio.app.features.watchprogress.WatchProgressUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.downloads_trip_ready_button
 import nuvio.composeapp.generated.resources.downloads_auto_recent_heading
 import nuvio.composeapp.generated.resources.downloads_cleanup_clear_selection
 import nuvio.composeapp.generated.resources.downloads_cleanup_confirm_archive
@@ -2099,17 +2100,24 @@ class WatchedCleanupUiTest {
             }
 
             // 1. Mobile default (showAutoDownloads = false, autoDownloads = null): Clean up watched action is not offered.
+            // The action is in the menu of the header: the menu is opened each time, and Trip ready in it shows it is open.
             compose.onNodeWithText("Arrival").assertIsDisplayed()
+            compose.openDownloadsMenu()
+            compose.onNodeWithText(text(Res.string.downloads_trip_ready_button)).assertIsDisplayed()
             compose.onNodeWithText(text(Res.string.downloads_cleanup_watched_button)).assertDoesNotExist()
 
             // 2. Controller reporting supportsWatchedCleanup = false: Clean up watched action is not offered.
+            // Each mode is a screen of its own, so the menu opened above is gone with the screen it was on.
             compose.runOnIdle { mode = "unsupported" }
             compose.waitForIdle()
+            compose.openDownloadsMenu()
+            compose.onNodeWithText(text(Res.string.downloads_trip_ready_button)).assertIsDisplayed()
             compose.onNodeWithText(text(Res.string.downloads_cleanup_watched_button)).assertDoesNotExist()
 
             // 3. Supported controller (including archive mode on desktop): action opens dialog and confirms via controller.
             compose.runOnIdle { mode = "archive" }
             compose.waitForIdle()
+            compose.openDownloadsMenu()
             compose.onNodeWithText(text(Res.string.downloads_cleanup_watched_button)).assertIsDisplayed().performClick()
             compose.onNode(hasText(text(Res.string.downloads_cleanup_confirm_archive)) and hasAnyAncestor(isDialog()))
                 .assertIsEnabled()

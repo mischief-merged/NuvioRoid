@@ -68,10 +68,18 @@ class DownloadProgressRedrawTest {
         } }
         compose.mainClock.advanceTimeBy(1000)
         compose.waitForIdle()
+        // The finished rows are in the library; the running one is not on screen with them.
+        compose.openDownloadsSection(DownloadsSection.Library)
+        compose.mainClock.advanceTimeBy(1000)
+        compose.waitForIdle()
         val before = compose.runOnIdle { rowVisits["Finished movie"] ?: 0 }
         assertTrue(before > 0)
         ticks()
         assertEquals(before, compose.runOnIdle { rowVisits["Finished movie"] ?: 0 })
+        compose.onAllNodesWithText("984 B", substring = true).assertCountEquals(0)
+        compose.openDownloadsSection(DownloadsSection.Downloading)
+        compose.mainClock.advanceTimeBy(1000)
+        compose.waitForIdle()
         compose.onAllNodesWithText("984 B", substring = true).assertCountEquals(1)
     }
 

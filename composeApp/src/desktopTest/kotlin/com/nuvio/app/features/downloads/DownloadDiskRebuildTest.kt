@@ -483,7 +483,8 @@ class DownloadDiskRebuildTest {
         }
         compose.waitForIdle()
 
-        // Button is visible on the Downloads screen even when empty.
+        // The action is in the menu of the Downloads header even when the screen is empty.
+        compose.openDownloadsMenu()
         compose.onNode(hasText(text(Res.string.downloads_find_on_disk)) and isButton()).assertIsDisplayed()
 
         // Place files on disk while the app is open (simulating reconnecting/restoring files).
@@ -511,6 +512,7 @@ class DownloadDiskRebuildTest {
         )
 
         // Clicking again adds nothing new and keeps the same 2 downloads and 1 unrecognised file.
+        compose.openDownloadsMenu()
         compose.onNode(hasText(text(Res.string.downloads_find_on_disk)) and isButton()).performClick()
         compose.waitUntil(5_000) {
             NuvioToastController.currentToast.value?.message == plural(Res.plurals.downloads_find_on_disk_found, 0) ||

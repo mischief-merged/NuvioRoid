@@ -40,6 +40,18 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
+/** Which parts of [AutoDownloadSection] are drawn. */
+internal enum class AutoDownloadSectionPart {
+    /** The rules, what is about to be deleted and what was deleted, and nothing when there is none of them. */
+    All,
+
+    /** The rules and what is about to be deleted. Always drawn: with no rule it says how to add one. */
+    Rules,
+
+    /** What was deleted recently, without a heading. Always drawn: with nothing deleted it says so. */
+    RecentlyDeleted,
+}
+
 /**
  * The shows with an automatic-download rule, each with what its last check found, and a button
  * that checks them all now. Shows nothing when there is no rule.
@@ -53,14 +65,17 @@ internal fun AutoDownloadSection(
     nowEpochMs: () -> Long = { DownloadsClock.nowEpochMs() },
     /** Opens the page of the show of a rule. Null where that is not possible: the dialog does not offer it. */
     onGoToShow: ((AutoDownloadRule) -> Unit)? = null,
+    part: AutoDownloadSectionPart = AutoDownloadSectionPart.All,
 ) {
+    val showRules = part != AutoDownloadSectionPart.RecentlyDeleted
+    val showRecent = part != AutoDownloadSectionPart.Rules
     val rules by controller.rules.collectAsState()
     val statuses by controller.statuses.collectAsState()
     val removals by controller.removals.collectAsState()
     val recentlyDeleted by controller.recentlyDeleted.collectAsState()
     val downloadsState by downloads.collectAsState()
     if (
-        !autoDownloadSectionShown(
+        part == AutoDownloadSectionPart.All && !autoDownloadSectionShown(
             hasRules = rules.isNotEmpty(),
             hasAutoDownloads = downloadsState.items.any { it.autoDownloadRuleKey != null },
             hasRecentlyDeleted = recentlyDeletedShown(recentlyDeleted, nowEpochMs()).isNotEmpty(),
@@ -85,58 +100,60 @@ internal fun AutoDownloadSection(
             .padding(horizontal = NuvioTokens.Space.s14, vertical = NuvioTokens.Space.s8),
         verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            NuvioSectionLabel(
-                text = stringResource(Res.string.downloads_auto_section_title),
-                modifier = Modifier.semantics { heading() },
-            )
-            TextButton(
-                modifier = Modifier.semantics { contentDescription = checkNowText }.nuvioFocusBorder(ButtonDefaults.textShape),
-                onClick = {
-                    controller.checkNow()
-                    NuvioToastController.show(checkingText)
-                },
+        if (showRules) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = checkNowText, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-        if (rules.isEmpty()) {
-            Text(
-                text = stringResource(Res.string.downloads_auto_no_rules),
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.colors.textMuted,
-            )
-        }
-        rules.forEach { rule ->
-            val actionLabel = stringResource(Res.string.downloads_auto_rule_action, rule.title)
-            Column(
-                // One button: the show, its count and what the last check found are read together,
-                // and the action says what pressing it does.
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .nuvioFocusBorder(RoundedCornerShape(8.dp))
-                    .clickable(onClickLabel = actionLabel, role = Role.Button) { ruleToEdit = profileId to rule.key }
-                    .padding(vertical = NuvioTokens.Space.s6),
-                verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s2),
-            ) {
-                Text(
-                    text = stringResource(
-                        Res.string.downloads_auto_rule_summary,
-                        rule.title,
-                        autoDownloadPartsLabel(rule),
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = tokens.colors.textPrimary,
+                NuvioSectionLabel(
+                    text = stringResource(Res.string.downloads_auto_section_title),
+                    modifier = Modifier.semantics { heading() },
                 )
+                TextButton(
+                    modifier = Modifier.semantics { contentDescription = checkNowText }.nuvioFocusBorder(ButtonDefaults.textShape),
+                    onClick = {
+                        controller.checkNow()
+                        NuvioToastController.show(checkingText)
+                    },
+                ) {
+                    Text(text = checkNowText, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            if (rules.isEmpty()) {
                 Text(
-                    text = autoDownloadStatusLabel(statuses[rule.key] ?: AutoDownloadStatus.NotChecked),
+                    text = stringResource(Res.string.downloads_auto_no_rules),
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.colors.textMuted,
                 )
+            }
+            rules.forEach { rule ->
+                val actionLabel = stringResource(Res.string.downloads_auto_rule_action, rule.title)
+                Column(
+                    // One button: the show, its count and what the last check found are read together,
+                    // and the action says what pressing it does.
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nuvioFocusBorder(RoundedCornerShape(8.dp))
+                        .clickable(onClickLabel = actionLabel, role = Role.Button) { ruleToEdit = profileId to rule.key }
+                        .padding(vertical = NuvioTokens.Space.s6),
+                    verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s2),
+                ) {
+                    Text(
+                        text = stringResource(
+                            Res.string.downloads_auto_rule_summary,
+                            rule.title,
+                            autoDownloadPartsLabel(rule),
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = tokens.colors.textPrimary,
+                    )
+                    Text(
+                        text = autoDownloadStatusLabel(statuses[rule.key] ?: AutoDownloadStatus.NotChecked),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.colors.textMuted,
+                    )
+                }
             }
         }
         // Read again every minute, so the hours left stay right while the screen is open.
@@ -146,7 +163,7 @@ internal fun AutoDownloadSection(
                 value = nowEpochMs()
             }
         }
-        if (pending.isNotEmpty()) {
+        if (showRules && pending.isNotEmpty()) {
             NuvioSectionLabel(
                 text = stringResource(Res.string.downloads_auto_pending_heading),
                 modifier = Modifier
@@ -194,13 +211,22 @@ internal fun AutoDownloadSection(
             }
         }
         val recent = recentlyDeletedShown(recentlyDeleted, now)
-        if (recent.isNotEmpty()) {
-            NuvioSectionLabel(
-                text = stringResource(Res.string.downloads_auto_recent_heading),
-                modifier = Modifier
-                    .padding(top = NuvioTokens.Space.s8)
-                    .semantics { heading() },
+        if (part == AutoDownloadSectionPart.RecentlyDeleted && recent.isEmpty()) {
+            Text(
+                text = stringResource(Res.string.downloads_recent_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.colors.textMuted,
             )
+        }
+        if (showRecent && recent.isNotEmpty()) {
+            if (part == AutoDownloadSectionPart.All) {
+                NuvioSectionLabel(
+                    text = stringResource(Res.string.downloads_auto_recent_heading),
+                    modifier = Modifier
+                        .padding(top = NuvioTokens.Space.s8)
+                        .semantics { heading() },
+                )
+            }
             recent.forEach { entry ->
                 val days = daysSinceDeleted(entry, now)
                 val ago = when (entry.reason) {

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -321,8 +322,11 @@ class TripReadyPanelTest {
             }
         }
 
-        // Open Trip ready from the Downloads header.
-        compose.onNodeWithText(tripReadyButtonLabel).assertIsDisplayed().activateWithDownloadsRing()
+        // Open Trip ready from the menu of the Downloads header. The menu button is reached and
+        // pressed with the keyboard; the action is in the menu it opens.
+        compose.onNodeWithText(tripReadyButtonLabel).assertDoesNotExist()
+        compose.onNodeWithTag(DownloadsMenuTag).assertIsDisplayed().activateWithDownloadsRing()
+        compose.onNodeWithText(tripReadyButtonLabel).assertIsDisplayed().performClick()
         compose.onNodeWithText(tripReadyTitle).assertIsDisplayed()
 
         // Total verified offline hours = 45m + 90m = 2 hrs 15 min (suspect & unplugged excluded).

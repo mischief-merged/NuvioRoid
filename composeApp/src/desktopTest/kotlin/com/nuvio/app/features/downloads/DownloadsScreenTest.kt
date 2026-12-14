@@ -268,10 +268,15 @@ class DownloadsScreenTest {
             ),
         )
         compose.waitForIdle()
+        // The unsuitable file is not downloaded, so the screen opens on what is still downloading.
+        compose.openDownloadsSection(DownloadsSection.Library)
         compose.onNodeWithText("Finish within").performClick()
         compose.onNodeWithText("30 minutes").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Short film").assertExists()
+        compose.onAllNodesWithText("Not the film").assertCountEquals(0)
+        compose.onAllNodesWithText("Length unknown").assertCountEquals(0)
+        compose.openDownloadsSection(DownloadsSection.Downloading)
         compose.onNodeWithText("Not the film").assertExists()
         compose.onAllNodesWithText("Length unknown").assertCountEquals(0)
     }
@@ -1040,7 +1045,10 @@ class DownloadsScreenTest {
             completedEpisode("a", episode = 2),
         )
 
-        listOf(Res.string.downloads_section_active, Res.string.downloads_section_movies, Res.string.downloads_section_shows).forEach { title ->
+        compose.onNode(hasText(text(Res.string.downloads_section_active)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+            .assertIsDisplayed()
+        compose.openDownloadsSection(DownloadsSection.Library)
+        listOf(Res.string.downloads_section_movies, Res.string.downloads_section_shows).forEach { title ->
             compose.onNode(hasText(text(title)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertIsDisplayed()
         }
     }
@@ -1131,6 +1139,7 @@ class DownloadsScreenTest {
                 }
             }
 
+            compose.openDownloadsSection(DownloadsSection.Downloading)
             compose.onNodeWithText(speedLine(5)).assertIsDisplayed()
             compose.onNodeWithContentDescription(text(Res.string.downloads_speed_limit_change_description)).performClick()
 
@@ -1143,6 +1152,7 @@ class DownloadsScreenTest {
         withSpeedLimit(null) {
             show()
 
+            compose.openDownloadsSection(DownloadsSection.Downloading)
             compose.onNodeWithText(speedLine(5)).assertDoesNotExist()
             compose.onNodeWithContentDescription(text(Res.string.downloads_speed_limit_change_description)).assertDoesNotExist()
         }
@@ -1153,6 +1163,7 @@ class DownloadsScreenTest {
         withSpeedLimit(2) {
             show()
 
+            compose.openDownloadsSection(DownloadsSection.Downloading)
             compose.onNodeWithText(speedLine(2)).assertIsDisplayed()
             compose.onNodeWithContentDescription(text(Res.string.downloads_speed_limit_change_description)).assertDoesNotExist()
         }
