@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Added
 
+- The Downloads library shows movies and shows as covers, with a switch back to the list (#216) ([#216](https://github.com/mischief-merged/NuvioRoid/pull/216)).
 - A ten-second rewind button, and a caption replay that jumps back a few seconds and shows subtitles just for that stretch before restoring your subtitle setting (#114) ([#188](https://github.com/mischief-merged/NuvioRoid/pull/188)).
 - A Mac menu bar with standard commands, Downloads and Profiles in the main navigation, tooltips on icon buttons, and keyboard access to poster options (#78) ([#177](https://github.com/mischief-merged/NuvioRoid/pull/177)).
 - A Finish within filter (30, 60 or 120 minutes) on Downloads and Continue watching; items of unknown length are marked, not hidden (#90) ([#176](https://github.com/mischief-merged/NuvioRoid/pull/176)).
