@@ -89,6 +89,7 @@ class DownloadsLocationsScreenTest {
         world.unplug("Archive")
 
         show(onDrive, inApp)
+        compose.showLibraryAsList()
         waitForText(text(Res.string.downloads_location_banner_title))
 
         compose.onNodeWithText(text(Res.string.downloads_status_drive_not_connected)).assertExists()
@@ -106,6 +107,7 @@ class DownloadsLocationsScreenTest {
         val onDrive = movieIn(drive, "one")
         world.unplug("Archive")
         show(onDrive)
+        compose.showLibraryAsList()
         waitForText(text(Res.string.downloads_status_drive_not_connected))
 
         world.replug("Archive")
@@ -119,6 +121,7 @@ class DownloadsLocationsScreenTest {
     fun when_more_than_one_location_is_in_use_each_row_says_where_it_is() {
         val drive = world.driveLocation("Archive")
         show(movieIn(drive, "one"), movieIn(null, "two"))
+        compose.showLibraryAsList()
         waitForText(text(Res.string.downloads_row_location, "Movies"))
 
         compose.onNodeWithText(text(Res.string.downloads_row_location, "Movies")).assertExists()
@@ -128,6 +131,7 @@ class DownloadsLocationsScreenTest {
     @Test
     fun with_one_location_the_rows_do_not_mention_it() {
         show(movieIn(null, "two"))
+        compose.showLibraryAsList()
         compose.waitForIdle()
 
         compose.onAllNodesWithText(text(Res.string.downloads_row_location, "downloads")).assertCountEquals(0)
@@ -152,6 +156,7 @@ class DownloadsLocationsScreenTest {
     @Test
     fun a_row_has_a_move_action_with_a_label_that_names_it() {
         show(movieIn(null, "two"))
+        compose.showLibraryAsList()
         compose.waitForIdle()
 
         compose.onNode(hasContentDescription(text(Res.string.downloads_move_description, "Film two")) and isButton()).performClick()
@@ -179,6 +184,7 @@ class DownloadsLocationsScreenTest {
         val item = movieIn(null, "one")
         backend.trashSucceeds = false
         show(item)
+        compose.showLibraryAsList()
         compose.waitForIdle()
 
         compose.onNodeWithContentDescription(text(Res.string.downloads_delete_description, "Film one")).performClick()
@@ -201,6 +207,7 @@ class DownloadsLocationsScreenTest {
         val drive = world.driveLocation("Archive")
         val item = movieIn(drive, "one")
         show(item)
+        compose.showLibraryAsList()
         compose.waitForIdle()
         world.unplug("Archive")
 

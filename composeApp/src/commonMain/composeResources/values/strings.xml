@@ -3784,4 +3784,11 @@
     <string name="downloads_downloading_empty">Nothing is downloading</string>
     <string name="downloads_library_empty">Nothing has finished downloading yet</string>
     <string name="downloads_recent_empty">Nothing was deleted recently</string>
+    <string name="downloads_library_view_covers">Covers</string>
+    <string name="downloads_library_view_list">List</string>
+    <string name="downloads_cover_open_show">Open show</string>
+    <string name="downloads_cover_open_show_description">Open %1$s, %2$s</string>
+    <string name="downloads_cover_show_in_list">Show in list</string>
+    <string name="downloads_cover_status_description">%1$s: %2$s</string>
+    <string name="downloads_cover_attention_count">%1$d episodes need attention</string>
 </resources>

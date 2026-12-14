@@ -239,6 +239,7 @@ class DownloadsScreenTest {
             stored("unknown", "Completed", title = "Unlisted length", season = null),
         )
         compose.waitForIdle()
+        compose.showLibraryAsList()
         val before = DownloadsRepository.uiState.value
         compose.onNodeWithText("Finish within").performClick()
         compose.onNodeWithText("60 minutes").assertExists()
@@ -270,6 +271,7 @@ class DownloadsScreenTest {
         compose.waitForIdle()
         // The unsuitable file is not downloaded, so the screen opens on what is still downloading.
         compose.openDownloadsSection(DownloadsSection.Library)
+        compose.showLibraryAsList()
         compose.onNodeWithText("Finish within").performClick()
         compose.onNodeWithText("30 minutes").performClick()
         compose.waitForIdle()
@@ -287,6 +289,7 @@ class DownloadsScreenTest {
             stored("first", "Completed", title = "Series", season = 1, episode = 1, extra = ",\"knownRuntimeMinutes\":121"),
             stored("second", "Completed", title = "Series", season = 1, episode = 2, extra = ",\"knownRuntimeMinutes\":30"),
         )
+        compose.showLibraryAsList()
         compose.onNodeWithText("Finish within").performClick()
         compose.onNodeWithText("30 minutes").performClick()
         compose.onAllNodesWithText("Series").assertCountEquals(0)
@@ -471,6 +474,7 @@ class DownloadsScreenTest {
                 extra = ""","localFileUri":"file:/m.mkv","downloadedBytes":100,"totalBytes":100,"verifiedBy":"Hash","framesCheck":"Passed"""",
             ),
         )
+        compose.showLibraryAsList()
 
         compose.onNodeWithText(
             text(DownloadResult.VerifiedBySource.message) + " • " + text(Res.string.downloads_result_picture_ok),
@@ -485,6 +489,7 @@ class DownloadsScreenTest {
                 extra = ""","localFileUri":"file:/m.mkv","downloadedBytes":100,"totalBytes":100,"verifiedBy":"Size","framesCheck":"Suspect"""",
             ),
         )
+        compose.showLibraryAsList()
 
         compose.onNodeWithText(text(DownloadResult.Suspect.message)).assertIsDisplayed()
     }
@@ -497,6 +502,7 @@ class DownloadsScreenTest {
                 extra = ""","localFileUri":"file:/m.mkv","downloadedBytes":100,"totalBytes":100,"streamSubtitle":"[size: 9.53 GB] Film.mkv"""",
             ),
         )
+        compose.showLibraryAsList()
 
         compose.onNodeWithText(text(DownloadResult.NotChecked.message)).assertIsDisplayed()
     }
@@ -504,6 +510,7 @@ class DownloadsScreenTest {
     @Test
     fun a_download_with_no_size_and_no_running_time_to_compare_says_why_it_could_not_be_checked() {
         show(stored("m", "Completed", title = "Film", season = null, episode = null, extra = ""","localFileUri":"file:/m.mkv","downloadedBytes":100,"totalBytes":100"""))
+        compose.showLibraryAsList()
 
         compose.onNodeWithText(text(DownloadResult.CouldNotCompare.message)).assertIsDisplayed()
     }
@@ -860,6 +867,7 @@ class DownloadsScreenTest {
         val controller = SchedulingController()
         controller.removals.value = listOf(AutoDownloadRemoval("movie", null, DownloadsClock.nowEpochMs() + 10 * 60_000L))
         showShowWith(controller, stored("movie", "Completed", season = null, episode = null), showId = null)
+        compose.showLibraryAsList()
         compose.onNodeWithText(text(Res.string.downloads_row_deletes_soon)).assertIsDisplayed()
         compose.onNodeWithContentDescription(text(Res.string.downloads_keep_description, "Pantheon")).performClick()
         compose.onNodeWithText(text(Res.string.downloads_kept)).assertIsDisplayed()
@@ -873,7 +881,9 @@ class DownloadsScreenTest {
         compose.onNodeWithContentDescription(text(Res.string.downloads_delete_description, name)).performClick()
     }
 
+    /** Opens the page of the show from its row in the list of the library. */
     private fun openShow() {
+        compose.showLibraryAsList()
         compose.onNodeWithText("Pantheon").performClick()
     }
 
@@ -1032,6 +1042,7 @@ class DownloadsScreenTest {
     @Test
     fun the_show_card_is_a_button() {
         show(completedEpisode("a"))
+        compose.showLibraryAsList()
 
         compose.onNode(hasText("Pantheon") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
             .assertHasClickAction()
@@ -1048,6 +1059,7 @@ class DownloadsScreenTest {
         compose.onNode(hasText(text(Res.string.downloads_section_active)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
             .assertIsDisplayed()
         compose.openDownloadsSection(DownloadsSection.Library)
+        compose.showLibraryAsList()
         listOf(Res.string.downloads_section_movies, Res.string.downloads_section_shows).forEach { title ->
             compose.onNode(hasText(text(title)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertIsDisplayed()
         }

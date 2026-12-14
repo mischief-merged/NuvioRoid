@@ -482,6 +482,8 @@ class DownloadDiskRebuildTest {
             }
         }
         compose.waitForIdle()
+        // What is found is looked for in the rows of the list.
+        compose.showLibraryAsList()
 
         // The action is in the menu of the Downloads header even when the screen is empty.
         compose.openDownloadsMenu()

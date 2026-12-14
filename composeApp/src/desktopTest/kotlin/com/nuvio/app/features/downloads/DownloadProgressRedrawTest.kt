@@ -72,6 +72,9 @@ class DownloadProgressRedrawTest {
         compose.openDownloadsSection(DownloadsSection.Library)
         compose.mainClock.advanceTimeBy(1000)
         compose.waitForIdle()
+        compose.showLibraryAsList()
+        compose.mainClock.advanceTimeBy(1000)
+        compose.waitForIdle()
         val before = compose.runOnIdle { rowVisits["Finished movie"] ?: 0 }
         assertTrue(before > 0)
         ticks()

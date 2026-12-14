@@ -108,6 +108,7 @@ class DownloadCustomPosterTest {
             }
         }
         compose.waitForIdle()
+        compose.showLibraryAsList()
 
         compose.onNodeWithContentDescription("Arrival", useUnmergedTree = true).assertExists()
         compose.onNodeWithContentDescription("Pantheon", useUnmergedTree = true).assertExists()
@@ -132,6 +133,7 @@ class DownloadCustomPosterTest {
             }
         }
         compose.waitForIdle()
+        compose.showLibraryAsList()
 
         compose.onAllNodesWithContentDescription("Arrival", useUnmergedTree = true).assertCountEquals(0)
         compose.onAllNodesWithContentDescription("Pantheon", useUnmergedTree = true).assertCountEquals(0)
