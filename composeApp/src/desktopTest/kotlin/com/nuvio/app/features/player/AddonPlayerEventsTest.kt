@@ -417,6 +417,31 @@ class AddonPlayerEventsTest {
     }
 
     @Test
+    fun placeholder_failover_starts_the_replacement_at_the_resume_point_asked_for() {
+        val placeholderUrl = "https://provider.example/static/downloading.mp4"
+        val healthyUrl = "https://cdn.example/show/healthy.mkv"
+        val placeholder = stream("[TB⚡] Comet Placeholder", placeholderUrl)
+        val healthy = stream("[TB⚡] Comet Healthy", healthyUrl)
+        val runtime = runtime(
+            sourceUrl = placeholderUrl,
+            runtimeMinutes = 45,
+            activeStream = placeholder,
+            search = ListSearch(listOf(placeholder, healthy)),
+        )
+        // The viewer resumed at 44:21. The placeholder is 30 seconds long and its own playhead is near zero.
+        runtime.activeInitialPositionMs = 2_661_783L
+        runtime.activeInitialProgressFraction = null
+        runtime.initialSeekApplied = true
+        runtime.autoSelectedSourceUrl = placeholderUrl
+        runtime.checkForPlaceholderBySourceSignals()
+
+        val deadline = System.currentTimeMillis() + 10_000
+        while (runtime.activeSourceUrl == placeholderUrl && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertEquals(healthyUrl, runtime.activeSourceUrl)
+        assertEquals(2_661_783L, runtime.activeInitialPositionMs, "the replacement lost the resume point")
+    }
+
+    @Test
     fun provisional_full_length_with_seek_then_short_placeholder_sends_no_events() {
         val runtime = runtime(runtimeMinutes = 45)
         deliverSnapshot(runtime, nowMs = 0L, durationMs = 2_700_000L, positionMs = 0L)

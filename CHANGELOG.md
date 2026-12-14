@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- After a placeholder clip, the working source starts at the resume point instead of the beginning (#212) ([#212](https://github.com/mischief-merged/NuvioRoid/pull/212)).
 - The seek bar no longer jumps back when going fullscreen, changing volume or season, or entering picture-in-picture (#210) ([#210](https://github.com/mischief-merged/NuvioRoid/pull/210)).
 - Native memory no longer grows while the app runs: temporary objects made by the player bridge are freed (#208) ([#208](https://github.com/mischief-merged/NuvioRoid/pull/208)).
 - Closing a Jellyfin or Emby item before it starts playing no longer clears the resume point saved on the server (#206) ([#206](https://github.com/mischief-merged/NuvioRoid/pull/206)).

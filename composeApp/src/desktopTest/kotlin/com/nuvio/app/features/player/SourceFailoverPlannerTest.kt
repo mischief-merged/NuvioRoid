@@ -450,4 +450,15 @@ class SourceFailoverPlannerTest {
         val expired = run(snap(PLACEHOLDER_CHECK_WINDOW_MS + 1, 1_000, 30_000), network = NetworkCondition.NoInternet)
         assertEquals(PlaceholderCheckStep.Finished, expired)
     }
+
+    @Test
+    fun theSourceAfterAPlaceholderStartsWhereTheViewerAskedToResume() {
+        assertEquals(2_661_783L, placeholderFailoverResumeMs(2_661_783L, pendingFraction = null, initialSeekApplied = true))
+        assertEquals(2_661_783L, placeholderFailoverResumeMs(2_661_783L, pendingFraction = null, initialSeekApplied = false))
+        // A fraction not yet turned into a position is left in place for the real video's length.
+        assertEquals(null, placeholderFailoverResumeMs(0L, pendingFraction = 0.6f, initialSeekApplied = false))
+        // Nothing to resume: from the start, never from the placeholder's own playhead.
+        assertEquals(0L, placeholderFailoverResumeMs(0L, pendingFraction = null, initialSeekApplied = true))
+        assertEquals(0L, placeholderFailoverResumeMs(0L, pendingFraction = 0.6f, initialSeekApplied = true))
+    }
 }
