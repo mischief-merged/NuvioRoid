@@ -268,6 +268,7 @@ class TripConnectivityTest : TrustedLocalServerTest() {
         compose.runOnIdle { NetworkStatusRepository.setConditionForTest(NetworkCondition.Online) }
         compose.onNodeWithText("Downloading •", substring = true).assertIsDisplayed()
         compose.runOnIdle { NetworkStatusRepository.setConditionForTest(NetworkCondition.ServersUnreachable) }
+        compose.openDownloadsMenu()
         compose.onNodeWithText("Trip ready").performClick()
         assertTripTransferIsReceiving()
     }
@@ -416,7 +417,10 @@ class TripConnectivityTest : TrustedLocalServerTest() {
                 }
             }
         }
-        if (embedded) compose.onNodeWithText("Trip ready").performClick()
+        if (embedded) {
+            compose.openDownloadsMenu()
+            compose.onNodeWithText("Trip ready").performClick()
+        }
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Needs attention"))
         compose.waitUntil(30_000) {
             compose.onAllNodesWithText("Fetch missing subtitles and skip times").fetchSemanticsNodes().isNotEmpty()

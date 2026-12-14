@@ -1,6 +1,7 @@
 package com.nuvio.app.features.downloads
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,10 +14,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.foundation.selection.toggleable
@@ -48,12 +52,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +79,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.nuvio.app.core.ui.Chip
+import com.nuvio.app.core.ui.Menu
+import com.nuvio.app.core.ui.MenuItem
 import com.nuvio.app.core.ui.NuvioActionLabel
 import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.NuvioScreen
@@ -231,6 +242,7 @@ internal fun DownloadsScreenContent(
     }
     val network by NetworkStatusRepository.uiState.collectAsStateWithLifecycle()
     val scheduledRemovals by (autoDownloads?.removals ?: NoScheduledRemovals).collectAsStateWithLifecycle()
+    val recentlyDeleted by (autoDownloads?.recentlyDeleted ?: NoRecentlyDeleted).collectAsStateWithLifecycle()
     val keptDownloadIds by (autoDownloads?.keptDownloadIds ?: NoKeptDownloads).collectAsStateWithLifecycle()
     val removalByDownload = remember(scheduledRemovals) { scheduledRemovals.associateBy { it.downloadId } }
     val activeProfileId = ProfileRepository.activeProfileId
@@ -352,6 +364,49 @@ internal fun DownloadsScreenContent(
             open(SettingsPage.Playback)
         }
     }
+
+    // The part of the screen that is shown. Nothing is stored until there is something to decide by,
+    // and from then on only the user changes it: a part that empties stays on screen.
+    var sectionName by rememberSaveable { mutableStateOf<String?>(null) }
+    val defaultSection = if (uiState.activeItems.isNotEmpty() || batchRuns.isNotEmpty()) {
+        DownloadsSection.Downloading
+    } else {
+        DownloadsSection.Library
+    }
+    val hasSomethingToShow = uiState.items.isNotEmpty() || batchRuns.isNotEmpty()
+    LaunchedEffect(hasSomethingToShow) {
+        if (hasSomethingToShow && sectionName == null) sectionName = defaultSection.name
+    }
+    val storageCardShown = extras != null && storageLimitsShown(
+        state = folderStateNow,
+        autoLimitGb = storageLimitNow,
+        canChangeAutoLimit = autoDownloads != null,
+        totalLimitGb = totalStorageLimitNow,
+        canChangeTotalLimit = autoDownloads != null,
+    )
+    val sections = remember(showAutoDownloads, storageCardShown) {
+        buildList {
+            add(DownloadsSection.Downloading)
+            add(DownloadsSection.Library)
+            if (showAutoDownloads || storageCardShown) add(DownloadsSection.AutoDownload)
+            if (showAutoDownloads) add(DownloadsSection.RecentlyDeleted)
+        }
+    }
+    // Only finished downloads can be selected, and those are in the library.
+    val sectionNow = if (selectingNow) {
+        DownloadsSection.Library
+    } else {
+        sectionName?.let { name -> sections.firstOrNull { it.name == name } } ?: defaultSection
+    }
+    val recentlyDeletedCount = remember(recentlyDeleted) { recentlyDeletedShown(recentlyDeleted, nowEpochMs()).size }
+    val sectionCounts = remember(uiState, recentlyDeletedCount) {
+        mapOf(
+            DownloadsSection.Downloading to uiState.activeItems.size,
+            DownloadsSection.Library to uiState.completedItems.size,
+            DownloadsSection.RecentlyDeleted to recentlyDeletedCount,
+        )
+    }
+    var menuOpen by remember { mutableStateOf(false) }
 
     var selectedShowId by rememberSaveable(initialShowId) { mutableStateOf(initialShowId) }
     var showingTripReady by rememberSaveable { mutableStateOf(false) }
@@ -488,87 +543,30 @@ internal fun DownloadsScreenContent(
                 actions = {
                     val headerColor = MaterialTheme.nuvio.colors.textPrimary
                     if (com.nuvio.app.isDesktop) {
+                        val travelOn = holdState.travel.enabled
                         FilterChip(
-                            modifier = Modifier.nuvioFocusBorder(RoundedCornerShape(8.dp)),
-                            selected = holdState.travel.enabled,
+                            modifier = Modifier.testTag(DownloadsTravelModeTag).nuvioFocusBorder(RoundedCornerShape(8.dp)),
+                            selected = travelOn,
                             onClick = { connectionHold.updateInBackground { setTravelEnabled(!state.value.travel.enabled) } },
-                            label = { Text(stringResource(if (holdState.travel.enabled) Res.string.travel_mode_on else Res.string.travel_mode_off)) },
-                        )
-                    }
-                    if (selectedShowId == null && !showingTripReady && canScanDisk) {
-                        TextButton(
-                            modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
-                            enabled = !scanningDisk,
-                            onClick = {
-                                scanningDisk = true
-                                checkScope.launch {
-                                    try {
-                                        val controllerScanner = if (folders.supported) folders::scanDownloadsOnDisk else null
-                                        val summary = withContext(Dispatchers.IO) {
-                                            DownloadsRepository.findDownloadsOnDisk(controllerScanner)
-                                        }
-                                        if (folders.supported) {
-                                            withContext(Dispatchers.IO) { folders.refresh() }
-                                        }
-                                        NuvioToastController.show(scanSummaryToast(summary))
-                                    } finally {
-                                        scanningDisk = false
-                                    }
+                            label = {
+                                // Both labels are laid out and one is drawn, so the control is as wide off as on.
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(stringResource(Res.string.travel_mode_on), modifier = Modifier.drawnWhen(travelOn))
+                                    Text(stringResource(Res.string.travel_mode_off), modifier = Modifier.drawnWhen(!travelOn))
                                 }
                             },
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (scanningDisk) Res.string.downloads_find_on_disk_scanning else Res.string.downloads_find_on_disk,
-                                ),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = headerColor,
-                            )
-                        }
+                        )
                     }
-                    if (selectedShowId == null && !showingTripReady) {
-                        val tripReadyDescription = stringResource(Res.string.downloads_trip_ready_button_description)
-                        TextButton(
-                            onClick = {
-                                selecting = false
-                                selectedIds = emptySet()
-                                showingTripReady = true
-                            },
-                            modifier = Modifier.semantics { contentDescription = tripReadyDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
-                        ) {
-                            Text(
-                                text = stringResource(Res.string.downloads_trip_ready_button),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = headerColor,
-                            )
-                        }
-                    }
-                    if (canCleanUpWatched && selectedShowId == null && !showingTripReady && cleanableWatched.isNotEmpty()) {
+                    if (!showingTripReady && extras != null && uiState.completedItems.isNotEmpty() && selecting) {
                         TextButton(
                             modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
                             onClick = {
                                 selecting = false
                                 selectedIds = emptySet()
-                                showingWatchedCleanup = true
                             },
                         ) {
                             Text(
-                                text = stringResource(Res.string.downloads_cleanup_watched_button),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = headerColor,
-                            )
-                        }
-                    }
-                    if (!showingTripReady && extras != null && uiState.completedItems.isNotEmpty()) {
-                        TextButton(
-                            modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape),
-                            onClick = {
-                                selecting = !selecting
-                                selectedIds = emptySet()
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(if (selecting) Res.string.downloads_select_done else Res.string.downloads_select),
+                                text = stringResource(Res.string.downloads_select_done),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = headerColor,
                             )
@@ -631,11 +629,100 @@ internal fun DownloadsScreenContent(
                             tint = headerColor,
                         )
                     }
+                    val showFindOnDisk = selectedShowId == null && !showingTripReady && canScanDisk
+                    val showTripReady = selectedShowId == null && !showingTripReady
+                    val showCleanUpWatched =
+                        canCleanUpWatched && selectedShowId == null && !showingTripReady && cleanableWatched.isNotEmpty()
+                    val showSelect = !showingTripReady && extras != null && uiState.completedItems.isNotEmpty() && !selecting
+                    if (showFindOnDisk || showTripReady || showCleanUpWatched || showSelect) {
+                        val moreActionsText = stringResource(Res.string.downloads_more_actions)
+                        Box {
+                            IconButton(
+                                modifier = Modifier.testTag(DownloadsMenuTag).nuvioFocusBorder(CircleShape).nuvioTooltip(moreActionsText),
+                                onClick = { menuOpen = true },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = moreActionsText,
+                                    tint = headerColor,
+                                )
+                            }
+                            Menu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (showFindOnDisk) {
+                                    MenuItem(
+                                        text = stringResource(
+                                            if (scanningDisk) Res.string.downloads_find_on_disk_scanning else Res.string.downloads_find_on_disk,
+                                        ),
+                                        modifier = Modifier.semantics { role = Role.Button },
+                                        enabled = !scanningDisk,
+                                        onClick = {
+                                            menuOpen = false
+                                            scanningDisk = true
+                                            checkScope.launch {
+                                                try {
+                                                    val controllerScanner = if (folders.supported) folders::scanDownloadsOnDisk else null
+                                                    val summary = withContext(Dispatchers.IO) {
+                                                        DownloadsRepository.findDownloadsOnDisk(controllerScanner)
+                                                    }
+                                                    if (folders.supported) {
+                                                        withContext(Dispatchers.IO) { folders.refresh() }
+                                                    }
+                                                    NuvioToastController.show(scanSummaryToast(summary))
+                                                } finally {
+                                                    scanningDisk = false
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                                if (showTripReady) {
+                                    val tripReadyDescription = stringResource(Res.string.downloads_trip_ready_button_description)
+                                    MenuItem(
+                                        text = stringResource(Res.string.downloads_trip_ready_button),
+                                        modifier = Modifier.semantics {
+                                            role = Role.Button
+                                            contentDescription = tripReadyDescription
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            selecting = false
+                                            selectedIds = emptySet()
+                                            showingTripReady = true
+                                        },
+                                    )
+                                }
+                                if (showCleanUpWatched) {
+                                    MenuItem(
+                                        text = stringResource(Res.string.downloads_cleanup_watched_button),
+                                        modifier = Modifier.semantics { role = Role.Button },
+                                        onClick = {
+                                            menuOpen = false
+                                            selecting = false
+                                            selectedIds = emptySet()
+                                            showingWatchedCleanup = true
+                                        },
+                                    )
+                                }
+                                if (showSelect) {
+                                    MenuItem(
+                                        text = stringResource(Res.string.downloads_select),
+                                        modifier = Modifier.semantics { role = Role.Button },
+                                        onClick = {
+                                            menuOpen = false
+                                            sectionName = DownloadsSection.Library.name
+                                            selecting = true
+                                            selectedIds = emptySet()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
             )
         }
 
-        if (!showingTripReady) {
+        val finishWithinItem: LazyListScope.() -> Unit = {
             item(key = "finish-within") {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -647,14 +734,16 @@ internal fun DownloadsScreenContent(
                 }
             }
         }
-
-        if (extras != null && selectingNow && selectedNow.isNotEmpty()) {
-            item(key = "selection-bar") {
-                SelectionBar(count = selectedNow.size, onMove = { moveRequest = MoveRequest.MoveItems(selectedNow) })
+        val selectionBarItem: LazyListScope.() -> Unit = {
+            if (extras != null && selectingNow && selectedNow.isNotEmpty()) {
+                item(key = "selection-bar") {
+                    SelectionBar(count = selectedNow.size, onMove = { moveRequest = MoveRequest.MoveItems(selectedNow) })
+                }
             }
         }
 
         if (tripController != null && selectedShowId == null) {
+            selectionBarItem()
             tripReadyContent(
                 state = tripController,
                 onOpenShow = { showId, title ->
@@ -673,101 +762,168 @@ internal fun DownloadsScreenContent(
                 onResumeDownload = tripDeps.resumeDownload,
             )
         } else if (selectedShowId == null) {
+            // Above the parts: what is true whichever part is shown.
             if (extras != null) {
-                item(key = "storage-summary") {
-                    DownloadStorageSummary(
-                        state = folderStateNow,
-                        autoLimitGb = storageLimitNow,
-                        onManageLocations = openDownloadSettings,
-                        onChangeStorageLimit = autoDownloads?.let { controller ->
-                            { profile, limit -> controller.setStorageLimit(profile, limit) }
-                        },
-                        profileId = activeProfileId,
-                        totalLimitGb = totalStorageLimitNow,
-                        onChangeTotalStorageLimit = autoDownloads?.let { controller ->
-                            { profile, limit -> controller.setTotalStorageLimit(profile, limit) }
-                        },
-                    )
-                }
-            }
-            if (holdState.travel.enabled) {
-                item(key = "travel-state") {
-                    TravelModeStatusBanner(holdState.travel)
-                }
+                item(key = "storage-line") { DownloadStorageLine(folderStateNow) }
             }
             holdState.holdReason?.takeUnless { it == LimitedConnectionReason.Travel }?.let { reason ->
                 item(key = "connection-hold") {
                     ConnectionHoldLine(reason = reason, onDownloadAnyway = connectionHold::downloadAnyway)
                 }
             }
-            if (polite.yielding && (holdState.holdReason == null || holdState.holdReason == LimitedConnectionReason.Travel) && anyDownloading) {
-                item(key = "yielding") {
-                    Text(
-                        text = stringResource(Res.string.downloads_yielding_line),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
-                            .semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            uiState.storeProblem?.let { problem ->
+                item(key = "store-problem") {
+                    StoreProblemBanner(
+                        problem = problem,
+                        onOpenDownloadsFolder = {
+                            if (!openDownloadsFolder()) NuvioToastController.show(openDownloadsDirectoryFailedText)
+                        },
                     )
                 }
             }
-            speedLimitBytes?.let { limit ->
-                item(key = "speed-limit") {
-                    SpeedLimitLine(
-                        megabytesPerSecond = (limit / 1_000_000L).toInt().coerceAtLeast(1),
-                        onChange = openDownloadSettings,
+            if (folderStateNow.unreachable.isNotEmpty()) {
+                item(key = "location-banner") { LocationBanner(folderStateNow.unreachable) }
+            }
+            item(key = "section-tabs") {
+                DownloadsSectionTabs(
+                    sections = sections,
+                    selected = sectionNow,
+                    counts = sectionCounts,
+                    onSelect = { section ->
+                        sectionName = section.name
+                        if (section != DownloadsSection.Library) {
+                            selecting = false
+                            selectedIds = emptySet()
+                        }
+                    },
+                )
+            }
+            // Below the parts, so that what comes and goes moves the list and never the header or the parts.
+            selectionBarItem()
+            if (holdState.travel.enabled) {
+                item(key = "travel-state") {
+                    TravelModeStatusBanner(holdState.travel)
+                }
+            }
+            when (sectionNow) {
+                DownloadsSection.Downloading -> {
+                    if (polite.yielding && (holdState.holdReason == null || holdState.holdReason == LimitedConnectionReason.Travel) && anyDownloading) {
+                        item(key = "yielding") {
+                            Text(
+                                text = stringResource(Res.string.downloads_yielding_line),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    speedLimitBytes?.let { limit ->
+                        item(key = "speed-limit") {
+                            SpeedLimitLine(
+                                megabytesPerSecond = (limit / 1_000_000L).toInt().coerceAtLeast(1),
+                                onChange = openDownloadSettings,
+                            )
+                        }
+                    }
+                    batchRunSummaries(
+                        runs = batchRuns,
+                        onChooseAnotherSource = onChooseAnotherSource,
+                        onDismiss = { key -> BatchRunSummaries.dismiss(batchRunProfileId, key) },
+                    )
+                    downloadsActiveContent(
+                        activeItems = uiState.activeItems,
+                        goodCopies = completedFits.goodCopies,
+                        clock = clock,
+                        watchStatusOf = watchStatusOf,
+                        onChooseAnotherSource = onChooseAnotherSource,
+                        onOpenDetails = onOpenDetails,
+                        onOpenDownload = onOpenDownload,
+                        onDeleteDownload = deleteDownload,
+                        episodeLinks = episodeLinks,
+                        onCheckAgain = checkAgain,
+                        posterPatternOverride = posterPatternOverride,
+                    )
+                    if (uiState.activeItems.isEmpty() && batchRuns.isEmpty()) {
+                        item(key = "downloading-empty") {
+                            SectionEmptyText(stringResource(Res.string.downloads_downloading_empty))
+                        }
+                    }
+                }
+                DownloadsSection.Library -> {
+                    finishWithinItem()
+                    downloadsLibraryContent(
+                        uiState = uiState,
+                        completed = completedFits,
+                        unknown = completedUnknown,
+                        clock = clock,
+                        watchStatusOf = watchStatusOf,
+                        onChooseAnotherSource = onChooseAnotherSource,
+                        onOpenDetails = onOpenDetails,
+                        showSeasonHint = showSeasonHint,
+                        onBrowse = onBrowse,
+                        onOpenDownload = onOpenDownload,
+                        onOpenShow = openShow,
+                        onDeleteDownload = deleteDownload,
+                        onCheckAgain = checkAgain,
+                        posterPatternOverride = posterPatternOverride,
                     )
                 }
-            }
-            if (showAutoDownloads) {
-                item {
-                    val goToShow = onOpenShowDetails?.let { open ->
-                        { rule: AutoDownloadRule -> open(rule.parentMetaType, rule.parentMetaId, rule.title) }
+                DownloadsSection.AutoDownload -> {
+                    if (extras != null) {
+                        item(key = "storage-summary") {
+                            DownloadStorageSummary(
+                                state = folderStateNow,
+                                autoLimitGb = storageLimitNow,
+                                onManageLocations = openDownloadSettings,
+                                onChangeStorageLimit = autoDownloads?.let { controller ->
+                                    { profile, limit -> controller.setStorageLimit(profile, limit) }
+                                },
+                                profileId = activeProfileId,
+                                totalLimitGb = totalStorageLimitNow,
+                                onChangeTotalStorageLimit = autoDownloads?.let { controller ->
+                                    { profile, limit -> controller.setTotalStorageLimit(profile, limit) }
+                                },
+                                showHeadline = false,
+                            )
+                        }
                     }
-                    if (autoDownloads != null) {
-                        AutoDownloadSection(controller = autoDownloads, onGoToShow = goToShow)
-                    } else {
-                        AutoDownloadSection(onGoToShow = goToShow)
+                    if (showAutoDownloads) {
+                        item(key = "auto-rules") {
+                            val goToShow = onOpenShowDetails?.let { open ->
+                                { rule: AutoDownloadRule -> open(rule.parentMetaType, rule.parentMetaId, rule.title) }
+                            }
+                            if (autoDownloads != null) {
+                                AutoDownloadSection(controller = autoDownloads, onGoToShow = goToShow, part = AutoDownloadSectionPart.Rules)
+                            } else {
+                                AutoDownloadSection(onGoToShow = goToShow, part = AutoDownloadSectionPart.Rules)
+                            }
+                        }
+                        if (surpriseMe != null) {
+                            item(key = "surprise-me") {
+                                SurpriseMeSection(
+                                    controller = surpriseMe,
+                                    autoDownloads = autoDownloads ?: AutoDownloads,
+                                    profileId = activeProfileId,
+                                    onOpenDownload = onOpenDownload,
+                                )
+                            }
+                        }
                     }
                 }
-                if (surpriseMe != null) {
-                    item(key = "surprise-me") {
-                        SurpriseMeSection(
-                            controller = surpriseMe,
-                            autoDownloads = autoDownloads ?: AutoDownloads,
-                            profileId = activeProfileId,
-                            onOpenDownload = onOpenDownload,
-                        )
+                DownloadsSection.RecentlyDeleted -> {
+                    item(key = "recently-deleted") {
+                        if (autoDownloads != null) {
+                            AutoDownloadSection(controller = autoDownloads, part = AutoDownloadSectionPart.RecentlyDeleted)
+                        } else {
+                            AutoDownloadSection(part = AutoDownloadSectionPart.RecentlyDeleted)
+                        }
                     }
                 }
             }
-            batchRunSummaries(
-                runs = batchRuns,
-                onChooseAnotherSource = onChooseAnotherSource,
-                onDismiss = { key -> BatchRunSummaries.dismiss(batchRunProfileId, key) },
-            )
-            downloadsRootContent(
-                uiState = uiState,
-                completed = completedFits,
-                unknown = completedUnknown,
-                clock = clock,
-                watchStatusOf = watchStatusOf,
-                onChooseAnotherSource = onChooseAnotherSource,
-                onOpenDetails = onOpenDetails,
-                onOpenDownloadsFolder = {
-                    if (!openDownloadsFolder()) NuvioToastController.show(openDownloadsDirectoryFailedText)
-                },
-                showSeasonHint = showSeasonHint,
-                onBrowse = onBrowse,
-                onOpenDownload = onOpenDownload,
-                onOpenShow = openShow,
-                onDeleteDownload = deleteDownload,
-                episodeLinks = episodeLinks,
-                unreachable = folderStateNow.unreachable,
-                onCheckAgain = checkAgain,
-                posterPatternOverride = posterPatternOverride,
-            )
         } else {
+            if (!showingTripReady) finishWithinItem()
+            selectionBarItem()
             val goodCopies = completedRoot.goodCopies
             downloadsShowContent(
                 showId = selectedShowId.orEmpty(),
@@ -915,6 +1071,73 @@ private val NoStorageLimit = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null
 
 private val NoScheduledRemovals = kotlinx.coroutines.flow.MutableStateFlow(emptyList<AutoDownloadRemoval>())
 
+private val NoRecentlyDeleted = kotlinx.coroutines.flow.MutableStateFlow(emptyList<AutoDownloadDeleted>())
+
+/** The parts of the Downloads screen. One of them is on screen at a time, chosen above the list. */
+internal enum class DownloadsSection { Downloading, Library, AutoDownload, RecentlyDeleted }
+
+/** The test tag of the control that shows a part of the Downloads screen: this and the name of the part. */
+internal const val DownloadsSectionTagPrefix = "downloads-section-"
+
+/** The test tag of the button that opens the menu of less used actions of the Downloads screen. */
+internal const val DownloadsMenuTag = "downloads-menu"
+
+/** The test tag of the Travel mode control of the Downloads screen. */
+internal const val DownloadsTravelModeTag = "downloads-travel-mode"
+
+private val DownloadsSection.title: StringResource
+    get() = when (this) {
+        DownloadsSection.Downloading -> Res.string.downloads_tab_downloading
+        DownloadsSection.Library -> Res.string.downloads_tab_library
+        DownloadsSection.AutoDownload -> Res.string.downloads_auto_section_title
+        DownloadsSection.RecentlyDeleted -> Res.string.downloads_auto_recent_heading
+    }
+
+/** Drawn and read out when [drawn]; otherwise only takes its room, so what holds it keeps its size. */
+private fun Modifier.drawnWhen(drawn: Boolean): Modifier =
+    if (drawn) this else alpha(0f).clearAndSetSemantics {}
+
+/** The parts of the screen as a row of chips, the shown one selected, each with how much is in it. */
+@Composable
+private fun DownloadsSectionTabs(
+    sections: List<DownloadsSection>,
+    selected: DownloadsSection,
+    counts: Map<DownloadsSection, Int>,
+    onSelect: (DownloadsSection) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        sections.forEach { section ->
+            val name = stringResource(section.title)
+            val count = counts[section] ?: 0
+            Chip(
+                label = if (count > 0) stringResource(Res.string.downloads_tab_with_count, name, count) else name,
+                selected = section == selected,
+                onClick = { onSelect(section) },
+                modifier = Modifier.testTag(DownloadsSectionTagPrefix + section.name).semantics { role = Role.Tab },
+            )
+        }
+    }
+}
+
+/** What a part of the screen says when there is nothing in it. */
+@Composable
+private fun SectionEmptyText(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 24.dp),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** The time and network state that the rows work out their status from. */
 private data class RowClock(
     val nowEpochMs: State<Long>,
@@ -1034,37 +1257,20 @@ private class CompletedGroups(
     }
 }
 
-private fun LazyListScope.downloadsRootContent(
-    uiState: DownloadsUiState,
-    completed: CompletedGroups,
-    unknown: CompletedGroups?,
+/** What is not downloaded yet: running, paused, waiting and failed, with what can be done to all of them. */
+private fun LazyListScope.downloadsActiveContent(
+    activeItems: List<DownloadItem>,
+    goodCopies: Set<String>,
     clock: RowClock,
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     onChooseAnotherSource: ((DownloadItem) -> Unit)?,
     onOpenDetails: ((DownloadItem) -> Unit)?,
-    onOpenDownloadsFolder: () -> Unit,
-    showSeasonHint: Boolean,
-    onBrowse: (() -> Unit)?,
     onOpenDownload: (DownloadItem) -> Unit,
-    onOpenShow: (showId: String, title: String) -> Unit,
     onDeleteDownload: (String) -> Unit,
     episodeLinks: DownloadEpisodeLinks?,
-    unreachable: List<DownloadLocationInfo> = emptyList(),
     onCheckAgain: ((DownloadItem) -> Unit)?,
     posterPatternOverride: String? = null,
 ) {
-    uiState.storeProblem?.let { problem ->
-        item(key = "store-problem") {
-            StoreProblemBanner(problem = problem, onOpenDownloadsFolder = onOpenDownloadsFolder)
-        }
-    }
-    if (unreachable.isNotEmpty()) {
-        item(key = "location-banner") { LocationBanner(unreachable) }
-    }
-
-    val activeItems = uiState.activeItems
-    val goodCopies = completed.goodCopies
-
     if (activeItems.isNotEmpty()) {
         item(key = "active-heading") {
             val hasDownloading = activeItems.any { it.status == DownloadStatus.Downloading }
@@ -1120,7 +1326,25 @@ private fun LazyListScope.downloadsRootContent(
             )
         }
     }
+}
 
+/** What is downloaded, by movie and by show, and the files in the download folders that no download owns. */
+private fun LazyListScope.downloadsLibraryContent(
+    uiState: DownloadsUiState,
+    completed: CompletedGroups,
+    unknown: CompletedGroups?,
+    clock: RowClock,
+    watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
+    onChooseAnotherSource: ((DownloadItem) -> Unit)?,
+    onOpenDetails: ((DownloadItem) -> Unit)?,
+    showSeasonHint: Boolean,
+    onBrowse: (() -> Unit)?,
+    onOpenDownload: (DownloadItem) -> Unit,
+    onOpenShow: (showId: String, title: String) -> Unit,
+    onDeleteDownload: (String) -> Unit,
+    onCheckAgain: ((DownloadItem) -> Unit)?,
+    posterPatternOverride: String? = null,
+) {
     val groups = listOfNotNull(completed, unknown)
     groups.forEachIndexed { index, group ->
         completedDownloadsContent(
@@ -1165,6 +1389,10 @@ private fun LazyListScope.downloadsRootContent(
     if (uiState.items.isEmpty() && uiState.unrecognisedFiles.isEmpty() && uiState.storeProblem == null) {
         item {
             EmptyDownloads(showSeasonHint = showSeasonHint, onBrowse = onBrowse)
+        }
+    } else if (uiState.items.isNotEmpty() && uiState.completedItems.isEmpty() && uiState.unrecognisedFiles.isEmpty() && !clock.finishEnabled) {
+        item(key = "library-empty") {
+            SectionEmptyText(stringResource(Res.string.downloads_library_empty))
         }
     }
 }
@@ -2186,11 +2414,13 @@ internal fun TravelModeStatusBanner(travel: TravelState) {
         Text(
             text = stringResource(Res.string.travel_status, (travel.capBytesPerSecond / 1000).toInt()),
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (travel.remembered) {
             Text(
                 text = stringResource(Res.string.travel_network_remembered),
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

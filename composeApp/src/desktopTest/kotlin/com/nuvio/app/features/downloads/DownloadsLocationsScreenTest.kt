@@ -164,6 +164,7 @@ class DownloadsLocationsScreenTest {
         show(movieIn(null, "one"), movieIn(null, "two"))
         compose.waitForIdle()
 
+        compose.openDownloadsMenu()
         compose.onNodeWithText(text(Res.string.downloads_select)).performClick()
         compose.onNode(hasContentDescription(text(Res.string.downloads_select_description, "Film one"))).performClick()
         compose.onNode(hasContentDescription(text(Res.string.downloads_select_description, "Film two"))).performClick()

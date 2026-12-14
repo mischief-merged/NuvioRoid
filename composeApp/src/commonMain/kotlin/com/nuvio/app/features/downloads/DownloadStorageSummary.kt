@@ -62,22 +62,24 @@ internal fun DownloadStorageSummary(
     profileId: Int = 0,
     totalLimitGb: Int? = null,
     onChangeTotalStorageLimit: ((profileId: Int, limitGb: Int?) -> Unit)? = null,
+    /** Whether the line with what is used and free is in the card. False where [DownloadStorageLine] already says it. */
+    showHeadline: Boolean = true,
 ) {
+    if (
+        !showHeadline && !storageLimitsShown(
+            state = state,
+            autoLimitGb = autoLimitGb,
+            canChangeAutoLimit = onChangeStorageLimit != null,
+            totalLimitGb = totalLimitGb,
+            canChangeTotalLimit = onChangeTotalStorageLimit != null,
+        )
+    ) {
+        return
+    }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var pickerProfileId by rememberSaveable { mutableStateOf<Int?>(null) }
     var totalPickerProfileId by rememberSaveable { mutableStateOf<Int?>(null) }
     val used = state.totalUsedBytes
-    val free = state.totalFreeBytes
-    val headline = when {
-        !state.usageMeasured -> stringResource(Res.string.downloads_storage_measuring)
-        free != null -> stringResource(Res.string.downloads_storage_summary, formatBytes(used), formatBytes(free))
-        else -> stringResource(Res.string.downloads_storage_summary_no_free, formatBytes(used))
-    }
-    val spoken = when {
-        !state.usageMeasured -> headline
-        free != null -> stringResource(Res.string.downloads_storage_summary_spoken, spokenBytes(used), spokenBytes(free))
-        else -> stringResource(Res.string.downloads_storage_summary_spoken_no_free, spokenBytes(used))
-    }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         shape = MaterialTheme.shapes.medium,
@@ -87,12 +89,7 @@ internal fun DownloadStorageSummary(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // One item for a screen reader, with the units spoken out.
-            Text(
-                text = headline,
-                modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = spoken },
-                style = MaterialTheme.typography.titleSmall,
-            )
+            if (showHeadline) StorageHeadline(state)
             if ((totalLimitGb != null && totalLimitGb > 0) || onChangeTotalStorageLimit != null) {
                 val totalLimitBytes = totalLimitGb?.takeIf { it > 0 }?.times(BytesPerGigabyte)
                 if (totalLimitBytes != null) {
@@ -220,6 +217,57 @@ internal fun DownloadStorageSummary(
         )
     }
 }
+
+/** How much the downloads take on disk and how much room is left, as one readable line. */
+@Composable
+private fun StorageHeadline(
+    state: DownloadFolderState,
+    modifier: Modifier = Modifier,
+    color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
+) {
+    val used = state.totalUsedBytes
+    val free = state.totalFreeBytes
+    val headline = when {
+        !state.usageMeasured -> stringResource(Res.string.downloads_storage_measuring)
+        free != null -> stringResource(Res.string.downloads_storage_summary, formatBytes(used), formatBytes(free))
+        else -> stringResource(Res.string.downloads_storage_summary_no_free, formatBytes(used))
+    }
+    val spoken = when {
+        !state.usageMeasured -> headline
+        free != null -> stringResource(Res.string.downloads_storage_summary_spoken, spokenBytes(used), spokenBytes(free))
+        else -> stringResource(Res.string.downloads_storage_summary_spoken_no_free, spokenBytes(used))
+    }
+    // One item for a screen reader, with the units spoken out.
+    Text(
+        text = headline,
+        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = spoken },
+        style = MaterialTheme.typography.titleSmall,
+        color = color,
+    )
+}
+
+/** The storage line on its own, for the top of the Downloads screen. The limits are in [DownloadStorageSummary]. */
+@Composable
+internal fun DownloadStorageLine(state: DownloadFolderState, modifier: Modifier = Modifier) {
+    // Outside the summary card there is no surface to give the text its colour.
+    StorageHeadline(
+        state = state,
+        modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** Whether [DownloadStorageSummary] has anything to show besides its headline: a limit, a way to set one, or several locations. */
+internal fun storageLimitsShown(
+    state: DownloadFolderState,
+    autoLimitGb: Int?,
+    canChangeAutoLimit: Boolean,
+    totalLimitGb: Int?,
+    canChangeTotalLimit: Boolean,
+): Boolean =
+    (totalLimitGb != null && totalLimitGb > 0) || canChangeTotalLimit ||
+        (autoLimitGb != null && autoLimitGb > 0) || canChangeAutoLimit ||
+        state.inUse.size > 1
 
 @Composable
 private fun StorageLimitLine(

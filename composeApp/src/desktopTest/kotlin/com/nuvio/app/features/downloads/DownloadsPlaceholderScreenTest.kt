@@ -121,8 +121,13 @@ class DownloadsPlaceholderScreenTest {
     fun a_marked_row_is_not_shown_as_downloaded_or_playable() {
         show(stored("a", marked), stored("b", ""","verifiedBy":"Size","framesCheck":"Passed""""))
 
+        // The marked one is with what is not downloaded, and has no play button.
         compose.onNodeWithText(text(Res.string.downloads_section_active)).assertIsDisplayed()
-        // The good one is the only movie; the marked one has no play button.
+        compose.onNodeWithText(text(Res.string.downloads_section_movies)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_play_description, "Film a")).assertDoesNotExist()
+        // The good one is the only movie of the library.
+        compose.openDownloadsSection(DownloadsSection.Library)
+        compose.onNodeWithText(text(Res.string.downloads_section_active)).assertDoesNotExist()
         compose.onNodeWithText(text(Res.string.downloads_section_movies)).assertIsDisplayed()
         compose.onNodeWithContentDescription(text(Res.string.downloads_play_description, "Film b")).assertIsDisplayed()
         compose.onNodeWithContentDescription(text(Res.string.downloads_play_description, "Film a")).assertDoesNotExist()
