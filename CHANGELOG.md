@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Changed
 
+- Brought up to date with upstream 0.1.42-alpha: built-in Usenet, ClearKey streams, the still-watching prompt, next-episode card dismiss, add-on reordering, and upstream's start-up, window and player fixes (#213) ([#213](https://github.com/mischief-merged/NuvioRoid/pull/213)).
 - Player controls no longer redraw with the playhead, and posters and episode cards load at the size they are shown (#124) ([#173](https://github.com/mischief-merged/NuvioRoid/pull/173)).
 
 ### Fixed
