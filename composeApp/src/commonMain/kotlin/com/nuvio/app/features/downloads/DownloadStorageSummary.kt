@@ -220,7 +220,11 @@ internal fun DownloadStorageSummary(
 
 /** How much the downloads take on disk and how much room is left, as one readable line. */
 @Composable
-private fun StorageHeadline(state: DownloadFolderState, modifier: Modifier = Modifier) {
+private fun StorageHeadline(
+    state: DownloadFolderState,
+    modifier: Modifier = Modifier,
+    color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
+) {
     val used = state.totalUsedBytes
     val free = state.totalFreeBytes
     val headline = when {
@@ -238,15 +242,18 @@ private fun StorageHeadline(state: DownloadFolderState, modifier: Modifier = Mod
         text = headline,
         modifier = modifier.semantics(mergeDescendants = true) { contentDescription = spoken },
         style = MaterialTheme.typography.titleSmall,
+        color = color,
     )
 }
 
 /** The storage line on its own, for the top of the Downloads screen. The limits are in [DownloadStorageSummary]. */
 @Composable
 internal fun DownloadStorageLine(state: DownloadFolderState, modifier: Modifier = Modifier) {
+    // Outside the summary card there is no surface to give the text its colour.
     StorageHeadline(
         state = state,
         modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
