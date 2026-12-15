@@ -42,6 +42,12 @@ import nuvio.composeapp.generated.resources.downloads_episodes
 import nuvio.composeapp.generated.resources.downloads_play_description
 import nuvio.composeapp.generated.resources.downloads_section_movies
 import nuvio.composeapp.generated.resources.downloads_section_shows
+import nuvio.composeapp.generated.resources.cw_action_go_to_details
+import nuvio.composeapp.generated.resources.downloads_play_next_episode
+import nuvio.composeapp.generated.resources.downloads_play_next_episode_description
+import nuvio.composeapp.generated.resources.downloads_row_more_description
+import nuvio.composeapp.generated.resources.downloads_section_active
+import nuvio.composeapp.generated.resources.downloads_failed_count
 import nuvio.composeapp.generated.resources.downloads_select
 import nuvio.composeapp.generated.resources.downloads_select_description
 import nuvio.composeapp.generated.resources.downloads_select_done
@@ -112,7 +118,11 @@ class DownloadsLibraryGridTest {
             """"sourceUrl":"https://example.com/$id.mkv","fileName":"$id.mkv","status":"Completed","createdAtEpochMs":1,""" +
             """"updatedAtEpochMs":1,"localFileUri":"file:/$id.mkv","downloadedBytes":100,"totalBytes":100,"verifiedBy":"Size"}"""
 
-    private fun show(vararg items: String) {
+    private fun show(
+        vararg items: String,
+        store: LibraryViewStore? = null,
+        onOpenShowDetails: ((type: String, id: String, title: String) -> Unit)? = null,
+    ) {
         backend.payload = """{"items":[${items.joinToString(",")}]}"""
         compose.setContent {
             NuvioTheme {
@@ -125,6 +135,8 @@ class DownloadsLibraryGridTest {
                     folders = NoDownloadFolders,
                     connectionHold = connection,
                     rememberDeletion = { rememberedDeletions += it.id },
+                    libraryViewStore = store,
+                    onOpenShowDetails = onOpenShowDetails,
                 )
             }
         }
@@ -387,5 +399,112 @@ class DownloadsLibraryGridTest {
         compose.onNodeWithText(text(Res.string.action_play)).assertDoesNotExist()
         compose.onNodeWithText(text(Res.string.action_delete)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_cover_show_in_list)).assertIsDisplayed()
+    }
+
+    @Test
+    fun the_chosen_layout_is_saved_where_the_screen_keeps_it() {
+        val saved = mutableListOf<String>()
+        show(movie("m1", "Film one"), store = LibraryViewStore(load = { null }, save = { saved += it }))
+
+        compose.libraryViewControl(DownloadsLibraryView.Covers).assertIsSelected()
+        compose.libraryViewControl(DownloadsLibraryView.List).performClick()
+        compose.waitForIdle()
+        compose.libraryViewControl(DownloadsLibraryView.Covers).performClick()
+        compose.waitForIdle()
+
+        assertEquals(listOf("List", "Covers"), saved)
+    }
+
+    @Test
+    fun the_screen_opens_in_the_layout_that_was_kept() {
+        show(movie("m1", "Film one"), store = LibraryViewStore(load = { "List" }, save = {}))
+
+        compose.libraryViewControl(DownloadsLibraryView.List).assertIsSelected()
+        compose.libraryViewControl(DownloadsLibraryView.Covers).assertIsNotSelected()
+        compose.onAllNodes(tagStartsWith(DownloadsMovieCoverTagPrefix)).assertCountEquals(0)
+    }
+
+    @Test
+    fun a_kept_name_that_is_no_layout_opens_the_covers() {
+        show(movie("m1", "Film one"), store = LibraryViewStore(load = { "Shelves" }, save = {}))
+
+        compose.libraryViewControl(DownloadsLibraryView.Covers).assertIsSelected()
+    }
+
+    @Test
+    fun a_show_cover_menu_plays_the_next_episode_and_goes_to_the_show_page() {
+        val pages = mutableListOf<Triple<String, String, String>>()
+        show(episode("e2", 2), episode("e1", 1), onOpenShowDetails = { type, id, title -> pages += Triple(type, id, title) })
+
+        openCoverMenu(compose.showCover("ttshow"))
+        compose.onNodeWithText(text(Res.string.downloads_play_next_episode)).assert(isButton()).performClick()
+        compose.waitForIdle()
+        // The first episode not watched, in the order of the show.
+        assertEquals(listOf("e1"), opened)
+
+        openCoverMenu(compose.showCover("ttshow"))
+        compose.onNodeWithText(text(Res.string.cw_action_go_to_details)).assert(isButton()).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Triple("series", "ttshow", "Pantheon")), pages)
+    }
+
+    @Test
+    fun a_show_row_menu_offers_more_than_moving() {
+        val pages = mutableListOf<String>()
+        show(episode("e1", 1), episode("e2", 2), onOpenShowDetails = { _, id, _ -> pages += id })
+        compose.showLibraryAsList()
+
+        compose.openDownloadRowMenu(text(Res.string.downloads_row_more_description, "Pantheon"))
+        compose.onNode(hasContentDescription(text(Res.string.downloads_play_next_episode_description, "Pantheon")))
+            .assert(isButton())
+            .assertTextEquals(text(Res.string.downloads_play_next_episode))
+            .performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("e1"), opened)
+
+        compose.openDownloadRowMenu(text(Res.string.downloads_row_more_description, "Pantheon"))
+        compose.onNodeWithText(text(Res.string.cw_action_go_to_details)).assert(isButton()).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("ttshow"), pages)
+    }
+
+    @Test
+    fun a_show_row_has_no_menu_where_it_offers_nothing() {
+        // Its only episode has no file to play, the screen opens no show page and there are no folders to move to.
+        show(episode("e1", 1).replace("\"localFileUri\":\"file:/e1.mkv\",", ""))
+        compose.showLibraryAsList()
+
+        compose.onAllNodes(hasContentDescription(text(Res.string.downloads_row_more_description, "Pantheon"))).assertCountEquals(0)
+    }
+
+    @Test
+    fun failed_downloads_are_a_group_of_their_own_under_what_is_still_on_its_way() {
+        show(
+            """{"id":"f1","contentType":"movie","parentMetaType":"movie","videoId":"ttf1","parentMetaId":"ttf1","title":"Broken film",""" +
+                """"streamTitle":"1080p","providerName":"Addon","sourceUrl":"https://example.com/f1.mkv","fileName":"f1.mkv",""" +
+                """"status":"Failed","errorMessage":"The download stopped","createdAtEpochMs":1,"updatedAtEpochMs":1}""",
+            """{"id":"p1","contentType":"movie","parentMetaType":"movie","videoId":"ttp1","parentMetaId":"ttp1","title":"Waiting film",""" +
+                """"streamTitle":"1080p","providerName":"Addon","sourceUrl":"https://example.com/p1.mkv","fileName":"p1.mkv",""" +
+                """"status":"Paused","downloadedBytes":10,"totalBytes":100,"createdAtEpochMs":2,"updatedAtEpochMs":2}""",
+        )
+        compose.openDownloadsSection(DownloadsSection.Downloading)
+
+        fun top(node: androidx.compose.ui.test.SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot.top
+        val inProgress = compose.onNode(
+            androidx.compose.ui.test.hasText(text(Res.string.downloads_section_active)) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),
+        )
+        val failedHeading = compose.onNode(
+            androidx.compose.ui.test.hasText(text(Res.plurals.downloads_failed_count, 1)) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),
+        )
+        inProgress.assertIsDisplayed()
+        failedHeading.assertIsDisplayed()
+        val waiting = compose.onNodeWithText("Waiting film")
+        val broken = compose.onNodeWithText("Broken film")
+        // In progress, then the waiting download, then the failed heading, then the failed download.
+        val order = listOf(top(inProgress), top(waiting), top(failedHeading), top(broken))
+        assertEquals(order.sorted(), order)
+        assertEquals(4, order.toSet().size)
     }
 }

@@ -3325,6 +3325,8 @@
     <string name="downloads_unit_gigabytes">gigabytes</string>
     <string name="downloads_unit_terabytes">terabytes</string>
     <string name="downloads_row_more_description">More for %1$s</string>
+    <string name="downloads_play_next_episode">Play next episode</string>
+    <string name="downloads_play_next_episode_description">Play the next episode of %1$s</string>
     <string name="downloads_cover_episodes_size">%1$s • %2$s</string>
     <string name="download_folder_problem_move_in_progress">A move is in progress in another window.</string>
     <string name="download_folder_problem_previous_move">Finish the previous move first. See Leftover copies under Storage locations in Settings.</string>

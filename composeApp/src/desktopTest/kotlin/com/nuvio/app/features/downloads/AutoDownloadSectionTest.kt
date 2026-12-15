@@ -61,6 +61,7 @@ import nuvio.composeapp.generated.resources.downloads_auto_checking_toast
 import nuvio.composeapp.generated.resources.downloads_auto_keep_option
 import nuvio.composeapp.generated.resources.downloads_auto_rule_summary
 import nuvio.composeapp.generated.resources.downloads_auto_section_title
+import nuvio.composeapp.generated.resources.downloads_section_shows
 import nuvio.composeapp.generated.resources.downloads_auto_status_checking
 import nuvio.composeapp.generated.resources.downloads_auto_status_could_not_check
 import nuvio.composeapp.generated.resources.downloads_auto_status_downloading
@@ -175,6 +176,20 @@ class AutoDownloadSectionTest {
             text(nuvio.composeapp.generated.resources.Res.string.downloads_auto_scope_next), 5)
         // The show is one line of the row; what the rule keeps and its status are the line under it.
         compose.onNode(hasText("Show") and hasText(ruleLine(count))).assertIsDisplayed()
+    }
+
+    @Test
+    fun under_the_screens_own_auto_download_control_the_heading_names_the_shows() {
+        controller.rules.value = listOf(rule)
+        show(part = AutoDownloadSectionPart.Rules)
+
+        compose.onNode(
+            hasText(text(Res.string.downloads_section_shows)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText(text(Res.string.downloads_auto_section_title)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),
+        ).assertDoesNotExist()
+        compose.onNode(hasText("Show") and hasText(ruleLine(keptParts()))).assertIsDisplayed()
     }
 
     @Test
@@ -517,7 +532,7 @@ class AutoDownloadSectionTest {
 
     private val wentToShow = mutableListOf<String>()
 
-    private fun show(withGoToShow: Boolean = true) {
+    private fun show(withGoToShow: Boolean = true, part: AutoDownloadSectionPart = AutoDownloadSectionPart.All) {
         compose.setContent {
             NuvioTheme {
                 AutoDownloadSection(
@@ -526,6 +541,7 @@ class AutoDownloadSectionTest {
                     downloads = downloads,
                     nowEpochMs = { shownNow },
                     onGoToShow = if (withGoToShow) ({ wentToShow += it.parentMetaId }) else null,
+                    part = part,
                 )
             }
         }

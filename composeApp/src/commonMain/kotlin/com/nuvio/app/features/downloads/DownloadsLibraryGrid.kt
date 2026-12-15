@@ -63,6 +63,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_delete
 import nuvio.composeapp.generated.resources.action_play
 import nuvio.composeapp.generated.resources.cw_action_go_to_details
+import nuvio.composeapp.generated.resources.downloads_play_next_episode
 import nuvio.composeapp.generated.resources.downloads_auto_keep
 import nuvio.composeapp.generated.resources.downloads_check_again
 import nuvio.composeapp.generated.resources.downloads_cover_attention_count
@@ -169,6 +170,7 @@ internal fun LazyListScope.downloadsLibraryCovers(
     onShowInList: () -> Unit,
     posterPatternOverride: String?,
     suffix: String,
+    onOpenShowPage: ((DownloadItem) -> Unit)? = null,
 ) {
     val perRow = columns.coerceAtLeast(1)
     if (completed.movies.isNotEmpty()) {
@@ -215,6 +217,8 @@ internal fun LazyListScope.downloadsLibraryCovers(
                         watchStatusOf = watchStatusOf,
                         onOpenShow = onOpenShow,
                         onShowInList = onShowInList,
+                        onOpenDownload = onOpenDownload,
+                        onOpenShowPage = onOpenShowPage,
                         posterPatternOverride = posterPatternOverride,
                         modifier = cell,
                     )
@@ -420,8 +424,11 @@ private fun ShowCover(
     onShowInList: () -> Unit,
     posterPatternOverride: String?,
     modifier: Modifier = Modifier,
+    onOpenDownload: (DownloadItem) -> Unit = {},
+    onOpenShowPage: ((DownloadItem) -> Unit)? = null,
 ) {
     val extras = clock.extras
+    val playNext = playableNextEpisode(episodes, clock, watchStatusOf)
     val calledOut = remember(episodes, clock) {
         episodes.map { it to coverState(it, clock) }.filter { (_, state) -> state.needsAttention }
     }
@@ -478,6 +485,18 @@ private fun ShowCover(
                 menuOpen = false
                 onOpenShow(cover.parentMetaId, cover.title)
             }
+            if (playNext != null) {
+                CoverMenuItem(stringResource(Res.string.downloads_play_next_episode)) {
+                    menuOpen = false
+                    onOpenDownload(playNext)
+                }
+            }
+            if (onOpenShowPage != null) {
+                CoverMenuItem(stringResource(Res.string.cw_action_go_to_details)) {
+                    menuOpen = false
+                    onOpenShowPage(cover)
+                }
+            }
             if (extras != null) {
                 CoverMenuItem(stringResource(Res.string.downloads_move_to)) {
                     menuOpen = false
@@ -490,6 +509,22 @@ private fun ShowCover(
             }
         }
     }
+}
+
+/**
+ * The episode "Play next episode" of a show plays: the first one not watched, or the first one when all
+ * are. Null where it cannot be played now: not the video, or on a drive that is not connected.
+ */
+internal fun playableNextEpisode(
+    episodes: List<DownloadItem>,
+    clock: RowClock,
+    watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
+): DownloadItem? {
+    val next = nextDownloadToWatch(episodes) { watchStatusOf(it).isWatched } ?: return null
+    if (next.isPlaceholder || !next.isPlayable) return null
+    val extras = clock.extras ?: return next
+    val availability = extras.folderState.location(extras.locationIdOf(next))?.availability ?: FolderAvailability.Available
+    return next.takeIf { availability == FolderAvailability.Available }
 }
 
 @Composable
