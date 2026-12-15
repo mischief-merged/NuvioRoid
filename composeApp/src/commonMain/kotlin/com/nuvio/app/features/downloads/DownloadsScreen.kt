@@ -150,8 +150,12 @@ fun DownloadsScreen(
         episodeLinks = episodeLinks,
         rechecks = DownloadRechecks.app,
         sourceSearches = SourceReplacements.progress,
+        libraryViewStore = LibraryViewStore(DownloadsLibraryViewStorage::load, DownloadsLibraryViewStorage::save),
     )
 }
+
+/** Reads and keeps the name of the chosen [DownloadsLibraryView]. */
+internal class LibraryViewStore(val load: () -> String?, val save: (String) -> Unit)
 
 @Composable
 internal fun DownloadsScreenContent(
@@ -198,6 +202,8 @@ internal fun DownloadsScreenContent(
     tripDeps: TripReadyDeps = TripReadyDeps(),
     finishDurations: suspend (List<DownloadItem>) -> Map<String, Long?> = { loadFinishDownloadDurations(it) },
     nowEpochMs: () -> Long = { DownloadsClock.nowEpochMs() },
+    /** Where the Covers or List choice is kept between launches. Null keeps it only while the screen is open. */
+    libraryViewStore: LibraryViewStore? = null,
 ) {
     val uiState by remember {
         DownloadsRepository.ensureLoadedForDisplay()
@@ -216,7 +222,16 @@ internal fun DownloadsScreenContent(
     }
     var finishMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
     // How the library is laid out, kept the way the "Finish within" choice beside it is.
-    var libraryViewName by rememberSaveable { mutableStateOf(DownloadsLibraryView.Covers.name) }
+    var libraryViewName by rememberSaveable {
+        mutableStateOf(
+            libraryViewStore?.load()?.takeIf { stored -> DownloadsLibraryView.entries.any { it.name == stored } }
+                ?: DownloadsLibraryView.Covers.name,
+        )
+    }
+    val chooseLibraryView: (DownloadsLibraryView) -> Unit = { view ->
+        libraryViewName = view.name
+        libraryViewStore?.save(view.name)
+    }
     var screenSize by remember { mutableStateOf(IntSize.Zero) }
     val coverColumnsNow = downloadsCoverColumns(screenSize)
     val finishEnabled = finishMinutes != null
@@ -464,6 +479,9 @@ internal fun DownloadsScreenContent(
     }
 
     val deleteDownload: (String) -> Unit = remember { { downloadPendingDeletionId = it } }
+    val openShowPage: ((DownloadItem) -> Unit)? = remember(onOpenShowDetails) {
+        onOpenShowDetails?.let { open -> { item: DownloadItem -> open(item.parentMetaType, item.parentMetaId, item.title) } }
+    }
     val openShow: (String, String) -> Unit = remember(onNavigateToShow) {
         { showId, title -> onNavigateToShow?.invoke(showId, title) ?: run { selectedShowId = showId } }
     }
@@ -739,7 +757,7 @@ internal fun DownloadsScreenContent(
                     if (withLibraryView) {
                         DownloadsLibraryViewSwitch(
                             view = libraryViewNow,
-                            onSelect = { libraryViewName = it.name },
+                            onSelect = chooseLibraryView,
                             enabled = !selectingNow,
                         )
                     }
@@ -870,7 +888,7 @@ internal fun DownloadsScreenContent(
                         completed = completedFits,
                         unknown = completedUnknown,
                         coverColumns = coverColumnsNow.takeIf { libraryViewNow == DownloadsLibraryView.Covers },
-                        onShowInList = { libraryViewName = DownloadsLibraryView.List.name },
+                        onShowInList = { chooseLibraryView(DownloadsLibraryView.List) },
                         clock = clock,
                         watchStatusOf = watchStatusOf,
                         onChooseAnotherSource = onChooseAnotherSource,
@@ -879,6 +897,7 @@ internal fun DownloadsScreenContent(
                         onBrowse = onBrowse,
                         onOpenDownload = onOpenDownload,
                         onOpenShow = openShow,
+                        onOpenShowPage = openShowPage,
                         onDeleteDownload = deleteDownload,
                         onCheckAgain = checkAgain,
                         posterPatternOverride = posterPatternOverride,
@@ -1282,10 +1301,28 @@ private fun LazyListScope.downloadsActiveContent(
     onCheckAgain: ((DownloadItem) -> Unit)?,
     posterPatternOverride: String? = null,
 ) {
-    if (activeItems.isNotEmpty()) {
+    // What is still on its way comes first under its own heading; what failed is a group of its own.
+    val running = activeItems.filter { it.status != DownloadStatus.Failed }
+    val failed = activeItems.filter { it.status == DownloadStatus.Failed }
+    val row: @Composable (DownloadItem) -> Unit = { item ->
+        DownloadRowEntry(
+            item = item,
+            clock = clock,
+            watchStatus = watchStatusOf(item),
+            onChooseAnotherSource = onChooseAnotherSource,
+            onOpenDetails = onOpenDetails,
+            onOpenDownload = onOpenDownload,
+            onDeleteDownload = onDeleteDownload,
+            episodeLinks = episodeLinks,
+            onCheckAgain = onCheckAgain,
+            newCopyReady = item.hasBadSource && item.logicalContentKey in goodCopies,
+            posterPatternOverride = posterPatternOverride,
+        )
+    }
+    if (running.isNotEmpty()) {
         item(key = "active-heading") {
-            val hasDownloading = activeItems.any { it.status == DownloadStatus.Downloading }
-            val hasResumablePaused = activeItems.any {
+            val hasDownloading = running.any { it.status == DownloadStatus.Downloading }
+            val hasResumablePaused = running.any {
                 it.status == DownloadStatus.Paused &&
                     !it.pausedByFolder &&
                     !it.pausedByConnection &&
@@ -1295,7 +1332,7 @@ private fun LazyListScope.downloadsActiveContent(
             SectionTitle(
                 title = stringResource(Res.string.downloads_section_active),
                 actionText = when {
-                    activeItems.size < 2 -> null
+                    running.size < 2 -> null
                     hasDownloading -> stringResource(Res.string.downloads_pause_all)
                     hasResumablePaused -> stringResource(Res.string.downloads_resume_all)
                     else -> null
@@ -1309,33 +1346,16 @@ private fun LazyListScope.downloadsActiveContent(
                 },
             )
         }
-        val failedCount = activeItems.count { it.status == DownloadStatus.Failed }
-        if (failedCount > 0) {
-            item(key = "failed-actions") {
-                FailedActions(
-                    failedCount = failedCount,
-                    retryableCount = activeItems.count { it.status == DownloadStatus.Failed && !it.needsAnotherSource },
-                )
-            }
-        }
-        items(
-            items = activeItems,
-            key = { it.id },
-        ) { item ->
-            DownloadRowEntry(
-                item = item,
-                clock = clock,
-                watchStatus = watchStatusOf(item),
-                onChooseAnotherSource = onChooseAnotherSource,
-                onOpenDetails = onOpenDetails,
-                onOpenDownload = onOpenDownload,
-                onDeleteDownload = onDeleteDownload,
-                episodeLinks = episodeLinks,
-                onCheckAgain = onCheckAgain,
-                newCopyReady = item.hasBadSource && item.logicalContentKey in goodCopies,
-                posterPatternOverride = posterPatternOverride,
+        items(items = running, key = { it.id }) { item -> row(item) }
+    }
+    if (failed.isNotEmpty()) {
+        item(key = "failed-actions") {
+            FailedActions(
+                failedCount = failed.size,
+                retryableCount = failed.count { !it.needsAnotherSource },
             )
         }
+        items(items = failed, key = { it.id }) { item -> row(item) }
     }
 }
 
@@ -1358,6 +1378,8 @@ private fun LazyListScope.downloadsLibraryContent(
     /** How many covers go side by side, or null where the downloads are shown as the rows of a list. */
     coverColumns: Int? = null,
     onShowInList: () -> Unit = {},
+    /** Opens the details page of the show of an episode. Null where the screen cannot: the menus do not offer it. */
+    onOpenShowPage: ((DownloadItem) -> Unit)? = null,
 ) {
     val groups = listOfNotNull(completed, unknown)
     groups.forEachIndexed { index, group ->
@@ -1366,7 +1388,7 @@ private fun LazyListScope.downloadsLibraryContent(
                 completed = group, columns = coverColumns, clock = clock, watchStatusOf = watchStatusOf,
                 onOpenDetails = onOpenDetails,
                 onOpenDownload = onOpenDownload, onOpenShow = onOpenShow, onDeleteDownload = onDeleteDownload,
-                onCheckAgain = onCheckAgain, onShowInList = onShowInList,
+                onCheckAgain = onCheckAgain, onShowInList = onShowInList, onOpenShowPage = onOpenShowPage,
                 posterPatternOverride = posterPatternOverride, suffix = index.toString(),
             )
         } else {
@@ -1375,7 +1397,7 @@ private fun LazyListScope.downloadsLibraryContent(
                 onChooseAnotherSource = onChooseAnotherSource, onOpenDetails = onOpenDetails,
                 onOpenDownload = onOpenDownload, onOpenShow = onOpenShow, onDeleteDownload = onDeleteDownload,
                 onCheckAgain = onCheckAgain, posterPatternOverride = posterPatternOverride,
-                suffix = index.toString(),
+                suffix = index.toString(), onOpenShowPage = onOpenShowPage,
             )
         }
     }
@@ -1433,6 +1455,7 @@ private fun LazyListScope.completedDownloadsContent(
     onCheckAgain: ((DownloadItem) -> Unit)?,
     posterPatternOverride: String?,
     suffix: String,
+    onOpenShowPage: ((DownloadItem) -> Unit)? = null,
 ) {
     val completedMovies = completed.movies
     val completedShows = completed.shows
@@ -1528,19 +1551,46 @@ private fun LazyListScope.completedDownloadsContent(
                     if (extras != null && extras.selecting) {
                         Checkbox(checked = showSelected, onCheckedChange = null)
                     } else {
-                        if (extras != null) {
+                        val playNext = playableNextEpisode(episodes, clock, watchStatusOf)
+                        if (playNext != null || onOpenShowPage != null || extras != null) {
+                            val playNextDescription = stringResource(Res.string.downloads_play_next_episode_description, item.title)
                             RowMenu(description = stringResource(Res.string.downloads_row_more_description, item.title)) { close ->
-                                MenuItem(
-                                    text = stringResource(Res.string.downloads_move_to),
-                                    modifier = Modifier.semantics {
-                                        role = Role.Button
-                                        contentDescription = moveShowDescription
-                                    },
-                                    onClick = {
-                                        close()
-                                        extras.onMove(episodeIds)
-                                    },
-                                )
+                                if (playNext != null) {
+                                    MenuItem(
+                                        text = stringResource(Res.string.downloads_play_next_episode),
+                                        modifier = Modifier.semantics {
+                                            role = Role.Button
+                                            contentDescription = playNextDescription
+                                        },
+                                        onClick = {
+                                            close()
+                                            onOpenDownload(playNext)
+                                        },
+                                    )
+                                }
+                                if (onOpenShowPage != null) {
+                                    MenuItem(
+                                        text = stringResource(Res.string.cw_action_go_to_details),
+                                        modifier = Modifier.semantics { role = Role.Button },
+                                        onClick = {
+                                            close()
+                                            onOpenShowPage(item)
+                                        },
+                                    )
+                                }
+                                if (extras != null) {
+                                    MenuItem(
+                                        text = stringResource(Res.string.downloads_move_to),
+                                        modifier = Modifier.semantics {
+                                            role = Role.Button
+                                            contentDescription = moveShowDescription
+                                        },
+                                        onClick = {
+                                            close()
+                                            extras.onMove(episodeIds)
+                                        },
+                                    )
+                                }
                             }
                         }
                         Icon(
@@ -2628,15 +2678,17 @@ private fun StoreProblemBanner(problem: DownloadsStoreProblem, onOpenDownloadsFo
 @Composable
 private fun FailedActions(failedCount: Int, retryableCount: Int) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // The heading of the failed group, read as one like the other headings of the list.
         Text(
             text = pluralStringResource(Res.plurals.downloads_failed_count, failedCount, failedCount),
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f).semantics { heading() },
+            style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
         )
         if (retryableCount > 0) {
             TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { DownloadsRepository.retryAllFailed() }) {

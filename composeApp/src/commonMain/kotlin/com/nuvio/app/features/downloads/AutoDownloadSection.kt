@@ -6,6 +6,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
+import com.nuvio.app.core.ui.NuvioPosterCard
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -106,8 +113,11 @@ internal fun AutoDownloadSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // Under the screen's own Auto-download control the heading names what is listed, not the section again.
                 NuvioSectionLabel(
-                    text = stringResource(Res.string.downloads_auto_section_title),
+                    text = stringResource(
+                        if (part == AutoDownloadSectionPart.Rules) Res.string.downloads_section_shows else Res.string.downloads_auto_section_title,
+                    ),
                     modifier = Modifier.semantics { heading() },
                 )
                 TextButton(
@@ -129,30 +139,58 @@ internal fun AutoDownloadSection(
             }
             rules.forEach { rule ->
                 val actionLabel = stringResource(Res.string.downloads_auto_rule_action, rule.title)
-                Column(
-                    // One button: the show, its count and what the last check found are read together,
-                    // and the action says what pressing it does.
+                // A card like the other rows of the screen, with the show's cover.
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .nuvioFocusBorder(RoundedCornerShape(8.dp))
-                        .clickable(onClickLabel = actionLabel, role = Role.Button) { ruleToEdit = profileId to rule.key }
-                        .padding(vertical = NuvioTokens.Space.s6),
-                    verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s2),
+                        .nuvioFocusBorder(MaterialTheme.shapes.medium)
+                        .clip(MaterialTheme.shapes.medium)
+                        // One button: the show, its count and what the last check found are read together,
+                        // and the action says what pressing it does.
+                        .clickable(onClickLabel = actionLabel, role = Role.Button) { ruleToEdit = profileId to rule.key },
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
-                    Text(
-                        text = rule.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = tokens.colors.textPrimary,
-                    )
-                    Text(
-                        text = stringResource(
-                            Res.string.downloads_auto_rule_summary,
-                            autoDownloadPartsLabel(rule),
-                            autoDownloadStatusLabel(statuses[rule.key] ?: AutoDownloadStatus.NotChecked),
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.colors.textMuted,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val art = rule.poster ?: rule.background
+                        if (art != null) {
+                            NuvioPosterCard(
+                                title = rule.title,
+                                imageUrl = art,
+                                fallbackImageUrl = rule.background,
+                                modifier = Modifier.width(NuvioTokens.Space.s48),
+                                showTitleBelow = false,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s2),
+                        ) {
+                            Text(
+                                text = rule.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = tokens.colors.textPrimary,
+                            )
+                            Text(
+                                text = stringResource(
+                                    Res.string.downloads_auto_rule_summary,
+                                    autoDownloadPartsLabel(rule),
+                                    autoDownloadStatusLabel(statuses[rule.key] ?: AutoDownloadStatus.NotChecked),
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.colors.textMuted,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
