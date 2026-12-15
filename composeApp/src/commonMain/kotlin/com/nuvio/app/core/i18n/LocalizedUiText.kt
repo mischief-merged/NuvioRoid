@@ -51,6 +51,7 @@ import nuvio.composeapp.generated.resources.settings_stream_badge_import_limit
 import nuvio.composeapp.generated.resources.settings_stream_badge_url_scheme_invalid
 import nuvio.composeapp.generated.resources.unit_bytes_b
 import nuvio.composeapp.generated.resources.unit_bytes_gb
+import nuvio.composeapp.generated.resources.unit_bytes_tb
 import nuvio.composeapp.generated.resources.unit_bytes_kb
 import nuvio.composeapp.generated.resources.unit_bytes_mb
 import org.jetbrains.compose.resources.getString
@@ -179,6 +180,7 @@ fun localizedP2pUnknownTorrentError(): String =
 
 fun localizedByteUnit(unit: String): String =
     when (unit) {
+        "TB" -> resourceString("TB") { getString(Res.string.unit_bytes_tb) }
         "GB" -> resourceString("GB") { getString(Res.string.unit_bytes_gb) }
         "MB" -> resourceString("MB") { getString(Res.string.unit_bytes_mb) }
         "KB" -> resourceString("KB") { getString(Res.string.unit_bytes_kb) }

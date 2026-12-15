@@ -38,7 +38,6 @@ import nuvio.composeapp.generated.resources.downloads_delete_confirm_trash
 import nuvio.composeapp.generated.resources.downloads_delete_description
 import nuvio.composeapp.generated.resources.downloads_delete_message_trash
 import nuvio.composeapp.generated.resources.downloads_delete_title
-import nuvio.composeapp.generated.resources.downloads_episode_count_size
 import nuvio.composeapp.generated.resources.downloads_episodes
 import nuvio.composeapp.generated.resources.downloads_play_description
 import nuvio.composeapp.generated.resources.downloads_section_movies

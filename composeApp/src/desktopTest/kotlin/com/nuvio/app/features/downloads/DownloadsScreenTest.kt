@@ -10,6 +10,15 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.hasText
@@ -31,6 +40,10 @@ import nuvio.composeapp.generated.resources.downloads_keep_description
 import nuvio.composeapp.generated.resources.downloads_held_download_anyway
 import nuvio.composeapp.generated.resources.travel_mode_off
 import nuvio.composeapp.generated.resources.travel_mode_on
+import nuvio.composeapp.generated.resources.travel_mode_title
+import nuvio.composeapp.generated.resources.downloads_auto_go_to_show
+import nuvio.composeapp.generated.resources.downloads_auto_keep
+import nuvio.composeapp.generated.resources.downloads_row_more_description
 import nuvio.composeapp.generated.resources.travel_status
 import nuvio.composeapp.generated.resources.downloads_checking_network
 import nuvio.composeapp.generated.resources.Res
@@ -369,8 +382,8 @@ class DownloadsScreenTest {
             val target = compose.onNodeWithText(text(resource)).performScrollTo()
             target.assertDownloadsFocusRing()
         }
-        val travel = compose.onNodeWithText(text(Res.string.travel_mode_off)).performScrollTo()
-        travel.assertDownloadsFocusRing()
+        val travel = compose.onNodeWithTag(DownloadsTravelModeTag).performScrollTo()
+        travel.assertTextEquals(text(Res.string.travel_mode_title)).assertDownloadsFocusRing()
         KeyboardFocus.disarm()
     }
 
@@ -379,9 +392,14 @@ class DownloadsScreenTest {
         episodeLinks = recordingLinks()
         show(stored("a", "Downloading", extra = ""","downloadedBytes":10,"totalBytes":100""", updatedAt = 1))
         ControllerManager.notifyNavigationInput()
-        listOf(Res.string.nav_episode_details, Res.string.nav_go_to_season).forEach { resource ->
-            val target = compose.onNodeWithText(text(resource)).performScrollTo()
-            target.assertDownloadsFocusRing()
+        // The links are in the menu of the row, so the ring is drawn on the button that opens it.
+        val menu = rowMenu("Pantheon S02E03").performScrollTo()
+        menu.assertDownloadsFocusRing()
+        // Opened from the keyboard, the menu offers each link as a button.
+        menu.performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        listOf(Res.string.nav_episode_details, Res.string.nav_go_to_season, Res.string.downloads_auto_go_to_show).forEach { resource ->
+            compose.onNodeWithText(text(resource)).assertIsDisplayed().assert(isButton()).assertHasClickAction()
         }
         KeyboardFocus.disarm()
     }
@@ -394,7 +412,7 @@ class DownloadsScreenTest {
         show()
         var uiThread: Thread? = null
         compose.runOnIdle { uiThread = Thread.currentThread() }
-        compose.onNodeWithText(text(Res.string.travel_mode_off)).performClick()
+        travelControl().assertIsNotSelected().performClick()
         val appliedOn = updates.poll(5, java.util.concurrent.TimeUnit.SECONDS)
         kotlin.test.assertNotNull(appliedOn)
         kotlin.test.assertNotEquals(clickThread, appliedOn)
@@ -404,13 +422,18 @@ class DownloadsScreenTest {
     @Test
     fun travel_toggle_and_active_rules_are_visible_in_downloads() {
         show()
-        compose.onNodeWithText(text(Res.string.travel_mode_off)).performClick()
+        // The control always reads "Travel mode"; whether it is on is its selection and its state description.
+        compose.onNodeWithText(text(Res.string.travel_mode_title)).assertIsDisplayed()
+        travelControl().assertIsDisplayed().assertIsNotSelected().assert(hasTravelState(Res.string.travel_mode_off))
+        travelControl().performClick()
         compose.waitUntil(5000) { connection.state.value.travel.enabled }
-        compose.onNodeWithText(text(Res.string.travel_mode_on)).assertIsDisplayed()
+        compose.waitForIdle()
+        travelControl().assertIsDisplayed().assertIsSelected().assert(hasTravelState(Res.string.travel_mode_on))
         compose.onNodeWithText(text(Res.string.travel_status, 1000)).assertIsDisplayed()
-        compose.onNodeWithText(text(Res.string.travel_mode_on)).performClick()
+        travelControl().performClick()
         compose.waitUntil(5000) { !connection.state.value.travel.enabled }
-        compose.onNodeWithText(text(Res.string.travel_mode_off)).assertIsDisplayed()
+        compose.waitForIdle()
+        travelControl().assertIsDisplayed().assertIsNotSelected().assert(hasTravelState(Res.string.travel_mode_off))
         compose.onNodeWithText(text(Res.string.travel_status, 1000)).assertDoesNotExist()
     }
 
@@ -421,6 +444,21 @@ class DownloadsScreenTest {
         compose.onAllNodesWithText(text(Res.string.downloads_checking_network)).onFirst().assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_held_download_anyway)).assertDoesNotExist()
     }
+
+    /** The Travel mode control of the header. */
+    private fun travelControl() = compose.onNodeWithTag(DownloadsTravelModeTag)
+
+    /** What the Travel mode control reads out as its state. */
+    private fun hasTravelState(state: StringResource) =
+        SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(state))
+
+    private fun isButton() = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+
+    /** The button that opens the menu of the row of the download called [name]. */
+    private fun rowMenu(name: String) = compose.downloadRowMenu(text(Res.string.downloads_row_more_description, name))
+
+    /** Opens the menu of the row of the download called [name]; Keep, Move to and the episode links are in it. */
+    private fun openRowMenu(name: String) = rowMenu(name).performClick()
 
     private fun failedRow(
         id: String,
@@ -833,12 +871,18 @@ class DownloadsScreenTest {
         compose.onNodeWithText(text(Res.plurals.downloads_row_deletes_in_hours, 20)).assertIsDisplayed()
         // Only the episode with a scheduled deletion has the countdown.
         compose.onAllNodesWithText(text(Res.plurals.downloads_row_deletes_in_hours, 20)).assertCountEquals(1)
-        compose.onNodeWithContentDescription(keepDescription())
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        // Keep is in the menu of the row of that episode.
+        compose.onNodeWithContentDescription(keepDescription()).assertDoesNotExist()
+        openRowMenu("Pantheon S02E03")
+        compose.onNode(hasContentDescription(keepDescription()) and hasText(text(Res.string.downloads_auto_keep)))
+            .assertIsDisplayed()
+            .assert(isButton())
             .assertHasClickAction()
             .performClick()
 
         assertEquals(listOf("a"), controller.kept)
+        // Choosing it closes the menu.
+        compose.onNodeWithContentDescription(keepDescription()).assertDoesNotExist()
     }
 
     @Test
@@ -855,11 +899,16 @@ class DownloadsScreenTest {
         showShowWith(SchedulingController(), completedEpisode("a"))
 
         compose.onNodeWithText(text(Res.string.downloads_row_deletes_soon)).assertDoesNotExist()
-        compose.onNodeWithContentDescription(keepDescription()).performClick()
+        openRowMenu("Pantheon S02E03")
+        compose.onNodeWithContentDescription(keepDescription()).assert(isButton()).performClick()
         compose.onNodeWithText(text(Res.string.downloads_kept)).assertIsDisplayed()
-        compose.onNodeWithText(text(Res.string.downloads_undo_keep)).performClick()
+        // The same place in the menu now undoes it.
+        openRowMenu("Pantheon S02E03")
+        compose.onNodeWithContentDescription(keepDescription()).assertDoesNotExist()
+        compose.onNodeWithText(text(Res.string.downloads_undo_keep)).assert(isButton()).performClick()
         compose.onNodeWithText(text(Res.string.downloads_kept)).assertDoesNotExist()
-        compose.onNodeWithContentDescription(keepDescription()).assertHasClickAction()
+        openRowMenu("Pantheon S02E03")
+        compose.onNodeWithContentDescription(keepDescription()).assert(isButton()).assertHasClickAction()
     }
 
     @Test
@@ -869,10 +918,12 @@ class DownloadsScreenTest {
         showShowWith(controller, stored("movie", "Completed", season = null, episode = null), showId = null)
         compose.showLibraryAsList()
         compose.onNodeWithText(text(Res.string.downloads_row_deletes_soon)).assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(Res.string.downloads_keep_description, "Pantheon")).performClick()
+        openRowMenu("Pantheon")
+        compose.onNodeWithContentDescription(text(Res.string.downloads_keep_description, "Pantheon")).assert(isButton()).performClick()
         compose.onNodeWithText(text(Res.string.downloads_kept)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_row_deletes_soon)).assertDoesNotExist()
-        compose.onNodeWithText(text(Res.string.downloads_undo_keep)).performClick()
+        openRowMenu("Pantheon")
+        compose.onNodeWithText(text(Res.string.downloads_undo_keep)).assert(isButton()).performClick()
         compose.onNodeWithText(text(Res.string.downloads_kept)).assertDoesNotExist()
         assertEquals(listOf("movie"), controller.kept)
     }
@@ -949,7 +1000,12 @@ class DownloadsScreenTest {
 
         compose.onNodeWithContentDescription(text(Res.string.downloads_check_all)).assertIsDisplayed().assertHasClickAction()
         compose.onNodeWithContentDescription(text(Res.string.downloads_open_directory)).assertIsDisplayed().performClick()
-        compose.onNodeWithText(text(Res.string.downloads_open_settings)).assertIsDisplayed().performClick()
+        // Download settings is an icon in the header, named by its description.
+        compose.onNodeWithContentDescription(text(Res.string.downloads_open_settings))
+            .assertIsDisplayed()
+            .assert(isButton())
+            .assertHasClickAction()
+            .performClick()
 
         assertEquals(1, folderOpened)
         assertEquals(listOf(SettingsPage.Playback), opened)
@@ -960,6 +1016,7 @@ class DownloadsScreenTest {
     fun download_settings_is_absent_where_settings_cannot_be_opened() {
         show()
 
+        compose.onNodeWithContentDescription(text(Res.string.downloads_open_settings)).assertDoesNotExist()
         compose.onNodeWithText(text(Res.string.downloads_open_settings)).assertDoesNotExist()
     }
 
@@ -1341,13 +1398,44 @@ class DownloadsScreenTest {
         episodeLinks = recordingLinks()
         show(stored("a", "Downloading", extra = ""","downloadedBytes":10,"totalBytes":100""", updatedAt = 1))
 
-        compose.onNodeWithText(text(Res.string.nav_episode_details)).assertIsDisplayed().assertHasClickAction()
-        compose.onNodeWithText(text(Res.string.nav_go_to_season)).assertIsDisplayed().assertHasClickAction()
-        compose.onNodeWithContentDescription(text(Res.string.downloads_episode_details_description, "Pantheon S02E03")).performClick()
-        compose.onNodeWithContentDescription(text(Res.string.downloads_go_to_season_description, "Pantheon S02E03")).performClick()
-        compose.onNodeWithContentDescription(text(Res.string.downloads_go_to_show_description, "Pantheon S02E03")).performClick()
+        // The links are in the menu of the row. Each is a button named for the episode, and choosing one closes the menu.
+        val name = "Pantheon S02E03"
+        listOf(
+            Res.string.nav_episode_details to Res.string.downloads_episode_details_description,
+            Res.string.nav_go_to_season to Res.string.downloads_go_to_season_description,
+            Res.string.downloads_auto_go_to_show to Res.string.downloads_go_to_show_description,
+        ).forEach { (label, description) ->
+            openRowMenu(name)
+            compose.onNode(hasText(text(label)) and hasContentDescription(text(description, name)))
+                .assertIsDisplayed()
+                .assert(isButton())
+                .assertHasClickAction()
+                .performClick()
+            compose.onNodeWithText(text(label)).assertDoesNotExist()
+        }
 
         assertEquals(listOf("details:a", "season:a", "show:a"), linkCalls)
+    }
+
+    @Test
+    fun a_row_has_one_menu_button_and_its_links_are_not_shown_until_it_is_opened() {
+        episodeLinks = recordingLinks()
+        show(stored("a", "Downloading", extra = ""","downloadedBytes":10,"totalBytes":100""", updatedAt = 1))
+        val links = listOf(Res.string.nav_episode_details, Res.string.nav_go_to_season, Res.string.downloads_auto_go_to_show)
+
+        compose.onAllNodesWithTag(DownloadsRowMenuTag).assertCountEquals(1)
+        links.forEach { compose.onNodeWithText(text(it)).assertDoesNotExist() }
+
+        compose.onNodeWithTag(DownloadsRowMenuTag)
+            .assert(hasContentDescription(text(Res.string.downloads_row_more_description, "Pantheon S02E03")))
+            .assert(isButton())
+            .assertHasClickAction()
+            .performClick()
+
+        links.forEach { compose.onNodeWithText(text(it)).assertIsDisplayed().assertHasClickAction() }
+        // Opening the menu adds no second button to the row.
+        compose.onAllNodesWithTag(DownloadsRowMenuTag).assertCountEquals(1)
+        assertTrue(linkCalls.isEmpty(), "opening the menu followed a link")
     }
 
     @Test
@@ -1356,6 +1444,8 @@ class DownloadsScreenTest {
 
         compose.onNodeWithText(text(Res.string.nav_episode_details)).assertDoesNotExist()
         compose.onNodeWithText(text(Res.string.nav_go_to_season)).assertDoesNotExist()
+        // With nothing to put in it, the row has no menu that could hold them.
+        compose.onAllNodesWithTag(DownloadsRowMenuTag).assertCountEquals(0)
     }
 
     @Test
@@ -1364,5 +1454,6 @@ class DownloadsScreenTest {
         show(stored("m", "Downloading", title = "Film", season = null, episode = null, extra = ""","downloadedBytes":10,"totalBytes":100""", updatedAt = 1))
 
         compose.onNodeWithText(text(Res.string.nav_episode_details)).assertDoesNotExist()
+        compose.onAllNodesWithTag(DownloadsRowMenuTag).assertCountEquals(0)
     }
 }

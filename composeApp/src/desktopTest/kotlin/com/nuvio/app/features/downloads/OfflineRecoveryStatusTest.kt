@@ -27,6 +27,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.downloads_trip_ready_button
+import org.jetbrains.compose.resources.getString
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -167,6 +170,11 @@ class OfflineRecoveryStatusTest {
         return predicate(NetworkStatusRepository.uiState.value.condition)
     }
 
+    /** The item of the menu of the Downloads header that opens Trip ready. */
+    private fun tripReadyMenuItem(): String = runBlocking {
+        getString(Res.string.downloads_trip_ready_button)
+    }
+
     @Test
     fun network_status_recovers_from_no_internet_when_connectivity_returns_without_os_event() = runBlocking {
         configureLocalNetworkProbes(retryBaseMs = 150L, retryMaxMs = 450L, minIntervalMs = 100L)
@@ -265,7 +273,7 @@ class OfflineRecoveryStatusTest {
         )
 
         compose.openDownloadsMenu()
-        compose.onNodeWithText("Trip ready").performClick()
+        compose.onNodeWithText(tripReadyMenuItem()).performClick()
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Pantheon S01E02"))
         assertTrue(
             compose.onAllNodesWithText("Waiting for the internet", substring = true).fetchSemanticsNodes().isEmpty(),

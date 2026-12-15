@@ -29,6 +29,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.downloads_trip_ready_button
+import org.jetbrains.compose.resources.getString
 import kotlinx.coroutines.withTimeout
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
@@ -144,6 +147,11 @@ class TripConnectivityTest : TrustedLocalServerTest() {
         val done = withTimeout(30_000) { runner.state.first { it.doneSummary != null } }.doneSummary!!
         assertEquals(1, done.queuedCount)
         assertEquals(0, done.failedCount)
+    }
+
+    /** The item of the menu of the Downloads header that opens Trip ready. */
+    private fun tripReadyMenuItem(): String = runBlocking {
+        getString(Res.string.downloads_trip_ready_button)
     }
 
     @Test
@@ -269,7 +277,7 @@ class TripConnectivityTest : TrustedLocalServerTest() {
         compose.onNodeWithText("Downloading •", substring = true).assertIsDisplayed()
         compose.runOnIdle { NetworkStatusRepository.setConditionForTest(NetworkCondition.ServersUnreachable) }
         compose.openDownloadsMenu()
-        compose.onNodeWithText("Trip ready").performClick()
+        compose.onNodeWithText(tripReadyMenuItem()).performClick()
         assertTripTransferIsReceiving()
     }
 
@@ -419,7 +427,7 @@ class TripConnectivityTest : TrustedLocalServerTest() {
         }
         if (embedded) {
             compose.openDownloadsMenu()
-            compose.onNodeWithText("Trip ready").performClick()
+            compose.onNodeWithText(tripReadyMenuItem()).performClick()
         }
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Needs attention"))
         compose.waitUntil(30_000) {

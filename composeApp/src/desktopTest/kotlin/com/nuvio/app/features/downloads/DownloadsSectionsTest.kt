@@ -40,6 +40,7 @@ import nuvio.composeapp.generated.resources.downloads_trip_ready_button
 import nuvio.composeapp.generated.resources.downloads_trip_ready_title
 import nuvio.composeapp.generated.resources.travel_mode_off
 import nuvio.composeapp.generated.resources.travel_mode_on
+import nuvio.composeapp.generated.resources.travel_mode_title
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
 import org.junit.After
@@ -285,14 +286,19 @@ class DownloadsSectionsTest {
     fun the_travel_mode_control_is_as_wide_off_as_on() {
         show(finished())
         val control = compose.onNodeWithTag(DownloadsTravelModeTag)
-        control.assertTextEquals(text(Res.string.travel_mode_off))
+        // The label is the same off and on; the state is the selection and what is read out for it.
+        control.assertTextEquals(text(Res.string.travel_mode_title))
+        control.assertIsNotSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(Res.string.travel_mode_off)))
         val off = control.fetchSemanticsNode().boundsInRoot
 
         control.performClick()
         compose.waitUntil(5_000) { connection.state.value.travel.enabled }
         compose.waitForIdle()
 
-        control.assertTextEquals(text(Res.string.travel_mode_on))
+        control.assertTextEquals(text(Res.string.travel_mode_title))
+        control.assertIsSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(Res.string.travel_mode_on)))
         val on = control.fetchSemanticsNode().boundsInRoot
         assertEquals(off.width, on.width)
         assertEquals(off.left, on.left)
@@ -305,7 +311,7 @@ class DownloadsSectionsTest {
         show(finished())
         val before = compose.downloadsSectionTab(DownloadsSection.Library).fetchSemanticsNode().boundsInRoot
 
-        compose.onNodeWithText(text(Res.string.travel_mode_off)).performClick()
+        compose.onNodeWithTag(DownloadsTravelModeTag).assertIsNotSelected().performClick()
         compose.waitUntil(5_000) { connection.state.value.travel.enabled }
         compose.waitForIdle()
 

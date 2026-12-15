@@ -2,6 +2,8 @@ package com.nuvio.app.features.downloads
 
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 
@@ -41,3 +43,18 @@ internal fun SemanticsNodeInteractionsProvider.movieCover(downloadId: String): S
 /** The cover of the show [showId], which stands for all its finished episodes. */
 internal fun SemanticsNodeInteractionsProvider.showCover(showId: String): SemanticsNodeInteraction =
     onNodeWithTag(DownloadsShowCoverTagPrefix + showId)
+
+/**
+ * The button at the end of a row of the Downloads screen that opens its menu. Every row with a menu
+ * has one, so [description] ("More for" and the name of the row) says which.
+ */
+internal fun SemanticsNodeInteractionsProvider.downloadRowMenu(description: String): SemanticsNodeInteraction =
+    onNode(hasTestTag(DownloadsRowMenuTag) and hasContentDescription(description))
+
+/**
+ * Opens the menu of a row of the Downloads screen. Keep, Move to and the links of an episode are in
+ * it, and only exist while it is open; choosing one closes it.
+ */
+internal fun SemanticsNodeInteractionsProvider.openDownloadRowMenu(description: String) {
+    downloadRowMenu(description).performClick()
+}

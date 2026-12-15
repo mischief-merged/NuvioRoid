@@ -173,8 +173,8 @@ class AutoDownloadSectionTest {
         ).assertIsDisplayed()
         val count = text(nuvio.composeapp.generated.resources.Res.string.downloads_auto_part_count,
             text(nuvio.composeapp.generated.resources.Res.string.downloads_auto_scope_next), 5)
-        compose.onNodeWithText(text(Res.string.downloads_auto_rule_summary, "Show", count)).assertIsDisplayed()
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).assertIsDisplayed()
+        // The show is one line of the row; what the rule keeps and its status are the line under it.
+        compose.onNode(hasText("Show") and hasText(ruleLine(count))).assertIsDisplayed()
     }
 
     @Test
@@ -186,7 +186,7 @@ class AutoDownloadSectionTest {
             text(Res.string.downloads_auto_part_count, text(Res.string.downloads_auto_scope_latest), 10),
             text(Res.string.downloads_auto_part_count, text(Res.string.downloads_auto_random), 20),
         ).joinToString(" · ")
-        compose.onNodeWithText(text(Res.string.downloads_auto_rule_summary, "Show", parts)).assertIsDisplayed()
+        compose.onNode(hasText("Show") and hasText(ruleLine(parts))).assertIsDisplayed()
     }
 
     @Test
@@ -199,7 +199,7 @@ class AutoDownloadSectionTest {
         statusTexts.forEach { (status, resource) ->
             compose.runOnIdle { controller.statuses.value = mapOf(rule.key to status) }
 
-            compose.onNodeWithText(text(resource)).assertIsDisplayed()
+            compose.onNodeWithText(ruleLine(keptParts(), resource)).assertIsDisplayed()
         }
     }
 
@@ -382,7 +382,7 @@ class AutoDownloadSectionTest {
         show()
 
         compose.onNode(
-            hasText(text(Res.string.downloads_auto_status_not_checked)) and
+            hasText("Show") and hasText(ruleLine(keptParts())) and
                 SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button),
         )
             .assertHasClickAction()
@@ -397,7 +397,7 @@ class AutoDownloadSectionTest {
     fun the_rule_dialog_turns_the_rule_off_for_the_profile_it_was_opened_for() {
         controller.rules.value = listOf(rule)
         show()
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).activateWithDownloadsRing()
+        ruleRow().activateWithDownloadsRing()
 
         compose.runOnIdle { shownProfile = otherProfile }
         compose.waitForIdle()
@@ -411,7 +411,7 @@ class AutoDownloadSectionTest {
     fun the_rule_dialog_goes_to_the_show_and_closes() {
         controller.rules.value = listOf(rule)
         show()
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).activateWithDownloadsRing()
+        ruleRow().activateWithDownloadsRing()
 
         compose.onNodeWithText(text(Res.string.downloads_auto_go_to_show)).activateWithDownloadsRing()
 
@@ -423,7 +423,7 @@ class AutoDownloadSectionTest {
     fun go_to_show_is_not_offered_where_the_screen_cannot_open_a_show() {
         controller.rules.value = listOf(rule)
         show(withGoToShow = false)
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).activateWithDownloadsRing()
+        ruleRow().activateWithDownloadsRing()
 
         compose.onNodeWithText(text(Res.string.downloads_auto_turn_off)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_auto_go_to_show)).assertDoesNotExist()
@@ -433,7 +433,7 @@ class AutoDownloadSectionTest {
     fun the_dialog_closes_when_its_rule_is_gone() {
         controller.rules.value = listOf(rule)
         show()
-        compose.onNodeWithText(text(Res.string.downloads_auto_status_not_checked)).activateWithDownloadsRing()
+        ruleRow().activateWithDownloadsRing()
 
         compose.runOnIdle { controller.rules.value = emptyList() }
         compose.waitForIdle()
@@ -533,4 +533,15 @@ class AutoDownloadSectionTest {
 
     private fun text(resource: StringResource, vararg arguments: Any): String =
         runBlocking { getString(resource, *arguments) }
+
+    /** What [rule] keeps, as its row says it. */
+    private fun keptParts(): String =
+        text(Res.string.downloads_auto_part_count, text(Res.string.downloads_auto_scope_next), 5)
+
+    /** The line under the show of a rule row: what the rule keeps, then its status. */
+    private fun ruleLine(parts: String, status: StringResource = Res.string.downloads_auto_status_not_checked): String =
+        text(Res.string.downloads_auto_rule_summary, parts, text(status))
+
+    /** The row of [rule] before it has been checked. */
+    private fun ruleRow() = compose.onNodeWithText(ruleLine(keptParts()))
 }
