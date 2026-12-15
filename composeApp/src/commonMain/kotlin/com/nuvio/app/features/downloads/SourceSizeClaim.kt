@@ -229,6 +229,7 @@ internal enum class DecimalByteScale(val suffix: String) {
     Kilobytes("KB"),
     Megabytes("MB"),
     Gigabytes("GB"),
+    Terabytes("TB"),
 }
 
 internal data class DecimalByteSize(val amount: String, val scale: DecimalByteScale)
@@ -243,6 +244,7 @@ internal fun decimalByteSize(bytes: Long): DecimalByteSize {
     val kilo = 1000.0
     val mega = kilo * 1000.0
     val giga = mega * 1000.0
+    val tera = giga * 1000.0
     fun scaled(amount: Double, scale: DecimalByteScale): DecimalByteSize {
         // A decimal count reprints the point ("10.0.0"), so the rounded tenths stay a whole number.
         val tenths = round(amount * 10.0).toLong()
@@ -250,9 +252,12 @@ internal fun decimalByteSize(bytes: Long): DecimalByteSize {
         val fraction = abs(tenths % 10)
         return DecimalByteSize("$whole.$fraction", scale)
     }
+    // A size that rounds to a thousand of the unit below is shown in this one: "1.0 TB" and not "1000.0 GB".
+    fun reaches(unit: Double) = value >= unit || round(value / (unit / 1000.0) * 10.0) >= 10_000.0
     return when {
-        value >= giga -> scaled(value / giga, DecimalByteScale.Gigabytes)
-        value >= mega -> scaled(value / mega, DecimalByteScale.Megabytes)
+        reaches(tera) -> scaled(value / tera, DecimalByteScale.Terabytes)
+        reaches(giga) -> scaled(value / giga, DecimalByteScale.Gigabytes)
+        reaches(mega) -> scaled(value / mega, DecimalByteScale.Megabytes)
         value >= kilo -> scaled(value / kilo, DecimalByteScale.Kilobytes)
         else -> DecimalByteSize(bytes.toString(), DecimalByteScale.Bytes)
     }

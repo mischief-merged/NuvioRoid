@@ -30,4 +30,24 @@ class DownloadSizeFormatTest {
         assertEquals("1.0 MB", formatBytes(1_000_000))
         assertEquals("8.5 MB", formatBytes(8_509_628))
     }
+
+    @Test
+    fun a_thousand_gigabytes_and_more_are_shown_as_terabytes() {
+        assertEquals(DecimalByteSize("6.3", DecimalByteScale.Terabytes), decimalByteSize(6_337_900_000_000L))
+        assertEquals("6.3 TB", formatListedSize(6_337_900_000_000L))
+        assertEquals("6.3 TB", formatBytes(6_337_900_000_000L))
+        assertEquals("1.0 TB", formatListedSize(1_000_000_000_000L))
+        // Just under a thousand gigabytes is still counted in gigabytes.
+        assertEquals(DecimalByteSize("999.9", DecimalByteScale.Gigabytes), decimalByteSize(999_900_000_000L))
+        assertEquals("999.9 GB", formatListedSize(999_900_000_000L))
+        assertEquals("999.9 GB", formatBytes(999_900_000_000L))
+    }
+
+    @Test
+    fun a_size_that_rounds_to_a_thousand_of_a_unit_is_shown_in_the_next_one() {
+        assertEquals("1.0 TB", formatListedSize(999_960_000_000L))
+        assertEquals("1.0 GB", formatListedSize(999_960_000L))
+        assertEquals("1.0 MB", formatListedSize(999_960L))
+        assertEquals("999.9 GB", formatListedSize(999_940_000_000L))
+    }
 }

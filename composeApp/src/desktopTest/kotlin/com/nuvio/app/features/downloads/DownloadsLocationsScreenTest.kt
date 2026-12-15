@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -159,7 +160,11 @@ class DownloadsLocationsScreenTest {
         compose.showLibraryAsList()
         compose.waitForIdle()
 
-        compose.onNode(hasContentDescription(text(Res.string.downloads_move_description, "Film two")) and isButton()).performClick()
+        // The move action is in the menu of the row, and is not on screen before the menu is opened.
+        val move = hasContentDescription(text(Res.string.downloads_move_description, "Film two")) and isButton()
+        compose.onAllNodes(move).assertCountEquals(0)
+        compose.openDownloadRowMenu(text(Res.string.downloads_row_more_description, "Film two"))
+        compose.onNode(move and hasText(text(Res.string.downloads_move_to))).assertHasClickAction().performClick()
 
         waitForText(text(Res.string.downloads_move_destination_title))
     }

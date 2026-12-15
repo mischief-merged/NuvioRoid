@@ -140,16 +140,16 @@ internal fun AutoDownloadSection(
                     verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s2),
                 ) {
                     Text(
-                        text = stringResource(
-                            Res.string.downloads_auto_rule_summary,
-                            rule.title,
-                            autoDownloadPartsLabel(rule),
-                        ),
-                        style = MaterialTheme.typography.bodyLarge,
+                        text = rule.title,
+                        style = MaterialTheme.typography.titleSmall,
                         color = tokens.colors.textPrimary,
                     )
                     Text(
-                        text = autoDownloadStatusLabel(statuses[rule.key] ?: AutoDownloadStatus.NotChecked),
+                        text = stringResource(
+                            Res.string.downloads_auto_rule_summary,
+                            autoDownloadPartsLabel(rule),
+                            autoDownloadStatusLabel(statuses[rule.key] ?: AutoDownloadStatus.NotChecked),
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.colors.textMuted,
                     )

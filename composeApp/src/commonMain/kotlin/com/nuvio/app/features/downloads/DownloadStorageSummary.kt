@@ -38,6 +38,7 @@ internal fun spokenBytes(bytes: Long): String {
         DecimalByteScale.Kilobytes -> stringResource(Res.string.downloads_unit_kilobytes)
         DecimalByteScale.Megabytes -> stringResource(Res.string.downloads_unit_megabytes)
         DecimalByteScale.Gigabytes -> stringResource(Res.string.downloads_unit_gigabytes)
+        DecimalByteScale.Terabytes -> stringResource(Res.string.downloads_unit_terabytes)
     }
     return "${size.amount} $unit"
 }
