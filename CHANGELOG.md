@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Changed
 
+- Downloads screen: one menu per row in place of five to seven buttons, a single style of header controls, sections named Queue and Downloaded, sizes in TB, and clearer menu labels and empty sections (#217) ([#218](https://github.com/mischief-merged/NuvioRoid/pull/218)).
 - The Downloads screen is split into sections (Downloading, Library, Auto-download, Recently deleted), with storage on one line and the less used actions in a menu (#215) ([#215](https://github.com/mischief-merged/NuvioRoid/pull/215)).
 - Brought up to date with upstream 0.1.42-alpha: built-in Usenet, ClearKey streams, the still-watching prompt, next-episode card dismiss, add-on reordering, and upstream's start-up, window and player fixes (#213) ([#213](https://github.com/mischief-merged/NuvioRoid/pull/213)).
 - Player controls no longer redraw with the playhead, and posters and episode cards load at the size they are shown (#124) ([#173](https://github.com/mischief-merged/NuvioRoid/pull/173)).
