@@ -90,7 +90,7 @@ User-facing English text uses one set of terms ("source", "Auto-download") and p
 
 ## Testing
 
-The desktop test suite on `downloads-suite` runs 6,612 tests. One class fails only when run with the whole suite and passes on its own; the cause is tracked in [#222](https://github.com/mischief-merged/NuvioRoid/issues/222):
+The desktop test suite on `downloads-suite` runs 6,616 tests. One class fails only when run with the whole suite and passes on its own; the cause is tracked in [#222](https://github.com/mischief-merged/NuvioRoid/issues/222):
 
 - `DesktopExternalProgressTest` (outside-player progress)
 

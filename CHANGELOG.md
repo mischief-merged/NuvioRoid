@@ -6,15 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
-### Fixed
-
-- Accessibility tools such as Voice Control can press controls while a tooltip is showing, and clickable items without a declared role are announced as buttons (#226) ([#227](https://github.com/mischief-merged/NuvioRoid/pull/227)).
-
 ## [1.1.45.1] - 2026-12-26
 
 ### Changed
 
 - Brought up to date with upstream 0.1.45-beta: outside players (mpv, VLC, IINA), video-only playback when the audio is locked, the subtitle sync panel, the episode calendar, library lists, torrent downloads, theme-colour focus rings and shelf arrows; the Trakt queue still keeps watches that fail to send (#223) ([#224](https://github.com/mischief-merged/NuvioRoid/pull/224)).
+
+### Fixed
+
+- Accessibility tools such as Voice Control can press controls while a tooltip is showing, and clickable items without a declared role are announced as buttons (#226) ([#227](https://github.com/mischief-merged/NuvioRoid/pull/227)).
 
 ## [1.1.42.1] - 2026-12-25
 
