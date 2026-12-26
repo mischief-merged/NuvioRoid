@@ -46,6 +46,7 @@ import com.nuvio.app.features.player.SubtitleStyleState
 import com.nuvio.app.features.player.SubtitleTrack
 import com.nuvio.app.features.player.inferForcedSubtitleTrack
 import com.nuvio.app.features.player.isLocalSubtitleUri
+import com.nuvio.app.features.player.resumeStartFraction
 import com.nuvio.app.features.player.subtitleFormatBadgeForCodec
 import com.nuvio.app.features.player.toStorageHexString
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,6 +102,7 @@ internal typealias NativePlayerCreate = (
     String,
     Boolean,
     Long,
+    Float,
     String,
     Int,
     Boolean,
@@ -342,7 +344,7 @@ internal class NativePlayerController(
                     if (isCurrentEvent(pending, token)) _manualRefreshTick.update { it + 1L }
                     return
                 }
-                if (type == "mpvEndFileError") {
+                if (type == "mpvEndFileError" || type == "mpvEndFileAudioError") {
                     if (!isCurrentEvent(pending, token)) return
                     val logLine = errorLog.logLine()
                     val errorMessage = mpvEndFileErrorMessage(value.toInt(), logLine)
@@ -350,10 +352,17 @@ internal class NativePlayerController(
                         "mpv_error code=${value.toInt()} source=${pending.sourceUrl.toPlaybackLogKey()} " +
                             "message=${errorMessage.replace('\n', ' ')}"
                     }
+                    // An audio decoder or output failure is marked so the error screen can offer playback
+                    // without sound. The marker is the one the player screen reads.
+                    val reportedMessage = if (type == "mpvEndFileAudioError") {
+                        "$AUDIO_ERROR_MESSAGE_PREFIX$errorMessage"
+                    } else {
+                        errorMessage
+                    }
                     SwingUtilities.invokeLater {
                         if (!isCurrentEvent(pending, token)) return@invokeLater
                         if (!retryWithOtherUserAgent(pending, mpvHttpStatusCode(logLine))) {
-                            failStartup(pending) { errorMessage }
+                            failStartup(pending) { reportedMessage }
                         }
                     }
                     return
@@ -381,11 +390,14 @@ internal class NativePlayerController(
         lavfOptions: String = "",
         playWhenReady: Boolean,
         initialPositionMs: Long,
+        initialProgressFraction: Float? = null,
         decoderPriority: Int,
         nvidiaRtxSuperResolutionEnabled: Boolean,
         nvidiaRtxHdrEnabled: Boolean = false,
         externalSubtitles: List<StreamSubtitle> = emptyList(),
         startupSubtitleSelection: StartupSubtitleSelection? = null,
+        disableAudio: Boolean = false,
+        sourceAudioUrl: String? = null,
         onError: (String?) -> Unit,
     ) {
         val requestedHeaders = DesktopPlaybackUserAgent.withDefaultUserAgent(sourceHeaders)
@@ -404,17 +416,20 @@ internal class NativePlayerController(
             PendingSource(
                 sourceUrl = sourceUrl,
                 headerLines = headerLines,
+                sourceAudioUrl = sourceAudioUrl,
                 requestedHeaders = requestedHeaders,
                 fallbackFromHostCache = fallbackFromHostCache,
                 userAgentRetried = false,
                 lavfOptions = lavfOptions,
                 playWhenReady = playWhenReady,
                 initialPositionMs = initialPositionMs.coerceAtLeast(0L),
+                initialProgressFraction = initialProgressFraction,
                 decoderPriority = decoderPriority,
                 nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
                 nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
                 externalSubtitles = externalSubtitles,
                 startupSubtitleSelection = startupSubtitleSelection,
+                disableAudio = disableAudio,
                 onError = onError,
                 startupStartedAtMs = startupNowMs(),
             )
@@ -448,6 +463,7 @@ internal class NativePlayerController(
         attachSource(
             PendingSource(
                 sourceUrl = source.sourceUrl,
+                sourceAudioUrl = source.sourceAudioUrl,
                 headerLines = retryHeaderLines,
                 requestedHeaders = source.requestedHeaders,
                 fallbackFromHostCache = false,
@@ -455,11 +471,14 @@ internal class NativePlayerController(
                 lavfOptions = source.lavfOptions,
                 playWhenReady = source.playWhenReady,
                 initialPositionMs = positionMs,
+                // A position read from the playing source replaces the saved fraction.
+                initialProgressFraction = source.initialProgressFraction.takeIf { positionMs <= 0L },
                 decoderPriority = source.decoderPriority,
                 nvidiaRtxSuperResolutionEnabled = source.nvidiaRtxSuperResolutionEnabled,
                 nvidiaRtxHdrEnabled = source.nvidiaRtxHdrEnabled,
                 externalSubtitles = source.externalSubtitles,
                 startupSubtitleSelection = source.startupSubtitleSelection,
+                disableAudio = source.disableAudio,
                 onError = source.onError,
                 startupStartedAtMs = startupNowMs(),
             )
@@ -647,14 +666,7 @@ internal class NativePlayerController(
                 failStartup(pending) { playbackFailureText(error.message) }
                 return
             }
-        val resolvedSource = if (pending.sourceUrl.startsWith("file:", ignoreCase = true)) {
-            runCatching { java.io.File(java.net.URI(pending.sourceUrl)).absolutePath }.getOrElse {
-                val stripped = pending.sourceUrl.replaceFirst(Regex("^file:/{1,3}", RegexOption.IGNORE_CASE), "")
-                runCatching { java.net.URLDecoder.decode(stripped, "UTF-8") }.getOrDefault(stripped)
-            }
-        } else {
-            pending.sourceUrl
-        }
+        val resolvedSource = mpvPlaybackSource(pending.sourceUrl, pending.sourceAudioUrl)
 
         val initialMiniPlayer = miniPlayerMode || controlsState.isInMiniPlayer
         val initialRemoteCommands = remoteCommandsEnabled
@@ -677,6 +689,7 @@ internal class NativePlayerController(
                             pending.lavfOptions,
                             pending.playWhenReady,
                             pending.initialPositionMs,
+                            pending.initialProgressFraction.resumeStartFraction(pending.initialPositionMs) ?: 0f,
                             controlsPageUrlProvider(),
                             pending.decoderPriority,
                             pending.nvidiaRtxSuperResolutionEnabled,
@@ -691,6 +704,8 @@ internal class NativePlayerController(
                             lavfOptions = pending.lavfOptions,
                             playWhenReady = pending.playWhenReady,
                             initialPositionMs = pending.initialPositionMs,
+                            initialProgressFraction =
+                                pending.initialProgressFraction.resumeStartFraction(pending.initialPositionMs) ?: 0f,
                             controlsPageUrl = controlsPageUrlProvider(),
                             decoderPriority = pending.decoderPriority,
                             nvidiaRtxSuperResolutionEnabled = pending.nvidiaRtxSuperResolutionEnabled,
@@ -720,6 +735,9 @@ internal class NativePlayerController(
                             lastKnownVideoSize = IntSize.Zero
                             videoSizeReadHandle = 0L
                             lastSnapshotIncludedVideoSize = false
+                            if (pending.disableAudio) {
+                                runCatching { backend.selectAudioTrack(created, -1) }
+                            }
                             true
                         } else {
                             false
@@ -758,6 +776,7 @@ internal class NativePlayerController(
                                 backend.setMiniPlayerMode(created, true)
                             }
                         }
+                        DesktopPlayerPictureInPicture.onSurfaceCreated(this)
                         applyRememberedVolume()
                         updateControls(controlsState)
                         setResizeMode(rememberedResizeMode)
@@ -1907,14 +1926,38 @@ internal class NativePlayerController(
         _manualRefreshTick.update { it + 1L }
     }
 
+    override fun playWithoutAudio() {
+        val pending = pendingSource ?: return
+        val positionMs = handle.takeIf { it != 0L }
+            ?.let { current -> withNativeHandle(current, pending) { runCatching { backend.positionMs(current) }.getOrNull() } }
+            ?: pending.initialPositionMs
+        attach(
+            sourceUrl = pending.sourceUrl,
+            sourceHeaders = pending.headerLines.toHeaderMap(),
+            lavfOptions = pending.lavfOptions,
+            playWhenReady = pending.playWhenReady,
+            initialPositionMs = positionMs.coerceAtLeast(0L),
+            initialProgressFraction = pending.initialProgressFraction,
+            decoderPriority = pending.decoderPriority,
+            nvidiaRtxSuperResolutionEnabled = pending.nvidiaRtxSuperResolutionEnabled,
+            nvidiaRtxHdrEnabled = pending.nvidiaRtxHdrEnabled,
+            externalSubtitles = pending.externalSubtitles,
+            startupSubtitleSelection = pending.startupSubtitleSelection,
+            disableAudio = true,
+            onError = pending.onError,
+        )
+    }
+
     override fun retry() {
         val pending = pendingSource ?: return
         attach(
             sourceUrl = pending.sourceUrl,
+            sourceAudioUrl = pending.sourceAudioUrl,
             sourceHeaders = pending.requestedHeaders,
             lavfOptions = pending.lavfOptions,
             playWhenReady = pending.playWhenReady,
             initialPositionMs = pending.initialPositionMs,
+            initialProgressFraction = pending.initialProgressFraction,
             decoderPriority = pending.decoderPriority,
             nvidiaRtxSuperResolutionEnabled = pending.nvidiaRtxSuperResolutionEnabled,
             nvidiaRtxHdrEnabled = pending.nvidiaRtxHdrEnabled,
@@ -2486,8 +2529,12 @@ private class StartupSubtitles(
  * holds this same object, so it is never replaced: the startup subtitles are swapped in place when they
  * arrive late.
  */
+/** Marks a playback error caused by audio, as the player screen expects it. */
+private const val AUDIO_ERROR_MESSAGE_PREFIX = "[audio-drm] "
+
 private class PendingSource(
     val sourceUrl: String,
+    val sourceAudioUrl: String?,
     val headerLines: List<String>,
     val requestedHeaders: Map<String, String>,
     val fallbackFromHostCache: Boolean,
@@ -2495,11 +2542,13 @@ private class PendingSource(
     val lavfOptions: String,
     val playWhenReady: Boolean,
     val initialPositionMs: Long,
+    val initialProgressFraction: Float?,
     val decoderPriority: Int,
     val nvidiaRtxSuperResolutionEnabled: Boolean,
     val nvidiaRtxHdrEnabled: Boolean,
     externalSubtitles: List<StreamSubtitle> = emptyList(),
     startupSubtitleSelection: StartupSubtitleSelection? = null,
+    val disableAudio: Boolean = false,
     val onError: (String?) -> Unit,
     val startupStartedAtMs: Long,
 ) {

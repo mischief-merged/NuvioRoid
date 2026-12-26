@@ -19,6 +19,7 @@
 #import <OpenGL/gl3.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <jni.h>
 #include <mpv/client.h>
@@ -196,11 +197,13 @@ static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
                lavfOptions:(NSString *)lavfOptions
               playWhenReady:(BOOL)playWhenReady
            initialPositionMs:(long long)initialPositionMs
+     initialProgressFraction:(float)initialProgressFraction
             decoderPriority:(int)decoderPriority;
 - (int)initializeCore:(mpv_handle *)core;
 - (void)startPlaybackWithSource:(NSString *)sourceUrl headerLines:(NSArray<NSString *> *)headers
                    lavfOptions:(NSString *)lavfOptions
-                 playWhenReady:(BOOL)play initialPositionMs:(long long)position decoderPriority:(int)decoder;
+                 playWhenReady:(BOOL)play initialPositionMs:(long long)position
+       initialProgressFraction:(float)fraction decoderPriority:(int)decoder;
 - (void)updatePeriodicTimers;
 - (void)syncControls;
 - (NSString *)cachedProperty:(NSString *)name;
@@ -332,7 +335,7 @@ static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
 - (BOOL)isNativeLiveResize;
 - (void)configureHdrForCurrentScreenWithReason:(NSString *)reason force:(BOOL)force;
 - (void)applyHdrForPolledGamma:(NSString *)gamma primaries:(NSString *)primaries reason:(NSString *)reason force:(BOOL)force;
-- (NSEvent *)handleMediaKeyEvent:(NSEvent *)event;
+- (NSEvent *)handlePlayerKeyEvent:(NSEvent *)event;
 @end
 
 @interface PlayerControlsImages : NSObject <WKURLSchemeHandler>
@@ -1299,7 +1302,7 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     NSTimer *_resizeSettleTimer;
     NSTimer *_fullscreenTransitionTimer;
     NSTimer *_controlsResizeEndTimer;
-    id _mediaKeyMonitor;
+    id _playerKeyMonitor;
     id _windowTrackingMonitor;
     __weak NSWindow *_windowTrackingWindow;
     NSInteger _windowTrackingEdge;
@@ -1313,6 +1316,7 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     id _nextCommandTarget;
     id _previousCommandTarget;
     id _changePositionCommandTarget;
+    BOOL _audioErrorSeen;
     NSString *_lastNowPlayingTitle;
     BOOL _lastNowPlayingPaused;
     double _lastNowPlayingDuration;
@@ -1584,13 +1588,14 @@ static char kPlayerUiQueueKey;
                                                      name:NSWindowDidExitFullScreenNotification
                                                    object:nil];
         __weak MpvWebPlayer *weakSelf = self;
-        _mediaKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskSystemDefined
-                                                                handler:^NSEvent *(NSEvent *event) {
+        NSEventMask playerKeys = NSEventMaskSystemDefined | NSEventMaskKeyDown;
+        _playerKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:playerKeys
+                                                                  handler:^NSEvent *(NSEvent *event) {
             MpvWebPlayer *strongSelf = weakSelf;
             if (!strongSelf) {
                 return event;
             }
-            return [strongSelf handleMediaKeyEvent:event];
+            return [strongSelf handlePlayerKeyEvent:event];
         }];
         if (_allowsRemoteCommands) {
             [self activateRemoteCommands];
@@ -2084,6 +2089,7 @@ static char kPlayerUiQueueKey;
                lavfOptions:(NSString *)lavfOptions
               playWhenReady:(BOOL)playWhenReady
            initialPositionMs:(long long)initialPositionMs
+     initialProgressFraction:(float)initialProgressFraction
             decoderPriority:(int)decoderPriority {
     // libmpv requires LC_NUMERIC=C: non-"C" locales that use comma decimals
     // make mpv_create fail. The JVM formats numbers through java.util.Locale,
@@ -2123,6 +2129,8 @@ static char kPlayerUiQueueKey;
         setMpvOptionString(mpv, "ao", "avfoundation,coreaudio,");
     }
     setMpvOptionString(mpv, "audio-channels", "auto");
+    // An audio track that fails to initialise leaves the video playing instead of ending the file.
+    setMpvOptionString(mpv, "stop-playback-on-init-failure", "no");
     setMpvOptionString(mpv, "hwdec", "auto");
     setMpvOptionString(mpv, "gpu-hwdec-interop", "auto");
     if (decoderPriority == 0) {
@@ -2144,7 +2152,7 @@ static char kPlayerUiQueueKey;
     setMpvOptionString(
         mpv,
         "stream-lavf-o",
-        "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
+        "reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
     );
 
     if (headerLines.count > 0) {
@@ -2182,11 +2190,16 @@ static char kPlayerUiQueueKey;
     _mpv.store(mpv);
     [self startMpvEventDrain];
 
+    _audioErrorSeen = NO;
     std::vector<const char *> command = {"loadfile", sourceUrl.UTF8String};
     std::string loadOptions;
-    if (initialPositionMs > 0) {
+    if (initialPositionMs > 0 || initialProgressFraction > 0) {
         char startBuffer[64];
-        snprintf(startBuffer, sizeof(startBuffer), "start=%.3f", (double)initialPositionMs / 1000.0);
+        if (initialPositionMs > 0) {
+            snprintf(startBuffer, sizeof(startBuffer), "start=%.3f", (double)initialPositionMs / 1000.0);
+        } else {
+            snprintf(startBuffer, sizeof(startBuffer), "start=%.4f%%", initialProgressFraction * 100.0);
+        }
         loadOptions = startBuffer;
         command.push_back("replace");
         command.push_back("-1");
@@ -2213,10 +2226,11 @@ static char kPlayerUiQueueKey;
 // The factory calls this on its create worker, after the native views are attached.
 - (void)startPlaybackWithSource:(NSString *)sourceUrl headerLines:(NSArray<NSString *> *)headers
                    lavfOptions:(NSString *)lavfOptions
-                 playWhenReady:(BOOL)play initialPositionMs:(long long)position decoderPriority:(int)decoder {
+                 playWhenReady:(BOOL)play initialPositionMs:(long long)position
+       initialProgressFraction:(float)fraction decoderPriority:(int)decoder {
     @try {
         [self startMpvWithSource:sourceUrl headerLines:headers lavfOptions:lavfOptions playWhenReady:play
-              initialPositionMs:position decoderPriority:decoder];
+              initialPositionMs:position initialProgressFraction:fraction decoderPriority:decoder];
         [self runOnUiSync:^{
             [self updatePeriodicTimers];
             [self syncControls];
@@ -2744,9 +2758,9 @@ static char kPlayerUiQueueKey;
         [_controlsResizeEndTimer invalidate];
         _controlsResizeEndTimer = nil;
         [self endWindowTracking];
-        if (_mediaKeyMonitor) {
-            [NSEvent removeMonitor:_mediaKeyMonitor];
-            _mediaKeyMonitor = nil;
+        if (_playerKeyMonitor) {
+            [NSEvent removeMonitor:_playerKeyMonitor];
+            _playerKeyMonitor = nil;
         }
         [self deactivateRemoteCommands];
         _controlsWebReady = NO;
@@ -2858,7 +2872,19 @@ static char kPlayerUiQueueKey;
 - (void)setSpeed:(double)speed {
     if (!_mpv) return;
     double clamped = fmax(0.25, fmin(4.0, speed));
+    // AVFoundation keeps audio queued at the old rate: a large change is flushed with a zero seek.
+    // The seekable check reads mpv, so it runs on the engine queue, after the speed change.
+    const bool flushBufferedAudio = _aoIsAvfoundation.load() && ![self isPaused] &&
+        fabs(clamped - _cachedSpeed.load()) >= 0.25;
     mpv_set_property_async(_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &clamped);
+    if (flushBufferedAudio) {
+        [self enqueueMpvBlock:^(mpv_handle *queuedMpv) {
+            int seekable = 0;
+            if (mpv_get_property(queuedMpv, "seekable", MPV_FORMAT_FLAG, &seekable) < 0 || !seekable) return;
+            const char *command[] = {"seek", "0", "relative+exact", nullptr};
+            mpv_command_async(queuedMpv, 0, command);
+        }];
+    }
     double currentPosition = [self estimatedPositionSeconds];
     [self storeCachedPosition:currentPosition at:CACurrentMediaTime()];
     _cachedSpeed.store(clamped);
@@ -2918,6 +2944,17 @@ static constexpr uint64_t kObserveSubCodecUserdata = 5;
         switch (event->event_id) {
             case MPV_EVENT_LOG_MESSAGE: {
                 mpv_event_log_message *line = (mpv_event_log_message *)event->data;
+                if (line && line->log_level <= MPV_LOG_LEVEL_ERROR) {
+                    // An audio decoder or output failure turns the end-file error into an audio error,
+                    // which offers playback without sound.
+                    NSString *prefix = line->prefix ? [NSString stringWithUTF8String:line->prefix] : @"";
+                    NSString *text = line->text ? [NSString stringWithUTF8String:line->text] : @"";
+                    NSString *lowerText = text.lowercaseString;
+                    if ([prefix hasPrefix:@"ad"] || [prefix hasPrefix:@"ao"] ||
+                        [lowerText containsString:@"audio decoder"] || [lowerText containsString:@"audio output"]) {
+                        _audioErrorSeen = YES;
+                    }
+                }
                 if (line) {
                     [self sendPlayerLog:line->prefix level:line->log_level text:line->text];
                 }
@@ -2971,7 +3008,7 @@ static constexpr uint64_t kObserveSubCodecUserdata = 5;
                 [self sendPlayerEvent:@"playbackSampleChanged" value:0.0];
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR && !_certificateFailureSeen) {
                     // The detailed error goes first: it may restart the source, which retires this player's events.
-                    [self sendPlayerEvent:@"mpvEndFileError" value:end->error];
+                    [self sendPlayerEvent:(_audioErrorSeen ? @"mpvEndFileAudioError" : @"mpvEndFileError") value:end->error];
                     [self sendPlayerEvent:@"playbackFailed" value:0.0];
                 }
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR && _certificateFailureSeen && !_certificatePromptSent) {
@@ -3747,6 +3784,10 @@ static constexpr uint64_t kObserveSubCodecUserdata = 5;
 
 - (void)selectAudioTrackId:(int)trackId {
     if (!_mpv) return;
+    if (trackId < 0) {
+        mpv_set_property_string(_mpv, "aid", "no");
+        return;
+    }
     int64_t id = trackId;
     mpv_set_property(_mpv, "aid", MPV_FORMAT_INT64, &id);
     [self refreshTrackCache];
@@ -4240,7 +4281,16 @@ static constexpr uint64_t kObserveSubCodecUserdata = 5;
     }
 }
 
-- (NSEvent *)handleMediaKeyEvent:(NSEvent *)event {
+- (NSEvent *)handlePlayerKeyEvent:(NSEvent *)event {
+    if (event.type == NSEventTypeKeyDown && _controlsWebReady && event.window &&
+        event.window == _webView.window && event.window.firstResponder == _webView) {
+        NSString *characters = event.charactersIgnoringModifiers;
+        unichar key = characters.length == 1 ? [characters characterAtIndex:0] : 0;
+        if (key >= NSUpArrowFunctionKey && key <= NSRightArrowFunctionKey) {
+            [_webView keyDown:event];
+            return nil;
+        }
+    }
     if (event.type != NSEventTypeSystemDefined || event.subtype != NX_SUBTYPE_AUX_CONTROL_BUTTONS) {
         return event;
     }
@@ -4747,6 +4797,37 @@ static void NuvioDeleteTrustFileOnExit(JNIEnv *env, NSString *path) {
     env->DeleteLocalRef(fileClass);
 }
 
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_macosVideoApplications(JNIEnv *env, jobject) {
+    @autoreleasepool {
+        NSMutableOrderedSet<NSURL *> *urls = [NSMutableOrderedSet orderedSet];
+        for (NSString *extension in @[@"mp4", @"mkv", @"avi"]) {
+            UTType *type = [UTType typeWithFilenameExtension:extension];
+            if (type) [urls addObjectsFromArray:[NSWorkspace.sharedWorkspace URLsForApplicationsToOpenContentType:type]];
+        }
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        for (NSURL *url in urls) {
+            NSBundle *bundle = [NSBundle bundleWithURL:url];
+            NSString *category = bundle.infoDictionary[@"LSApplicationCategoryType"];
+            if (category.length && ![category isEqualToString:@"public.app-category.video"]) continue;
+            if (![NSFileManager.defaultManager isExecutableFileAtPath:bundle.executablePath]) continue;
+            for (NSDictionary *type in bundle.infoDictionary[@"CFBundleDocumentTypes"]) {
+                if ([type[@"CFBundleTypeRole"] isEqualToString:@"Viewer"]) {
+                    [paths addObject:url.path];
+                    break;
+                }
+            }
+        }
+        jobjectArray result = env->NewObjectArray((jsize)paths.count, env->FindClass("java/lang/String"), nullptr);
+        for (NSUInteger i = 0; i < paths.count; ++i) {
+            jstring path = javaStringFromNSString(env, paths[i]);
+            env->SetObjectArrayElement(result, (jsize)i, path);
+            env->DeleteLocalRef(path);
+        }
+        return result;
+    }
+}
+
 static jlong createMacosPlayerHandle(
     JNIEnv *env,
     jlong hostViewPtr,
@@ -4755,6 +4836,7 @@ static jlong createMacosPlayerHandle(
     jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
+    jfloat initialProgressFraction,
     jstring controlsPageUrl,
     jint decoderPriority,
     BOOL inMiniPlayer,
@@ -4875,6 +4957,7 @@ static jlong createMacosPlayerHandle(
                           lavfOptions:[NSString stringWithUTF8String:lavf.c_str()]
                          playWhenReady:playWhenReady == JNI_TRUE
                       initialPositionMs:initialPositionMs
+                initialProgressFraction:initialProgressFraction
                        decoderPriority:decoderPriority];
         } @catch (NSException *exception) {
             error = exception.reason ?: exception.name;
@@ -4902,6 +4985,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
     jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
+    jfloat initialProgressFraction,
     jstring controlsPageUrl,
     jint decoderPriority,
     jboolean /* nvidiaRtxSuperResolutionEnabled */,
@@ -4922,6 +5006,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
         lavfOptions,
         playWhenReady,
         initialPositionMs,
+        initialProgressFraction,
         controlsPageUrl,
         decoderPriority,
         inMiniPlayer == JNI_TRUE,
@@ -4946,6 +5031,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
+    jfloat initialProgressFraction,
     jstring controlsPageUrl,
     jint decoderPriority,
     jboolean /* nvidiaRtxSuperResolutionEnabled */,
@@ -4961,6 +5047,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
         lavfOptions,
         playWhenReady,
         initialPositionMs,
+        initialProgressFraction,
         controlsPageUrl,
         decoderPriority,
         NO,
@@ -4999,6 +5086,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMacos(
         nullptr,
         playWhenReady,
         initialPositionMs,
+        0.0f,
         controlsPageUrl,
         decoderPriority,
         inMiniPlayer == JNI_TRUE,
@@ -5033,6 +5121,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createHeadlessMaco
         nullptr,
         playWhenReady,
         initialPositionMs,
+        0.0f,
         nullptr,
         2,
         inMiniPlayer == JNI_TRUE,

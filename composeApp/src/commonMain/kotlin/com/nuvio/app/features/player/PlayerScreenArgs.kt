@@ -49,7 +49,7 @@ internal data class PlayerScreenArgs(
     val onSystemBackHandlerChanged: (handler: (() -> Unit)?) -> Unit = {},
     /** Told, before every Back request, where to go after it: null for a plain Back. */
     val onExitTarget: (PlayerExitTarget?) -> Unit = {},
-    val onOpenInExternalPlayer: ((ExternalPlayerPlaybackRequest) -> Unit)?,
+    val onOpenInExternalPlayer: ((ExternalPlayerPlaybackRequest) -> Boolean)?,
     val onOpenExternalUrl: ((String) -> Unit)?,
     val modifier: Modifier,
     val logo: String?,

@@ -90,7 +90,7 @@ class MacosNativeMiniPlayerBridgeTest {
                 pointer = AwtNativeViewResolver.resolveNativeViewPointer(host)
             }
             handle = RealNativePlayerBackend.create(
-                pointer, video.absolutePath, emptyArray(), "", true, 0L,
+                pointer, video.absolutePath, emptyArray(), "", true, 0L, 0f,
                 RealNativePlayerBackend.controlsPageUrl(), 2, false, false,
                 NativePlayerEventSink { _, _ -> }, remoteCommandsEnabled = false,
             )

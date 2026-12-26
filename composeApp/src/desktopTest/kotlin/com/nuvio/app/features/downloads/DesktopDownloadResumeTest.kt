@@ -371,7 +371,7 @@ class DesktopDownloadResumeTest : com.nuvio.app.core.network.TrustedLocalServerT
 
         val outcome = downloadWithHeaders(body, mapOf("ETag" to "\"${md5Hex(body + 1)}-4\"", "x-amz-request-id" to "ABC"))
 
-        assertTrue(outcome.successUri != null)
+        assertTrue(outcome.successUri != null, outcome.failure)
         assertEquals(false, outcome.digestVerified)
     }
 
@@ -381,7 +381,7 @@ class DesktopDownloadResumeTest : com.nuvio.app.core.network.TrustedLocalServerT
 
         val outcome = downloadWithHeaders(body, emptyMap())
 
-        assertTrue(outcome.successUri != null)
+        assertTrue(outcome.successUri != null, outcome.failure)
         assertEquals(false, outcome.digestVerified)
     }
 
@@ -393,6 +393,49 @@ class DesktopDownloadResumeTest : com.nuvio.app.core.network.TrustedLocalServerT
 
         assertTrue(outcome.successUri != null, outcome.failure)
         assertEquals(false, outcome.digestVerified)
+    }
+
+    @Test
+    fun pausingReleasesAStalledResponse() {
+        val headersReceived = CountDownLatch(1)
+        val paused = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/video.mkv") { exchange ->
+            exchange.sendResponseHeaders(200, 2)
+            exchange.responseBody.write(1)
+            exchange.responseBody.flush()
+            // The body has started and then goes silent. The downloader reads the first bytes of a body
+            // before it reports progress, so the test waits on the server instead of on a progress call.
+            headersReceived.countDown()
+            release.await(15, TimeUnit.SECONDS)
+            exchange.close()
+        }
+        server.start()
+
+        val fileName = "pause-test-${System.nanoTime()}.mkv"
+        try {
+            val handle = DownloadsPlatformDownloader.start(
+                request = DownloadPlatformRequest(
+                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                ),
+                onProgress = { _, _ -> },
+                onSuccess = { _, _ -> },
+                onFailure = {},
+                onPaused = { paused.countDown() },
+            )
+            assertTrue(headersReceived.await(5, TimeUnit.SECONDS))
+            // Let the client receive the headers and the first byte before the pause.
+            Thread.sleep(200)
+            handle.cancel()
+            assertTrue(paused.await(5, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            server.stop(0)
+            val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile()
+            File(downloadsDir, fileName).delete()
+            File(downloadsDir, "$fileName.part").delete()
+        }
     }
 
     @Test

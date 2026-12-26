@@ -18,7 +18,7 @@ static bool afterWakeup;
 @interface FailingPlayer : MpvWebPlayer
 @end
 @implementation FailingPlayer
-- (void)startMpvWithSource:(NSString *)source headerLines:(NSArray<NSString *> *)headers lavfOptions:(NSString *)lavfOptions playWhenReady:(BOOL)ready initialPositionMs:(long long)position decoderPriority:(int)decoder {
+- (void)startMpvWithSource:(NSString *)source headerLines:(NSArray<NSString *> *)headers lavfOptions:(NSString *)lavfOptions playWhenReady:(BOOL)ready initialPositionMs:(long long)position initialProgressFraction:(float)fraction decoderPriority:(int)decoder {
     mpv_handle *handle = mpv_create();
     Ivar ivar = class_getInstanceVariable([MpvWebPlayer class], "_mpv");
     memcpy((char *)(__bridge void *)self + ivar_getOffset(ivar), &handle, sizeof(handle));
@@ -225,7 +225,8 @@ int main(int argc, char **argv) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @try {
                 [player startPlaybackWithSource:source headerLines:@[] lavfOptions:@""
-                                  playWhenReady:renderMode initialPositionMs:0 decoderPriority:2];
+                                  playWhenReady:renderMode initialPositionMs:0
+                        initialProgressFraction:0 decoderPriority:2];
                 if (renderMode) result = 0;
             } @catch (NSException *exception) {
                 result = [exception.name isEqual:@"StartupProbe"] ? 0 : 23;

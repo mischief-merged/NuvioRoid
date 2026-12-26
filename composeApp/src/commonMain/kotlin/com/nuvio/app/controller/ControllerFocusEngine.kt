@@ -4,12 +4,17 @@
  */
 package com.nuvio.app.controller
 
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateTo
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
@@ -30,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
@@ -49,6 +55,11 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -56,7 +67,9 @@ import com.nuvio.app.controller.audio.ControllerSoundPlayer
 import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.disarmKeyboardFocusOnPress
 import com.nuvio.app.core.ui.drawKeyboardFocusIndicator
+import com.nuvio.app.core.ui.focusRingBrush
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.themePalette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -1430,14 +1443,14 @@ object ControllerFocusEngine {
 
         return rows.map { list ->
             val sortedList = list.sortedBy { it.boundsInRoot.left }
-            val minTop = sortedList.minOf { it.boundsInRoot.top }
-            val maxBottom = sortedList.maxOf { it.boundsInRoot.bottom }
-            val avgCenterY = sortedList.map { it.boundsInRoot.center.y }.average().toFloat()
             val sample = sortedList.first()
+            val bounds = sortedList.map {
+                if (isHomeTabActive && it.rowLazyListState != null) it.unclippedBoundsInRoot else it.boundsInRoot
+            }
             FocusContentRow(
-                top = minTop,
-                bottom = maxBottom,
-                centerY = avgCenterY,
+                top = bounds.minOf { it.top },
+                bottom = bounds.maxOf { it.bottom },
+                centerY = bounds.map { it.center.y }.average().toFloat(),
                 nodes = sortedList,
                 groupKey = sample.groupKey,
                 rowLazyListState = sample.rowLazyListState,
@@ -1508,8 +1521,11 @@ object ControllerFocusEngine {
             _isTopBarVisibleByScroll.value = false
         }
 
+        val enteringNavigation = isHomeTabActive && !ControllerManager.isNavigationActive.value
+        val animateScroll = isHomeTabActive || activeVerticalScrollJob?.isActive != true
         activeVerticalScrollJob?.cancel()
         activeVerticalScrollJob = scope.launch {
+            if (enteringNavigation) withFrameNanos { }
             val vh = listState?.layoutInfo?.viewportSize?.height?.toFloat()
                 ?: gridState?.layoutInfo?.viewportSize?.height?.toFloat()
                 ?: 900f
@@ -1620,16 +1636,21 @@ object ControllerFocusEngine {
             }
 
             if (abs(delta) > 4f) {
-                // Center the newly focused row immediately. An animated scroll (300 ms) cannot
-                // finish between key repeats, so rows used to stay pinned at the screen edge where
-                // the ring was clipped and looked like it had disappeared.
-                if (listState != null) {
-                    runCatching { listState.scrollBy(delta) }
-                } else if (gridState != null) {
-                    runCatching { gridState.scrollBy(delta) }
-                } else if (scrollState != null) {
-                    runCatching { scrollState.scrollBy(delta) }
-                }
+                val container: ScrollableState? = listState ?: gridState ?: scrollState
+                container?.let { runCatching { it.focusScrollBy(delta, animated = animateScroll) } }
+            }
+        }
+    }
+
+    private suspend fun ScrollableState.focusScrollBy(delta: Float, animated: Boolean) {
+        scroll(MutatePriority.UserInput) {
+            if (!animated) {
+                scrollBy(delta)
+                return@scroll
+            }
+            var scrolled = 0f
+            animate(0f, delta, animationSpec = tween(200, easing = SnappyEaseOut)) { value, _ ->
+                scrolled += scrollBy(value - scrolled)
             }
         }
     }
@@ -1942,6 +1963,37 @@ object ControllerFocusEngine {
         return false
     }
 
+    private suspend fun revealHomeRow(
+        listState: LazyListState,
+        current: ControllerFocusNode,
+        direction: ControllerDirection,
+        distance: Float,
+    ) {
+        val step = if (direction == ControllerDirection.Down) 1 else -1
+        var target: ControllerFocusNode? = null
+        listState.scroll(MutatePriority.UserInput) {
+            var moved = 0f
+            AnimationState(0f).animateTo(step * distance, tween(200, easing = FastOutSlowInEasing)) {
+                moved += scrollBy(value - moved)
+                val rows = getComposedContentRows()
+                val index = rows.indexOfFirst { row -> row.nodes.any { it.id == current.id } }
+                val next = when {
+                    index >= 0 -> rows.getOrNull(index + step)
+                    step > 0 -> rows.firstOrNull()
+                    else -> rows.lastOrNull()
+                }
+                target = next?.let { selectBestTargetNodeInRow(current, it) }
+                if (target != null) cancelAnimation()
+            }
+        }
+        val node = target
+        if (node != null) {
+            focusNodeInternal(node, triggerScroll = true, direction = direction)
+        } else {
+            ensureValidFocus()
+        }
+    }
+
     private fun handleContentVerticalNavigation(
         current: ControllerFocusNode,
         direction: ControllerDirection,
@@ -2054,6 +2106,9 @@ object ControllerFocusEngine {
         val gridState = activeScroll?.lazyGridState
         val scrollState = activeScroll?.scrollState
         val scope = activeScroll?.scope ?: activeCoroutineScope ?: current.coroutineScope
+        val homeList = listState?.takeIf { isHomeTabActive }
+        val waitForScroll = activeVerticalScrollJob?.isActive == true &&
+            (homeList == null || current.boundsInRoot.height + 1f < current.unclippedBoundsInRoot.height)
 
         if (direction == ControllerDirection.Down) {
             if (isHomeTabActive) {
@@ -2073,10 +2128,7 @@ object ControllerFocusEngine {
                 (scrollState != null && scrollState.canScrollForward)
 
             if (canScrollDown && scope != null) {
-                // A held direction must not restart an in-flight scroll: cancelling the animation
-                // on every key repeat kept focus on a row that was about to be recycled, so the
-                // selection vanished and navigation crawled.
-                if (activeVerticalScrollJob?.isActive == true) return true
+                if (waitForScroll) return true
                 val vh = listState?.layoutInfo?.viewportSize?.height?.toFloat()
                     ?: gridState?.layoutInfo?.viewportSize?.height?.toFloat()
                     ?: 900f
@@ -2085,6 +2137,7 @@ object ControllerFocusEngine {
 
                 activeVerticalScrollJob?.cancel()
                 activeVerticalScrollJob = scope.launch {
+                    if (homeList != null) return@launch revealHomeRow(homeList, current, direction, scrollDistance)
                     val fallbackSpec = tween<Float>(200, easing = FastOutSlowInEasing)
                     if (listState != null) {
                         runCatching { listState.animateScrollBy(scrollDistance, fallbackSpec) }
@@ -2143,7 +2196,7 @@ object ControllerFocusEngine {
                 (scrollState != null && scrollState.canScrollBackward)
 
             if (canScrollUp && scope != null) {
-                if (activeVerticalScrollJob?.isActive == true) return true
+                if (waitForScroll) return true
                 val vh = listState?.layoutInfo?.viewportSize?.height?.toFloat()
                     ?: gridState?.layoutInfo?.viewportSize?.height?.toFloat()
                     ?: 900f
@@ -2156,6 +2209,7 @@ object ControllerFocusEngine {
 
                 activeVerticalScrollJob?.cancel()
                 activeVerticalScrollJob = scope.launch {
+                    if (homeList != null) return@launch revealHomeRow(homeList, current, direction, scrollDistance)
                     if (isAtTopBoundary) {
                         if (listState != null) runCatching { listState.animateScrollToItem(0, 0) }
                         else if (gridState != null) runCatching { gridState.animateScrollToItem(0, 0) }
@@ -3006,6 +3060,7 @@ fun Modifier.controllerFocusable(
         animationSpec = tween(durationMillis = 180),
         label = "controller_focus_sheen",
     )
+    val ringBrush = MaterialTheme.themePalette.focusRingBrush()
 
     this
         .bringIntoViewRequester(bringIntoViewRequester)
@@ -3053,11 +3108,138 @@ fun Modifier.controllerFocusable(
                     )
                 }
             }
+            // The ring shows only while keyboard focus is armed, so it is always on the element
+            // Enter acts on. Read during draw so arming it does not recompose.
             if (isFocused && !hideFocusRing && KeyboardFocus.armed) {
-                drawKeyboardFocusIndicator(
-                    shape ?: RoundedCornerShape(cornerRadius),
-                    3.dp,
-                )
+                if (useHaloFocusRing) {
+                    // Play Button Halo / High-Contrast Focus Ring:
+                    // Rendered strictly OUTSIDE the button perimeter so it never encroaches into the white button fill or icon:
+                    // 1. Dark separation ring (1.5px solid #090A10) right at the button boundary
+                    // 2. Crisp white outline (1.5px solid #FFFFFF) offset outward by 1.5px
+                    // 3. Diffused outer white glow (rgba(255, 255, 255, 0.55)) fading outward
+                    // 4. Outer subtle drop shadow
+                    val sepStrokePx = 1.5f.dp.toPx()
+                    val whiteStrokePx = 1.5f.dp.toPx()
+                    val glowStrokePx = 3.5f.dp.toPx()
+                    val shadowStrokePx = 5.dp.toPx()
+
+                    val outlineOffsetPx = 1.5f.dp.toPx()
+                    val glowOffsetPx = 3.dp.toPx()
+                    val shadowOffsetPx = 5.5f.dp.toPx()
+
+                    if (shape != null) {
+                        // 1. Boundary separation ring
+                        drawOutline(
+                            outline = shape.createOutline(size, layoutDirection, this),
+                            color = Color(0xFF090A10),
+                            style = Stroke(width = sepStrokePx),
+                        )
+                        // 2. White outline offset outward
+                        translate(left = -outlineOffsetPx, top = -outlineOffsetPx) {
+                            val expandedSize = Size(size.width + outlineOffsetPx * 2, size.height + outlineOffsetPx * 2)
+                            drawOutline(
+                                outline = shape.createOutline(expandedSize, layoutDirection, this),
+                                color = Color.White,
+                                style = Stroke(width = whiteStrokePx),
+                            )
+                        }
+                        // 3. Diffused white glow
+                        translate(left = -glowOffsetPx, top = -glowOffsetPx) {
+                            val expandedSize = Size(size.width + glowOffsetPx * 2, size.height + glowOffsetPx * 2)
+                            drawOutline(
+                                outline = shape.createOutline(expandedSize, layoutDirection, this),
+                                color = Color.White.copy(alpha = 0.55f),
+                                style = Stroke(width = glowStrokePx),
+                            )
+                        }
+                        // 4. Subtle outer shadow
+                        translate(left = -shadowOffsetPx, top = -shadowOffsetPx) {
+                            val expandedSize = Size(size.width + shadowOffsetPx * 2, size.height + shadowOffsetPx * 2)
+                            drawOutline(
+                                outline = shape.createOutline(expandedSize, layoutDirection, this),
+                                color = Color.Black.copy(alpha = 0.50f),
+                                style = Stroke(width = shadowStrokePx),
+                            )
+                        }
+                    } else {
+                        val radiusPx = cornerRadius.toPx()
+                        // 1. Boundary separation ring
+                        drawRoundRect(
+                            color = Color(0xFF090A10),
+                            topLeft = Offset.Zero,
+                            size = size,
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            style = Stroke(width = sepStrokePx),
+                        )
+                        // 2. White outline offset outward
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(-outlineOffsetPx, -outlineOffsetPx),
+                            size = Size(size.width + outlineOffsetPx * 2, size.height + outlineOffsetPx * 2),
+                            cornerRadius = CornerRadius(radiusPx + outlineOffsetPx, radiusPx + outlineOffsetPx),
+                            style = Stroke(width = whiteStrokePx),
+                        )
+                        // 3. Diffused white glow
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.55f),
+                            topLeft = Offset(-glowOffsetPx, -glowOffsetPx),
+                            size = Size(size.width + glowOffsetPx * 2, size.height + glowOffsetPx * 2),
+                            cornerRadius = CornerRadius(radiusPx + glowOffsetPx, radiusPx + glowOffsetPx),
+                            style = Stroke(width = glowStrokePx),
+                        )
+                        // 4. Subtle outer shadow
+                        drawRoundRect(
+                            color = Color.Black.copy(alpha = 0.50f),
+                            topLeft = Offset(-shadowOffsetPx, -shadowOffsetPx),
+                            size = Size(size.width + shadowOffsetPx * 2, size.height + shadowOffsetPx * 2),
+                            cornerRadius = CornerRadius(radiusPx + shadowOffsetPx, radiusPx + shadowOffsetPx),
+                            style = Stroke(width = shadowStrokePx),
+                        )
+                    }
+                } else {
+                    // Subtle Modern Focus Ring across all cards/elements:
+                    // 1. Subtle drop shadow
+                    // 2. Soft diffused accent glow
+                    // 3. Accent border with a dark inner band
+                    val shadowStrokePx = 5.dp.toPx()
+                    val glowStrokePx = 3.5f.dp.toPx()
+
+                    if (shape != null) {
+                        val outline = shape.createOutline(size, layoutDirection, this)
+                        drawOutline(
+                            outline = outline,
+                            color = Color.Black.copy(alpha = 0.50f),
+                            style = Stroke(width = shadowStrokePx),
+                        )
+                        drawOutline(
+                            outline = outline,
+                            brush = ringBrush,
+                            alpha = 0.45f,
+                            style = Stroke(width = glowStrokePx),
+                        )
+                    } else {
+                        val radiusPx = cornerRadius.toPx()
+                        val cr = CornerRadius(radiusPx, radiusPx)
+                        drawRoundRect(
+                            color = Color.Black.copy(alpha = 0.50f),
+                            topLeft = Offset.Zero,
+                            size = size,
+                            cornerRadius = cr,
+                            style = Stroke(width = shadowStrokePx),
+                        )
+                        drawRoundRect(
+                            brush = ringBrush,
+                            alpha = 0.45f,
+                            topLeft = Offset.Zero,
+                            size = size,
+                            cornerRadius = cr,
+                            style = Stroke(width = glowStrokePx),
+                        )
+                    }
+                    // The accent border with a dark band inside it: the accent alone can sit close
+                    // to light artwork, and the dark band keeps the ring visible there.
+                    drawKeyboardFocusIndicator(shape ?: RoundedCornerShape(cornerRadius), 2.dp, ringBrush)
+                }
             }
         }
 }

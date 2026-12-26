@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.nuvio.app.controller.KeyboardFocus
+import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -41,7 +42,9 @@ internal actual fun Modifier.nuvioTooltip(label: String, spatialFocus: Boolean, 
     if (label.isBlank()) return this
     return composed {
         val interaction = remember { MutableInteractionSource() }
-        val hovered by interaction.collectIsHoveredAsState()
+        val pointerOver by interaction.collectIsHoveredAsState()
+        // A pointer left resting on a control does not keep its label up while a controller moves focus.
+        val hovered = pointerOver && !rememberIsControllerNavigationActive()
         var focused by remember { mutableStateOf(false) }
         val anchor = remember { TooltipAnchorNode() }
         val requested = hovered || ((focused || spatialFocus) && KeyboardFocus.armed)

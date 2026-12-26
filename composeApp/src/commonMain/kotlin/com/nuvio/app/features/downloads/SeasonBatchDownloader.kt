@@ -761,8 +761,10 @@ internal class SeasonBatchDownloader(
             state.hasActiveOrFinishedDownload(request, episode, minVideoBytes(episode)) -> QueueOutcome.AlreadyDownloaded
             else -> try {
                 when (enqueue(request, episode, stream)) {
+                    // A torrent source while peer-to-peer is off: the next source may still be usable.
                     DownloadEnqueueResult.MissingUrl,
-                    DownloadEnqueueResult.UnsupportedFormat -> QueueOutcome.Unusable
+                    DownloadEnqueueResult.UnsupportedFormat,
+                    DownloadEnqueueResult.P2pDisabled -> QueueOutcome.Unusable
                     DownloadEnqueueResult.Started,
                     DownloadEnqueueResult.Replaced -> {
                         batch.queued += episode

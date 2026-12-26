@@ -1,5 +1,6 @@
 package com.nuvio.app.core.storage
 
+import co.touchlab.kermit.Logger
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.OutputStream
@@ -15,6 +16,7 @@ import kotlin.io.path.exists
 
 internal object DesktopStorage {
     private val json = Json { ignoreUnknownKeys = true }
+    private val log = Logger.withTag("DesktopStorage")
     private val stores = mutableMapOf<String, Store>()
 
     private val defaultRootDir: Path by lazy {
@@ -387,6 +389,16 @@ internal object DesktopStorage {
         }
 
         fun remove(key: String) = change { properties.remove(key) != null }
+
+        /** Removes every key of this store, and only this store. */
+        fun clear() = change {
+            if (properties.isEmpty()) {
+                false
+            } else {
+                properties.clear()
+                true
+            }
+        }
 
         fun removeAll(keys: Iterable<String>) = change {
             var changed = false

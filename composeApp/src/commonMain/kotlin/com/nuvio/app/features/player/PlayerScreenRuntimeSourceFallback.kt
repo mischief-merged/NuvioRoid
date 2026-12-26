@@ -160,7 +160,7 @@ internal fun PlayerScreenRuntime.cancelSourceFailoverOnExit() {
  * Returns `true` when a fallback was started and the error must not be shown yet.
  */
 internal fun PlayerScreenRuntime.tryNextUsenetReleaseAfterError(message: String?): Boolean {
-    if (usenetFallbackJob?.isActive == true) return true
+    if (sourceReplacementInProgress) return true
     val failedUrl = activeSourceUrl
     if (!UsenetPlayback.failedForGood(failedUrl)) return false
     val session = usenetFallbackSession?.takeIf { it.ownsPlayback(failedUrl) }
@@ -417,7 +417,8 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
     message: String?,
     failureOverride: SourceFailure? = null,
 ): Boolean {
-    if (sourceFallbackJob?.isActive == true) return true
+    // A link refresh, a Usenet release switch or another failover already owns the playback.
+    if (sourceReplacementInProgress) return true
     val settings = playerSettingsUiState
     if (!settings.streamAutoPlayFallbackActive) return false
     if (settings.engineSwitchOnErrorBlocksSourceFailover) return false
@@ -497,6 +498,11 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
             }
             var polls = 0
             while (true) {
+                // Another source was started meanwhile (a link refresh or the user): this failover is over.
+                if (activeSourceUrl != failedUrl) {
+                    sourceFailoverTryingName = null
+                    return@launch
+                }
                 val state = failoverSourceSearch.state()
                 val ranked = rankedSourceFailoverCandidates(
                     streams = state.groups.flatMap { it.streams },
@@ -565,6 +571,10 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
                     },
                     extractStreamSubtitles = { stream -> stream?.externalSubtitles.orEmpty() },
                 )
+                if (activeSourceUrl != failedUrl) {
+                    sourceFailoverTryingName = null
+                    return@launch
+                }
                 val url = playable?.playableDirectUrl
                 if (playable == null || url.isNullOrBlank() || url == failedUrl) {
                     log.d { "Fallback source from ${next.addonName} has no playable link, trying the next one" }
