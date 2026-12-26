@@ -77,11 +77,74 @@ abstract class DesktopAccessibilityActions : TransformAction<TransformParameters
                 val action = name == "doAccessibleAction" && descriptor == "(I)Z"
                 val description = name == "getAccessibleActionDescription" && descriptor == "(I)Ljava/lang/String;"
                 val count = name == "getAccessibleActionCount" && descriptor == "()I"
-                if (!action && !description && !count) return original
+                val contains = name == "contains" && descriptor == "(Ljava/awt/Point;)Z"
+                val role = name == "computeAccessibleRole" && descriptor == "()Ljavax/accessibility/AccessibleRole;"
+                if (!action && !description && !count && !contains && !role) return original
                 patchedMethods++
                 return object : MethodVisitor(Opcodes.ASM9, original) {
                     override fun visitCode() {
                         super.visitCode()
+                        if (role) {
+                            // Without a declared role, a clickable with text was reported as plain
+                            // text, which macOS gives no press action. Report it as a button.
+                            val keep = Label()
+                            fun has(owner: String, getter: String) {
+                                visitVarInsn(Opcodes.ALOAD, 0)
+                                visitFieldInsn(Opcodes.GETFIELD, target, "this\$0", "Landroidx/compose/ui/platform/a11y/ComposeAccessible;")
+                                visitMethodInsn(
+                                    Opcodes.INVOKEVIRTUAL, "androidx/compose/ui/platform/a11y/ComposeAccessible",
+                                    "getSemanticsConfig", "()Landroidx/compose/ui/semantics/SemanticsConfiguration;", false,
+                                )
+                                visitFieldInsn(Opcodes.GETSTATIC, owner, "INSTANCE", "L$owner;")
+                                visitMethodInsn(Opcodes.INVOKEVIRTUAL, owner, getter, "()Landroidx/compose/ui/semantics/SemanticsPropertyKey;", false)
+                                visitMethodInsn(
+                                    Opcodes.INVOKEVIRTUAL, "androidx/compose/ui/semantics/SemanticsConfiguration",
+                                    "contains", "(Landroidx/compose/ui/semantics/SemanticsPropertyKey;)Z", false,
+                                )
+                            }
+                            has("androidx/compose/ui/semantics/DesktopSemanticsProperties", "getAwtRole")
+                            visitJumpInsn(Opcodes.IFNE, keep)
+                            has("androidx/compose/ui/semantics/SemanticsProperties", "getRole")
+                            visitJumpInsn(Opcodes.IFNE, keep)
+                            has("androidx/compose/ui/semantics/SemanticsActions", "getSetText")
+                            visitJumpInsn(Opcodes.IFNE, keep)
+                            has("androidx/compose/ui/semantics/SemanticsActions", "getOnClick")
+                            visitJumpInsn(Opcodes.IFEQ, keep)
+                            visitFieldInsn(Opcodes.GETSTATIC, "javax/accessibility/AccessibleRole", "PUSH_BUTTON", "Ljavax/accessibility/AccessibleRole;")
+                            visitInsn(Opcodes.ARETURN)
+                            visitLabel(keep)
+                            visitFrame(Opcodes.F_SAME, 0, null, 0, null)
+                            return
+                        }
+                        if (contains) {
+                            // A popup's container spans the whole window. Letting it claim every
+                            // point hid the controls under a tooltip from pointer hit tests.
+                            val claim = Label()
+                            visitVarInsn(Opcodes.ALOAD, 0)
+                            visitFieldInsn(Opcodes.GETFIELD, target, "this\$0", "Landroidx/compose/ui/platform/a11y/ComposeAccessible;")
+                            visitMethodInsn(
+                                Opcodes.INVOKEVIRTUAL, "androidx/compose/ui/platform/a11y/ComposeAccessible",
+                                "getSemanticsConfig", "()Landroidx/compose/ui/semantics/SemanticsConfiguration;", false,
+                            )
+                            visitFieldInsn(
+                                Opcodes.GETSTATIC, "androidx/compose/ui/semantics/SemanticsProperties",
+                                "INSTANCE", "Landroidx/compose/ui/semantics/SemanticsProperties;",
+                            )
+                            visitMethodInsn(
+                                Opcodes.INVOKEVIRTUAL, "androidx/compose/ui/semantics/SemanticsProperties",
+                                "getIsPopup", "()Landroidx/compose/ui/semantics/SemanticsPropertyKey;", false,
+                            )
+                            visitMethodInsn(
+                                Opcodes.INVOKEVIRTUAL, "androidx/compose/ui/semantics/SemanticsConfiguration",
+                                "contains", "(Landroidx/compose/ui/semantics/SemanticsPropertyKey;)Z", false,
+                            )
+                            visitJumpInsn(Opcodes.IFEQ, claim)
+                            visitInsn(Opcodes.ICONST_0)
+                            visitInsn(Opcodes.IRETURN)
+                            visitLabel(claim)
+                            visitFrame(Opcodes.F_SAME, 0, null, 0, null)
+                            return
+                        }
                         if (count) {
                             visitVarInsn(Opcodes.ALOAD, 0)
                             visitMethodInsn(Opcodes.INVOKESPECIAL, target, "updateAccessibleActions", "()V", false)
@@ -136,7 +199,7 @@ abstract class DesktopAccessibilityActions : TransformAction<TransformParameters
             }
         }
         reader.accept(visitor, 0)
-        check(patchedMethods == 3) { "Desktop accessibility action methods have changed" }
+        check(patchedMethods == 5) { "Desktop accessibility action methods have changed" }
         return writer.toByteArray()
     }
 }
