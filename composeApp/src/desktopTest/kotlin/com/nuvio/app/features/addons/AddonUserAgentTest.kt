@@ -21,6 +21,9 @@ class AddonUserAgentTest {
             exchange.responseBody.use { it.write(body) }
         }
         server.start()
+        // This fork refuses addresses on this computer unless they are saved as the user's own server.
+        val trusted = "127.0.0.1" !in com.nuvio.app.core.network.TrustedHomeServers.hosts()
+        if (trusted) com.nuvio.app.core.network.TrustedHomeServers.add("127.0.0.1")
         try {
             val url = "http://127.0.0.1:${server.address.port}/manifest.json"
             runBlocking {
@@ -29,6 +32,7 @@ class AddonUserAgentTest {
             }
         } finally {
             server.stop(0)
+            if (trusted) com.nuvio.app.core.network.TrustedHomeServers.remove("127.0.0.1")
         }
         assertEquals(listOf<String?>("NuvioDesktop/${AppVersionConfig.DESKTOP_VERSION_NAME}", "Custom/1.0"), seen.toList())
     }
