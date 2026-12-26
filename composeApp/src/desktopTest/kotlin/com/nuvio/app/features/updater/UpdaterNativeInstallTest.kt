@@ -192,7 +192,7 @@ class UpdaterNativeInstallTest {
     ) {
         val item = runCatching {
             checkedUpdaterTestPath(trashed,
-                trashRoot ?: Path.of(System.getProperty("user.home"), ".Trash"), directChild = true)
+                trashRoot ?: realUserTrash(), directChild = true)
         }.getOrNull() ?: return
         remove(item)
     }
@@ -383,7 +383,7 @@ class UpdaterNativeInstallTest {
         command("/bin/sh", "-c", script)
         val trashed = Path.of(resultPath.readText().trim())
         try {
-            assertEquals(Path.of(System.getProperty("user.home"), ".Trash").toRealPath(), trashed.parent.toRealPath())
+            assertEquals(realUserTrash().toRealPath(), trashed.parent.toRealPath())
             assertFalse(trashed.fileName.toString().startsWith("."))
             assertTrue(trashed.fileName.toString().startsWith("NuvioRoid"))
             assertEquals(originalKey, Files.readAttributes(trashed, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
@@ -478,7 +478,7 @@ class UpdaterNativeInstallTest {
         val output = command(*(MacOsUpdateInstaller.defaultTrashCommand + app.toString()).toTypedArray()).trim()
         val trashed = Path.of(output)
         try {
-            val trashRoot = Path.of(System.getProperty("user.home"), ".Trash").toRealPath()
+            val trashRoot = realUserTrash().toRealPath()
             assertEquals(trashRoot, trashed.parent.toRealPath(), output)
             assertEquals(app.fileName, trashed.fileName)
             assertFalse(Files.exists(app))
@@ -600,3 +600,6 @@ class UpdaterNativeInstallTest {
         return Files.readString(output)
     }
 }
+
+// Tests run with a throwaway HOME and user.home; Finder's Trash command still uses the account's own Trash.
+private fun realUserTrash(): Path = Path.of("/Users", System.getProperty("user.name"), ".Trash")

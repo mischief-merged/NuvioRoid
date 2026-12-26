@@ -1,6 +1,6 @@
 package com.nuvio.app.features.addons
 
-import com.nuvio.app.core.build.AppVersionConfig
+import com.nuvio.app.core.build.AppVersionPolicy
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import java.net.InetAddress
@@ -34,6 +34,6 @@ class AddonUserAgentTest {
             server.stop(0)
             if (trusted) com.nuvio.app.core.network.TrustedHomeServers.remove("127.0.0.1")
         }
-        assertEquals(listOf<String?>("NuvioDesktop/${AppVersionConfig.DESKTOP_VERSION_NAME}", "Custom/1.0"), seen.toList())
+        assertEquals(listOf<String?>("NuvioDesktop/${AppVersionPolicy.displayVersionName}", "Custom/1.0"), seen.toList())
     }
 }
