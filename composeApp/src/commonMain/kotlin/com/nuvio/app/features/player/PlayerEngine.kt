@@ -20,6 +20,8 @@ interface PlayerEngineController {
     fun seekToForCaptionReplay(positionMs: Long, requestId: Long) { seekTo(positionMs) }
     fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) { seekBy(offsetMs) }
     fun retry()
+    /** Reloads the current stream with the audio track disabled (e.g. missing ClearKey audio key). */
+    fun playWithoutAudio() {}
     fun setPlaybackSpeed(speed: Float)
     fun setMuted(muted: Boolean) {}
     /** Adjusts output volume by [deltaFraction] on a 0..1 scale; true when the platform applied it. */
@@ -551,6 +553,7 @@ expect fun PlatformPlayerSurface(
     modifier: Modifier = Modifier,
     playWhenReady: Boolean = true,
     initialPositionMs: Long? = null,
+    initialProgressFraction: Float? = null,
     initialPositionRequestKey: String? = null,
     resizeMode: PlayerResizeMode = PlayerResizeMode.Fit,
     playbackEngine: AndroidPlaybackEngine? = null,

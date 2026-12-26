@@ -28,7 +28,6 @@ class MemoryRetentionTest {
         checkMaps("features.debrid.DirectDebridPlaybackResolver", "resolvedCache")
         checkMaps("features.catalog.CatalogRepository", "scrollPositions", expected = 64)
         checkMaps("features.debrid.DebridStreamMetadata", "tokenRegexCache")
-        checkMaps("features.trakt.TraktProgressRepository", "episodeProgressFetchedAtMsByContentId", "episodeProgressLastAttemptAtMsByContentId")
     }
 
     @Test fun localControlsImagesHaveFiniteCapacity() {

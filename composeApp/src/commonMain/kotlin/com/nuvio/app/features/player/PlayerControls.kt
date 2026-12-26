@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -120,6 +121,7 @@ internal fun PlayerControlsShell(
     onResizeModeClick: () -> Unit,
     onSpeedClick: () -> Unit,
     onSubtitleClick: () -> Unit,
+    onSubtitleLongClick: () -> Unit = {},
     onAudioClick: () -> Unit,
     onVideoSettingsClick: (() -> Unit)? = null,
     onSourcesClick: (() -> Unit)? = null,
@@ -170,6 +172,7 @@ internal fun PlayerControlsShell(
             onScrubChange = onScrubChange,
             onScrubFinished = onScrubFinished,
             onSubtitleClick = onSubtitleClick,
+            onSubtitleLongClick = onSubtitleLongClick,
             onAudioClick = onAudioClick,
             onSourcesClick = onSourcesClick,
             onEpisodesClick = onEpisodesClick,
@@ -332,6 +335,7 @@ internal fun PlayerControlsShell(
                     onResizeModeClick = onResizeModeClick,
                     onSpeedClick = onSpeedClick,
                     onSubtitleClick = onSubtitleClick,
+                    onSubtitleLongClick = onSubtitleLongClick,
                     onAudioClick = onAudioClick,
                     onSourcesClick = onSourcesClick,
                     sourcesLabel = sourcesLabel,
@@ -386,6 +390,7 @@ internal fun PlayerControlsShell(
                         metrics = metrics,
                         resizeMode = resizeMode,
                         onSubtitleClick = onSubtitleClick,
+                        onSubtitleLongClick = onSubtitleLongClick,
                         onAudioClick = onAudioClick,
                         onSourcesClick = onSourcesClick,
                         sourcesLabel = sourcesLabel,
@@ -732,6 +737,7 @@ private fun ProgressControls(
     onResizeModeClick: () -> Unit,
     onSpeedClick: () -> Unit,
     onSubtitleClick: () -> Unit,
+    onSubtitleLongClick: () -> Unit,
     onAudioClick: () -> Unit,
     onSourcesClick: (() -> Unit)? = null,
     sourcesLabel: String = stringResource(Res.string.compose_player_sources),
@@ -792,6 +798,7 @@ private fun ProgressControls(
                         label = stringResource(Res.string.compose_player_subs),
                         painter = subtitlesPainter,
                         onClick = onSubtitleClick,
+                        onLongClick = onSubtitleLongClick,
                     )
                     PlayerActionPillButton(
                         label = stringResource(Res.string.compose_player_audio),
@@ -1063,11 +1070,18 @@ private fun PlayerActionPillButton(
     onClick: () -> Unit,
     icon: ImageVector? = null,
     painter: Painter? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                },
+            )
             .padding(horizontal = 12.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
+import com.nuvio.app.controller.RegisterControllerHandler
 
 // Registers with both Compose's window back dispatcher and the desktop Escape shortcut stack,
 // so local back handlers (sheets, settings sub-pages, Downloads show page) run before root
@@ -17,6 +18,13 @@ actual fun PlatformBackHandler(
     enabled: Boolean,
     onBack: () -> Unit,
 ) {
+    if (enabled) {
+        RegisterControllerHandler(onBack = {
+            onBack()
+            true
+        })
+    }
+
     NavigationBackHandler(
         state = rememberNavigationEventState(NavigationEventInfo.None),
         isBackEnabled = enabled,

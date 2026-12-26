@@ -34,6 +34,7 @@ internal fun PlayerScreenRuntime.configureAutoSyncController(
         videoId = activeVideoId?.takeIf { it.isNotBlank() },
     )
     controller.setAutoSyncSubtitleCandidates(currentAutoSyncCandidates())
+    controller.setAutoSyncOverrides(autoSyncOverrides.toMap())
     controller.setAutoSyncAppliedListener { subtitleUrl, delayMs ->
         if (playerController !== controller) return@setAutoSyncAppliedListener
         endCaptionReplayForSubtitleResult()

@@ -1,7 +1,7 @@
 package com.nuvio.app.core.network
 
 import com.nuvio.app.core.auth.AuthRepository
-import com.nuvio.app.core.build.AppVersionConfig
+import com.nuvio.app.core.build.appUserAgent
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.annotations.SupabaseExperimental
 import io.github.jan.supabase.annotations.SupabaseInternal
@@ -340,8 +340,7 @@ object SupabaseProvider {
         }
     }
 
-    private fun currentUserAgent(): String =
-        "NuvioMobile/${AppVersionConfig.VERSION_NAME.ifBlank { "dev" }}"
+    private fun currentUserAgent(): String = appUserAgent
 
     suspend fun reset() {
         val previous = synchronized(clientLock) {

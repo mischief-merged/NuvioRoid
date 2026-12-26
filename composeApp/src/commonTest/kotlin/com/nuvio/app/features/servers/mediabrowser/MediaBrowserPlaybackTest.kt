@@ -258,4 +258,18 @@ class MediaBrowserPlaybackTest {
         assertTrue(sent.url.encodedPath.endsWith("/Sessions/Playing/Stopped"))
         assertTrue(sent.text.contains("900000000"))
     }
+
+    @Test
+    fun jellyfinDownloadsTheChosenVersionWithTheTokenInAHeader() = runTest {
+        val download = jellyfin.download(session, request.target)
+        assertEquals("https://media.example.com/jellyfin/Items/ms1/Download", download.url)
+        assertTrue(download.headers.getValue("Authorization").contains("Token=\"secret\""))
+    }
+
+    @Test
+    fun embyDownloadsTheItem() = runTest {
+        val download = emby.download(session, request.target)
+        assertEquals("https://media.example.com/jellyfin/emby/Items/item1/Download", download.url)
+        assertTrue(download.headers.getValue("X-Emby-Authorization").contains("Token=\"secret\""))
+    }
 }

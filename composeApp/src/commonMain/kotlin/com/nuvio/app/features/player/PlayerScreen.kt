@@ -29,7 +29,7 @@ internal fun PlayerScreen(
     onSessionCloseFailed: (() -> Unit)? = null,
     onSystemBackHandlerChanged: (handler: (() -> Unit)?) -> Unit = {},
     onExitTarget: (PlayerExitTarget?) -> Unit = {},
-    onOpenInExternalPlayer: ((ExternalPlayerPlaybackRequest) -> Unit)? = null,
+    onOpenInExternalPlayer: ((ExternalPlayerPlaybackRequest) -> Boolean)? = null,
     onOpenExternalUrl: ((String) -> Unit)? = null,
     onOpenPartyMedia: (PartyMedia) -> Unit = {},
     modifier: Modifier = Modifier,

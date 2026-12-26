@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.PixelMap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.platform.testTag
@@ -40,8 +41,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Keyboard focus is a light band with a dark band beside it, so it stays visible on dark
- * artwork and on the dark app background. Hover and a mouse click do not draw it.
+ * Keyboard focus is a band in the theme accent with a dark band inside it, so it stays visible on
+ * light artwork as well as on dark artwork and the dark app background. Hover and a mouse click
+ * do not draw it.
  */
 class KeyboardFocusIndicatorTest {
     @get:Rule
@@ -89,6 +91,31 @@ class KeyboardFocusIndicatorTest {
         compose.onNodeWithTag("focus").requestFocus()
         compose.waitForIdle()
         assertTrue(edgeOf("focus").showsTwoToneFocusRing(), "keyboard focus")
+    }
+
+    @Test
+    fun the_outer_band_follows_the_theme_accent_and_keeps_the_dark_band_inside() {
+        compose.setContent {
+            NuvioTheme(appTheme = AppTheme.JADE) {
+                Box(
+                    Modifier
+                        .size(120.dp)
+                        .background(Color.White)
+                        .nuvioFocusBorder(RectangleShape)
+                        .focusable()
+                        .testTag("focus"),
+                )
+            }
+        }
+        ControllerManager.notifyNavigationInput()
+        compose.onNodeWithTag("focus").requestFocus()
+        compose.waitForIdle()
+
+        val pixels = edgeOf("focus")
+        val y = pixels.height / 2
+        val outer = pixels[0, y]
+        assertTrue(outer.green > outer.red + 0.2f && outer.green > outer.blue + 0.2f, "accent band: $outer")
+        assertTrue(pixels.rowShowsTwoToneRing(y), "dark band inside the accent on a white background")
     }
 
     @Test
@@ -387,8 +414,9 @@ private fun PixelMap.rowShowsTwoToneRing(y: Int): Boolean {
     return false
 }
 
+/** The outer band: the theme accent, or the light band, which is far brighter than the test backgrounds. */
 private fun isLightFocusRing(color: Color): Boolean =
-    color.alpha > 0.6f && color.red > 0.90f && color.green > 0.90f && color.blue > 0.92f
+    color.alpha > 0.6f && color.luminance() >= 0.35f
 
 private fun isDarkFocusRing(color: Color): Boolean =
     color.alpha > 0.6f && color.red < 0.08f && color.green < 0.08f && color.blue < 0.10f

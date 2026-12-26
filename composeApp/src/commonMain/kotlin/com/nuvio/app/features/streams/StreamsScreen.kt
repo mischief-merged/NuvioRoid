@@ -114,12 +114,15 @@ import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.toastMessage
 import com.nuvio.app.features.details.MetaScreenBackgroundMode
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.servers.ServerStreams
+import com.nuvio.app.features.servers.serverDownloadMessage
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.watchedItemKeys
 import com.nuvio.app.isDesktop
 import com.nuvio.app.navigation.LocalUseNativeNavigation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import nuvio.composeapp.generated.resources.*
@@ -271,9 +274,23 @@ fun StreamsScreen(
     // title's download that has no good file.
     val downloadStream: (StreamItem) -> Unit = { stream ->
         downloadScope.launch {
+            // Media server streams get their file only when prepared, from the server's original.
+            val source = if (stream.needsServerPreparation) {
+                try {
+                    ServerStreams.prepareDownload(stream)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    NuvioToastController.show(error.serverDownloadMessage())
+                    return@launch
+                }
+            } else {
+                stream
+            }
             val outcome = downloadPickedStream(
-                stream = stream,
-                needsResolve = DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream),
+                stream = source,
+                needsResolve = !stream.needsServerPreparation &&
+                    DirectDebridPlaybackResolver.shouldResolveToPlayableStream(source),
                 resolve = { DirectDebridPlaybackResolver.resolveToPlayableStream(stream = it, season = seasonNumber, episode = episodeNumber) },
                 enqueue = { playable ->
                     DownloadsRepository.enqueueFromStream(
@@ -403,7 +420,8 @@ fun StreamsScreen(
         StreamActionsHost(
             target = streamActionsTarget,
             useDesktopContextMenu = isDesktop,
-            externalPlayerSupported = AppFeaturePolicy.externalPlayerSupported,
+            externalPlayerSupported = AppFeaturePolicy.externalPlayerSupported &&
+                playerSettings.canOpenExternally(streamActionsTarget?.stream?.behaviorHints?.proxyHeaders?.request),
             externalPlayerEnabled = AppFeaturePolicy.externalPlayerSupported && playerSettings.externalPlayerEnabled,
             showDownloadAction = AppFeaturePolicy.downloadsEnabled,
             onDismiss = { streamActionsTarget = null },
@@ -1025,7 +1043,12 @@ private fun LazyListScope.streamSection(
                     }
                 },
                 onLongClick = {
-                    if (stream.playableDirectUrl != null || stream.shouldOpenExternally || stream.isAddonDebridCandidate) {
+                    if (
+                        stream.playableDirectUrl != null ||
+                        stream.shouldOpenExternally ||
+                        stream.isAddonDebridCandidate ||
+                        stream.needsServerPreparation
+                    ) {
                         onStreamLongPress(stream)
                     }
                 },
@@ -1207,7 +1230,9 @@ private fun DesktopStreamActionsMenu(
                 onClick = { onCopyLink(stream) },
             ),
         )
-        if (externalPlayerSupported) {
+        if (externalPlayerSupported && stream.behaviorHints.clearKeys == null && stream.serverTarget == null &&
+            !stream.shouldOpenExternally && !(stream.needsLocalDebridResolve && stream.p2pInfoHash != null)
+        ) {
             add(
                 DesktopStreamAction(
                     icon = Icons.AutoMirrored.Rounded.OpenInNew,

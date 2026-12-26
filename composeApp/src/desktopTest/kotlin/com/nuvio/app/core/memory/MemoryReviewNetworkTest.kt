@@ -207,23 +207,6 @@ class MemoryReviewNetworkTest : TrustedLocalServerTest() {
         } finally { scope.cancel() }
     }
 
-    @Test fun cancelledWatchedSnapshotOwnerLetsAnActiveCallerFetchItsOwnSnapshot() = runBlocking {
-        withServer({ "[{\"last_watched_at\":\"2026-08-09T10:00:00.000Z\",\"show\":{\"title\":\"Video\",\"ids\":{\"trakt\":1,\"imdb\":\"tt1\"}},\"seasons\":[{\"number\":1,\"episodes\":[{\"number\":1,\"plays\":1}]}]}]" }) { base ->
-            val started = CompletableDeferred<Unit>()
-            var calls = 0
-            val store = TraktWatchedShowSnapshotStore(TraktWatchedPageClient(TraktWatchedHttpEngine { _, headers, _ ->
-                if (++calls == 1) { started.complete(Unit); awaitCancellation() }
-                httpRequestRaw("GET", "$base/watched", headers, "")
-            }))
-            val owner = async(start = CoroutineStart.UNDISPATCHED) { store.get(emptyMap()) }
-            started.await()
-            val waiter = async(start = CoroutineStart.UNDISPATCHED) { store.get(emptyMap()) }
-            owner.cancelAndJoin()
-            assertEquals(1, waiter.await().size)
-            assertEquals(2, calls)
-        }
-    }
-
     @Test fun cancelledEmbeddedTimelineOwnerRetriesWithoutRecursiveWaiterCalls() = runBlocking {
         withServer({ "unsupported container" }) { base ->
             val old = EmbeddedSubtitleTimelineLoader.indexLoader

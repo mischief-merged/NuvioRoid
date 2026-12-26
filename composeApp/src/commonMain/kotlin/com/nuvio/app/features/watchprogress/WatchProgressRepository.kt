@@ -20,10 +20,12 @@ import com.nuvio.app.features.tracking.TrackingProgressSnapshot
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
+import com.nuvio.app.features.tracking.localCompletionThresholdFor
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.tracking.effectiveWatchProgressSource
 import com.nuvio.app.features.tracking.providerId
 import com.nuvio.app.features.watching.application.WatchingActions
+import com.nuvio.app.features.watching.domain.completionFractionFor
 import com.nuvio.app.features.watching.sync.ProgressDeltaEvent
 import com.nuvio.app.features.watching.sync.ProgressSyncRecord
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
@@ -667,6 +669,22 @@ object WatchProgressRepository {
         }
     }
 
+    /*
+     * Only the active source has a say: with the app's own progress as the source the local bar stays
+     * the one this device decides by, whatever the connected trackers count. A source that cannot
+     * name its bar leaves the local one in place rather than failing the progress save.
+     */
+    private fun sourceCompletionThreshold(contentEndPercent: Double?): Double? {
+        val provider = activeProgressProvider() ?: return null
+        val sourcePercent = try {
+            provider.completionThresholdPercent(contentEndPercent)
+        } catch (error: Throwable) {
+            log.w(error) { "${provider.providerId.storageId} completion threshold unavailable" }
+            null
+        }
+        return localCompletionThresholdFor(sourcePercent)
+    }
+
     private fun activeProgressProvider(): TrackingProgressProvider? =
         activeSource.providerId?.let(TrackingProviderRegistry::progressProvider)
 
@@ -1299,6 +1317,7 @@ object WatchProgressRepository {
         snapshot: PlayerPlaybackSnapshot,
         syncRemote: Boolean = true,
         holdIncomplete: Boolean = false,
+        contentEndPercent: Double? = null,
     ) {
         ensureLoaded()
         upsert(
@@ -1307,6 +1326,7 @@ object WatchProgressRepository {
             persist = true,
             syncRemote = syncRemote,
             holdIncomplete = holdIncomplete,
+            contentEndPercent = contentEndPercent,
         )
     }
 
@@ -1315,6 +1335,7 @@ object WatchProgressRepository {
         snapshot: PlayerPlaybackSnapshot,
         syncRemote: Boolean = true,
         holdIncomplete: Boolean = false,
+        contentEndPercent: Double? = null,
     ) {
         ensureLoaded()
         upsert(
@@ -1323,6 +1344,7 @@ object WatchProgressRepository {
             persist = true,
             syncRemote = syncRemote,
             holdIncomplete = holdIncomplete,
+            contentEndPercent = contentEndPercent,
         )
     }
 
@@ -1677,16 +1699,38 @@ object WatchProgressRepository {
         persist: Boolean,
         syncRemote: Boolean,
         holdIncomplete: Boolean = false,
+        contentEndPercent: Double? = null,
     ) {
         val targetProfileId = session.profileId
         val positionMs = snapshot.positionMs.coerceAtLeast(0L)
         val durationMs = snapshot.durationMs.coerceAtLeast(0L)
-        val completion = resolvePlaybackCompletion(
-            positionMs = positionMs,
-            durationMs = durationMs,
-            isEnded = snapshot.isEnded,
-            holdIncomplete = holdIncomplete,
-        )
+        // The credits marker says where the content really ends, and the tracker reads the same number
+        // for the same release, so the local state cannot call a playback finished before it.
+        val completionFraction = listOfNotNull(
+            completionFractionFor(contentEndPercent),
+            if (snapshot.isEnded) null else sourceCompletionThreshold(contentEndPercent),
+        ).maxOrNull()
+        // A playback a sleep timer stopped is held unfinished whatever its position.
+        val completion = if (holdIncomplete) {
+            resolvePlaybackCompletion(
+                positionMs = positionMs,
+                durationMs = durationMs,
+                isEnded = snapshot.isEnded,
+                holdIncomplete = true,
+            )
+        } else {
+            val completed = isWatchProgressComplete(
+                positionMs = positionMs,
+                durationMs = durationMs,
+                isEnded = snapshot.isEnded,
+                completionFraction = completionFraction,
+            )
+            PlaybackCompletion(
+                isCompleted = completed,
+                completionHeld = false,
+                storedPositionMs = if (completed && durationMs > 0L) durationMs else positionMs,
+            )
+        }
         val isCompleted = completion.isCompleted
         if (!completion.completionHeld && !isCompleted && !shouldStoreWatchProgress(positionMs = positionMs, durationMs = durationMs)) {
             return
@@ -1722,6 +1766,7 @@ object WatchProgressRepository {
             lastSourceUrl = session.lastSourceUrl,
             isCompleted = isCompleted,
             completionHeld = completion.completionHeld,
+            completionFraction = completionFraction?.toFloat(),
         ).normalizedCompletion()
 
         if (targetProfileId != currentProfileId || ProfileRepository.activeProfileId != targetProfileId) {
@@ -1772,6 +1817,13 @@ object WatchProgressRepository {
 
         if (entry.parentMetaType.equals("series", ignoreCase = true)) {
             ContinueWatchingPreferencesRepository.removeDismissedNextUpKeysForContent(entry.parentMetaId)
+        }
+
+        if (syncRemote && progressProvider == null && entry.isCompleted && entry.durationMs <= 0L) {
+            // No duration to sync (MX Player completion): record it like "Mark as watched".
+            clearProgress(videoId = entry.videoId, parentMetaId = entry.parentMetaId)
+            WatchingActions.onProgressEntryUpdated(entry)
+            return
         }
 
         upsertLocalEntry(entry)
@@ -2022,7 +2074,7 @@ object WatchProgressRepository {
         )
     }
 
-    private fun accountScopeSnapshot(): CoroutineScope = synchronized(accountScopeLock) {
+    internal fun accountScopeSnapshot(): CoroutineScope = synchronized(accountScopeLock) {
         accountScope
     }
 
@@ -2521,6 +2573,8 @@ object WatchProgressRepository {
     fun isDroppedShow(contentId: String): Boolean {
         return activeProgressProvider()?.isHiddenFromProgress(contentId) == true
     }
+
+    fun showIdSiblings(): Map<String, Set<String>> = activeProgressProvider()?.showIdSiblings().orEmpty()
 
     fun activeProviderOwnsCompletedHistoryProjection(): Boolean =
         activeProgressProvider()?.ownsCompletedHistoryProjection == true
