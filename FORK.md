@@ -2,7 +2,7 @@
 
 NuvioRoid is a fork of [NuvioMedia/NuvioDesktop](https://github.com/NuvioMedia/NuvioDesktop). It adds offline-viewing features to the desktop app and makes the existing download and playback flows easier to follow. Everything here is offered back to the upstream project; nothing has been submitted yet, and each change is kept on its own branch so it can be proposed and reviewed separately.
 
-- **Based on:** upstream `Dev` at `04c94b54` (24 November 2026), upstream version 0.1.39.
+- **Based on:** upstream release `0.1.42-alpha` (`61ffbf9f`, 8 December 2026).
 - **Everything together:** the `downloads-suite` branch.
 - **Scope:** desktop. Built and tested on macOS (Apple silicon). Shared code compiles for desktop only in this fork's test runs; the Android and iOS builds have not been run, and the Linux and Windows player bridges are unchanged.
 
@@ -39,6 +39,9 @@ NuvioRoid is a fork of [NuvioMedia/NuvioDesktop](https://github.com/NuvioMedia/N
 | Keep downloading | After a season download of a show that is still airing, the app offers to keep downloading new episodes. | [#164](https://github.com/mischief-merged/NuvioRoid/pull/164) |
 | Download profiles | Laptop, TV, Best available and your own profiles choose a file size range; a settings page sets the defaults and the old quality and bitrate choices sit under Advanced. | [#167](https://github.com/mischief-merged/NuvioRoid/pull/167) |
 | Surprise me | Keeps a few recommended titles downloaded. Skipping one moves it to the Trash and it does not come back. | [#168](https://github.com/mischief-merged/NuvioRoid/pull/168) |
+| Download notices | A notification when downloads are held and when a season or collection finishes, with a switch in Settings. | [#175](https://github.com/mischief-merged/NuvioRoid/pull/175) |
+| Finish within | A 30, 60 or 120 minute filter on Downloads and Continue watching; items of unknown length are marked, not hidden. | [#176](https://github.com/mischief-merged/NuvioRoid/pull/176) |
+| Downloads screen in sections | Queue, Downloaded, Auto-download and Recently deleted, with the finished downloads as covers or a list (the choice is kept), one menu per row, failed downloads in their own group and auto-download rules as cards. | [#215](https://github.com/mischief-merged/NuvioRoid/pull/215), [#216](https://github.com/mischief-merged/NuvioRoid/pull/216), [#218](https://github.com/mischief-merged/NuvioRoid/pull/218), [#220](https://github.com/mischief-merged/NuvioRoid/pull/220) |
 
 ## Playback
 
@@ -56,12 +59,15 @@ NuvioRoid is a fork of [NuvioMedia/NuvioDesktop](https://github.com/NuvioMedia/N
 | Gamepad in the Sources popup | With a gamepad, focus stays on the chosen source in the player's Sources popup instead of jumping to the header. | [#151](https://github.com/mischief-merged/NuvioRoid/pull/151) |
 | Accessibility presses | Desktop controls answer the accessibility press action again. | [#165](https://github.com/mischief-merged/NuvioRoid/pull/165) |
 | Oversize downloads | A download that turns out far larger than its listed size is stopped and the next source is tried. | [#166](https://github.com/mischief-merged/NuvioRoid/pull/166) |
+| Rewind and caption replay | A ten-second rewind button, and a caption replay that jumps back and shows subtitles for that stretch only. | [#188](https://github.com/mischief-merged/NuvioRoid/pull/188) |
 
 ## Navigation
 
 | Change | What it does | Branch |
 |---|---|---|
 | Episode page and trail | Each episode has its own page: still, title, air date, runtime, rating, summary, Play or Resume, mark watched, previous and next episode, and the rest of the season. A `Show > Season > Episode` trail leads back. On desktop, clicking an episode opens its page and a Play button on the thumbnail plays it; the show page can open on a given season and episode. Episode downloads, Continue Watching entries and the player title link to the episode, season and show. | `pr/k-episode-navigation` |
+| Keyboard focus | A focus ring on cards, rows, dialogs and player controls that always matches what Enter acts on. | [#174](https://github.com/mischief-merged/NuvioRoid/pull/174), [#186](https://github.com/mischief-merged/NuvioRoid/pull/186) |
+| Mac menu bar | A menu bar with standard commands, Downloads and Profiles in the main navigation, and tooltips on icon buttons. | [#177](https://github.com/mischief-merged/NuvioRoid/pull/177) |
 
 ## First run
 
@@ -84,10 +90,9 @@ User-facing English text uses one set of terms ("source", "Auto-download") and p
 
 ## Testing
 
-The desktop test suite on `downloads-suite` runs 5,066 tests. Two fail, and the same two fail on upstream `Dev` without any of these changes:
+The desktop test suite on `downloads-suite` runs 6,049 tests. One fails, and it also fails on upstream without any of these changes:
 
 - `DesktopWindowInsetsTest` (title bar clearance)
-- `SettingsNavigationTest` (buffer options by platform and playback engine)
 
 Not covered: Android and iOS builds, Intel Macs, Linux and Windows, and screen-reader testing beyond what the semantics tests assert.
 
