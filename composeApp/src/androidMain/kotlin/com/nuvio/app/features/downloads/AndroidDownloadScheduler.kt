@@ -166,40 +166,58 @@ internal class AndroidDownloadScheduler(val context: Context) {
                     ?.let { throw AndroidTransferStoppedByLimit(it) }
             }
             var lastProgressAt = 0L
-            val partial = if (destination.isFile) destination else transferAndroidDownload(
-                item = transfer.item,
-                directory = directory,
-                validator = transfer.validator,
-                client = client,
-                onHeaders = { total, validator ->
+            // The header callback is not a suspend function, so it checks the transfer's own context.
+            val transferContext = currentCoroutineContext()
+            val onHeaders = { total: Long?, validator: String? ->
+                lastMeasuredFree = reportAndroidDownloadsFreeSpace(directory)
+                val currentDownloaded = store.get(fileName)
+                    ?.takeIf { it.generation == transfer.generation }
+                    ?.item
+                    ?.downloadedBytes
+                    ?.coerceAtLeast(0L)
+                    ?: initialPartialBytes
+                // The repository judges the announced size before a storage hold can pause the row.
+                DownloadsPlatformDownloader.reportAnnouncedSize(transfer.item.id, currentDownloaded, total)
+                transferContext.ensureActive()
+                limits?.stopBeforeBody(currentDownloaded, total, lastMeasuredFree)
+                    ?.let { throw AndroidTransferStoppedByLimit(it) }
+                updateActive(transfer) { it.copy(validator = validator, item = it.item.copy(totalBytes = total)) }
+                Unit
+            }
+            val onTransferProgress = { bytes: Long, total: Long? ->
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastProgressAt >= 1_000L || bytes == total) {
+                    lastProgressAt = now
                     lastMeasuredFree = reportAndroidDownloadsFreeSpace(directory)
-                    val currentDownloaded = store.get(fileName)
-                        ?.takeIf { it.generation == transfer.generation }
-                        ?.item
-                        ?.downloadedBytes
-                        ?.coerceAtLeast(0L)
-                        ?: initialPartialBytes
-                    // The repository judges the announced size before a storage hold can pause the row.
-                    DownloadsPlatformDownloader.reportAnnouncedSize(transfer.item.id, currentDownloaded, total)
-                    currentCoroutineContext().ensureActive()
-                    limits?.stopBeforeBody(currentDownloaded, total, lastMeasuredFree)
-                        ?.let { throw AndroidTransferStoppedByLimit(it) }
-                    updateActive(transfer) { it.copy(validator = validator, item = it.item.copy(totalBytes = total)) }
-                },
-                onProgress = { bytes, total ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastProgressAt >= 1_000L || bytes == total) {
-                        lastProgressAt = now
-                        lastMeasuredFree = reportAndroidDownloadsFreeSpace(directory)
-                        limits?.stopFor(bytes, total, lastMeasuredFree)?.let { throw AndroidTransferStoppedByLimit(it) }
-                        updateActive(transfer) {
-                            it.copy(item = it.item.copy(downloadedBytes = bytes, totalBytes = total))
-                        }?.let(onProgress)
-                    } else {
-                        limits?.stopFor(bytes, total, lastMeasuredFree)?.let { throw AndroidTransferStoppedByLimit(it) }
-                    }
-                },
-            )
+                    limits?.stopFor(bytes, total, lastMeasuredFree)?.let { throw AndroidTransferStoppedByLimit(it) }
+                    updateActive(transfer) {
+                        it.copy(item = it.item.copy(downloadedBytes = bytes, totalBytes = total))
+                    }?.let(onProgress)
+                } else {
+                    limits?.stopFor(bytes, total, lastMeasuredFree)?.let { throw AndroidTransferStoppedByLimit(it) }
+                }
+                Unit
+            }
+            val torrentSource = transfer.item.torrentSource
+            val partial = when {
+                destination.isFile -> destination
+                torrentSource != null -> transferTorrentDownload(
+                    context = context,
+                    item = transfer.item,
+                    source = torrentSource,
+                    directory = directory,
+                    onHeaders = onHeaders,
+                    onProgress = onTransferProgress,
+                )
+                else -> transferAndroidDownload(
+                    item = transfer.item,
+                    directory = directory,
+                    validator = transfer.validator,
+                    client = client,
+                    onHeaders = onHeaders,
+                    onProgress = onTransferProgress,
+                )
+            }
             currentCoroutineContext().ensureActive()
             if (partial != destination) {
                 lastMeasuredFree = reportAndroidDownloadsFreeSpace(directory)

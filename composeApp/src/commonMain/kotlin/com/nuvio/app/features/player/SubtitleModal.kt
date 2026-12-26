@@ -78,6 +78,7 @@ fun SubtitleModal(
     subtitleAutoSyncState: SubtitleAutoSyncUiState,
     onBuiltInTrackSelected: (Int) -> Unit,
     onAddonSubtitleSelected: (AddonSubtitle) -> Unit,
+    onAddonSubtitleLongPress: (AddonSubtitle) -> Unit,
     onStyleChanged: (SubtitleStyleState) -> Unit,
     onSubtitleDelayChanged: (Int) -> Unit,
     onSubtitleDelayReset: () -> Unit,
@@ -270,6 +271,9 @@ fun SubtitleModal(
                                         SubtitleOptionRow(
                                             option = option,
                                             selected = option.id == selectedOptionId,
+                                            onLongClick = (option as? SubtitleSelectionOption.Addon)
+                                                ?.takeIf { option.id == selectedOptionId }
+                                                ?.let { addon -> { onAddonSubtitleLongPress(addon.subtitle) } },
                                             onClick = {
                                                 pendingOptionId = option.id
                                                 when (option) {
@@ -411,6 +415,7 @@ private fun SubtitleOptionRow(
     option: SubtitleSelectionOption,
     selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     val sourceLabel: String
@@ -447,7 +452,7 @@ private fun SubtitleOptionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) tokens.colors.accent else Color.Transparent)
-            .clickableIncludingFlingStop(onClick = onClick)
+            .clickableIncludingFlingStop(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,

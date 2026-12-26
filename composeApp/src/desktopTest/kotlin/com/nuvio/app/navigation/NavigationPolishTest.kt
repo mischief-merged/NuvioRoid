@@ -128,7 +128,7 @@ class NavigationPolishTest {
             NuvioTheme {
                 com.nuvio.app.features.details.components.DesktopDetailHero(
                     meta = com.nuvio.app.features.details.MetaDetails(id = "one", type = "movie", name = "Film"),
-                    showOverallRatings = false, isMdbListActive = false, playButtonLabel = "Play", isPrimaryPlayEnabled = true,
+                    showOverallRatings = false, isMdbListActive = false, ratingOrder = emptyList(), playButtonLabel = "Play", isPrimaryPlayEnabled = true,
                     isSaved = false, isWatched = false, onHeightChanged = {}, heroTrailerSourceUrl = "trailer",
                     heroTrailerReady = false, heroTrailerMuted = true, onHeroTrailerMuteToggle = {},
                     onPlayClick = {}, onPlayLongClick = null, onShuffleClick = null, shuffleEnabled = false,
@@ -156,7 +156,7 @@ class NavigationPolishTest {
                 NuvioTheme {
                     com.nuvio.app.features.details.components.DesktopDetailHero(
                         meta = com.nuvio.app.features.details.MetaDetails(id = "one", type = "movie", name = "Film"),
-                        showOverallRatings = false, isMdbListActive = false, playButtonLabel = "Play", isPrimaryPlayEnabled = true,
+                        showOverallRatings = false, isMdbListActive = false, ratingOrder = emptyList(), playButtonLabel = "Play", isPrimaryPlayEnabled = true,
                         isSaved = false, isWatched = false, onHeightChanged = {}, heroTrailerSourceUrl = "trailer",
                         heroTrailerReady = ready.value, heroTrailerMuted = true, onHeroTrailerMuteToggle = {},
                         onPlayClick = {}, onPlayLongClick = null, onShuffleClick = null, shuffleEnabled = false,

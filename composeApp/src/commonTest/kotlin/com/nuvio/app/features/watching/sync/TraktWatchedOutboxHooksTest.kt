@@ -147,4 +147,34 @@ class TraktWatchedOutboxHooksTest {
         assertEquals(0, mapped)
         assertEquals(0, cancelled)
     }
+
+    @Test
+    fun a_push_trakt_did_not_take_is_queued_and_a_delivered_one_is_not() = runTest {
+        val serverDown = TraktUndelivered(maybeDelivered = true)
+        val held = mutableListOf<Pair<Collection<WatchedItem>, TraktUndelivered>>()
+
+        val queuedWhenDown = TraktWatchedSyncAdapter.pushOrQueue(
+            profileId = 2,
+            items = listOf(movie, episode),
+            send = { serverDown },
+            queue = { profileId, items, undelivered ->
+                assertEquals(2, profileId)
+                held += items to undelivered
+                true
+            },
+        )
+        val queuedWhenDelivered = TraktWatchedSyncAdapter.pushOrQueue(
+            profileId = 2,
+            items = listOf(movie),
+            send = { null },
+            queue = { _, items, undelivered ->
+                held += items to undelivered
+                true
+            },
+        )
+
+        assertTrue(queuedWhenDown)
+        assertFalse(queuedWhenDelivered)
+        assertEquals(listOf<Pair<Collection<WatchedItem>, TraktUndelivered>>(listOf(movie, episode) to serverDown), held)
+    }
 }

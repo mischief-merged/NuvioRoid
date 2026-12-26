@@ -15,7 +15,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-private val failNativeCreate: NativePlayerCreate = { _, _, _, _, _, _, _, _, _, _, _ ->
+private val failNativeCreate: NativePlayerCreate = { _, _, _, _, _, _, _, _, _, _, _, _ ->
     error("native create must not run in lifecycle unit tests")
 }
 
@@ -76,11 +76,13 @@ class NativePlayerControllerTeardownTest {
         val disposedA = CountDownLatch(1)
         val disposedB = CountDownLatch(1)
         val createdSources = Collections.synchronizedList(mutableListOf<String>())
+        val resumeRequests = Collections.synchronizedList(mutableListOf<Pair<Long, Float>>())
         val disposedHandles = Collections.synchronizedList(mutableListOf<Long>())
         val controller = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, source, _, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, source, _, _, _, positionMs, fraction, _, _, _, _, _ ->
                 createdSources += source
+                resumeRequests += positionMs to fraction
                 when (source) {
                     sourceA -> {
                         createAStarted.countDown()
@@ -112,6 +114,7 @@ class NativePlayerControllerTeardownTest {
             sourceHeaders = emptyMap(),
             playWhenReady = true,
             initialPositionMs = 0L,
+            initialProgressFraction = 0.4f,
             decoderPriority = 0,
             nvidiaRtxSuperResolutionEnabled = false,
             onError = {},
@@ -123,7 +126,8 @@ class NativePlayerControllerTeardownTest {
             sourceUrl = sourceB,
             sourceHeaders = emptyMap(),
             playWhenReady = true,
-            initialPositionMs = 0L,
+            initialPositionMs = 20_000L,
+            initialProgressFraction = 0.75f,
             decoderPriority = 0,
             nvidiaRtxSuperResolutionEnabled = false,
             onError = {},
@@ -139,6 +143,7 @@ class NativePlayerControllerTeardownTest {
         SwingUtilities.invokeAndWait {}
 
         assertEquals(listOf(sourceA, sourceB), createdSources.toList())
+        assertEquals(listOf(0L to 0.4f, 20_000L to 0f), resumeRequests.toList())
         assertEquals(listOf(41L, 42L), disposedHandles.toList())
         assertNull(controller.pendingSourceForTest())
     }
@@ -860,7 +865,7 @@ class NativePlayerControllerTeardownTest {
 
         val second = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, source, _, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, source, _, _, _, _, _, _, _, _, _, _ ->
                 events += "create-$source"
                 secondCreated.countDown()
                 202L
@@ -912,7 +917,7 @@ class NativePlayerControllerTeardownTest {
 
         val first = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _, _ ->
                 events += "create-1-start"
                 firstCreateStarted.countDown()
                 allowFirstCreate.await()
@@ -926,7 +931,7 @@ class NativePlayerControllerTeardownTest {
         )
         val second = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _, _ ->
                 events += "create-2"
                 secondCreated.countDown()
                 222L
@@ -1054,6 +1059,7 @@ class NativePlayerControllerTeardownTest {
                 lavfOptions: String,
                 playWhenReady: Boolean,
                 initialPositionMs: Long,
+                initialProgressFraction: Float,
                 controlsPageUrl: String,
                 decoderPriority: Int,
                 nvidiaRtxSuperResolutionEnabled: Boolean,

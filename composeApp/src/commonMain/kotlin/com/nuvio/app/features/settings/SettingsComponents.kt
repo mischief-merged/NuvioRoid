@@ -335,7 +335,7 @@ internal fun SettingsNavigationRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Space.s4))
+            .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.card))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 if (selected != null) this.selected = selected
@@ -420,7 +420,7 @@ internal fun SettingsSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Space.s4))
+            .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.card))
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         horizontalArrangement = Arrangement.Start,

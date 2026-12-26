@@ -6,6 +6,7 @@ import com.nuvio.app.features.downloads.OfflineSkipTimes
 import com.nuvio.app.features.downloads.SidecarIo
 import com.nuvio.app.features.player.skip.SkipInterval
 import com.nuvio.app.features.player.skip.SkipIntroRepository
+import com.nuvio.app.features.player.skip.creditsStartSeconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -78,7 +79,7 @@ suspend fun prepareExternalPlayerLaunch(
     subtitleExtras: SubtitleRequestExtras? = null,
     onOverlayMessage: (String?) -> Unit,
 ): ExternalPlayerPlaybackRequest = coroutineScope {
-    var result = request.copy(skipSegmentsJson = null)
+    var result = request.copy(skipSegmentsJson = null, contentEndSeconds = null)
 
     val subtitlesDeferred = if (forwardSubtitles && !preferredLanguage.equals(SubtitleLanguageOption.NONE, ignoreCase = true)) {
         async {
@@ -120,7 +121,7 @@ suspend fun prepareExternalPlayerLaunch(
 
     val skipSegmentsDeferred = if (sendSkipSegments) {
         async {
-            resolveSkipSegmentsJson(
+            resolveSkipIntervals(
                 type = type,
                 videoId = videoId,
                 season = request.season,
@@ -136,8 +137,13 @@ suspend fun prepareExternalPlayerLaunch(
     subtitlesDeferred?.await()?.let { subtitles ->
         result = result.copy(subtitles = subtitles)
     }
-    skipSegmentsDeferred?.await()?.let { skipSegmentsJson ->
-        result = result.copy(skipSegmentsJson = skipSegmentsJson)
+    // The credits start travels with the launch, so the result of the external player is judged
+    // against where the content really ends, the same way the internal player judges its own stop.
+    skipSegmentsDeferred?.await()?.takeIf { it.isNotEmpty() }?.let { intervals ->
+        result = result.copy(
+            skipSegmentsJson = intervals.toSkipSegmentsJson(),
+            contentEndSeconds = intervals.creditsStartSeconds(),
+        )
     }
 
     return@coroutineScope result
@@ -161,10 +167,34 @@ internal suspend fun resolveSkipSegmentsJson(
     localSourceUrl: String? = null,
     isOffline: Boolean = NetworkStatusRepository.uiState.value.isNoInternet,
     readSavedSkipIntervals: (String) -> List<SkipInterval> = { OfflineSkipTimes.app.saved(it) },
-): String? {
+): String? = resolveSkipIntervals(
+    type = type,
+    videoId = videoId,
+    season = season,
+    episode = episode,
+    contentId = contentId,
+    localSourceUrl = localSourceUrl,
+    isOffline = isOffline,
+    readSavedSkipIntervals = readSavedSkipIntervals,
+)?.toSkipSegmentsJson()
+
+/**
+ * Like [resolveSkipSegmentsJson] but returns the intervals themselves, so the caller can also
+ * read the credits start from them. A downloaded copy uses the skip times saved beside it.
+ */
+internal suspend fun resolveSkipIntervals(
+    type: String,
+    videoId: String,
+    season: Int?,
+    episode: Int?,
+    contentId: String?,
+    localSourceUrl: String? = null,
+    isOffline: Boolean = NetworkStatusRepository.uiState.value.isNoInternet,
+    readSavedSkipIntervals: (String) -> List<SkipInterval> = { OfflineSkipTimes.app.saved(it) },
+): List<SkipInterval>? {
     if (!localSourceUrl.isNullOrBlank() && localSourceUrl.startsWith("file:")) {
         val saved = SidecarIo.read { readSavedSkipIntervals(localSourceUrl) }.orEmpty()
-        if (saved.isNotEmpty()) return saved.toSkipSegmentsJson()
+        if (saved.isNotEmpty()) return saved
     }
     if (isOffline) return null
     val imdbFromContent = contentId?.takeIf { it.startsWith("tt") }
@@ -194,8 +224,7 @@ internal suspend fun resolveSkipSegmentsJson(
         }
     }.await()
 
-    if (intervals.isNullOrEmpty()) return null
-    return intervals.toSkipSegmentsJson()
+    return intervals?.takeIf { it.isNotEmpty() }
 }
 
 internal fun List<SkipInterval>.toSkipSegmentsJson(): String =

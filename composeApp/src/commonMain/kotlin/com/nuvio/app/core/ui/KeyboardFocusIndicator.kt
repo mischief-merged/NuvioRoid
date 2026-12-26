@@ -6,11 +6,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -23,6 +25,8 @@ import com.nuvio.app.controller.ControllerManager
 /** Light band. Clears dark artwork and the app background at 3:1 or better. */
 internal val KeyboardFocusLight = Color(0xFFF4F7FB)
 
+private val KeyboardFocusLightBrush = SolidColor(KeyboardFocusLight)
+
 /** Dark band. Clears white and light artwork at 3:1 or better. */
 internal val KeyboardFocusDark = Color(0xFF0B0C10)
 
@@ -32,14 +36,20 @@ internal var keyboardFocusRingBuilds: Int = 0
 private const val FocusRingCacheCapacity = 32
 
 /**
- * Draws the keyboard ring fully inside [shape]. Both bands are filled, not centered strokes,
+ * Draws the keyboard ring fully inside [shape]: an outer band in [outer] (the theme accent, or the
+ * light band) and a dark band inside it. The theme accent alone can sit close to light artwork, so
+ * the dark band keeps the ring visible there. Both bands are filled, not centered strokes,
  * so a clip on the same bounds cannot shave the ring down to an antialiased edge.
  *
  * Rounded and rectangular paths are cached by shape, size, density, and band width.
  * A focus-scale animation changes size, so those frames miss. An unchanged redraw hits.
  * The cache is only touched while a focused ring is drawn, and it keeps the newest 32 entries.
  */
-internal fun DrawScope.drawKeyboardFocusIndicator(shape: Shape, width: Dp) {
+internal fun DrawScope.drawKeyboardFocusIndicator(
+    shape: Shape,
+    width: Dp,
+    outer: Brush = KeyboardFocusLightBrush,
+) {
     val band = width.toPx()
     if (band <= 0.5f) return
     val key = FocusRingKey(
@@ -53,33 +63,35 @@ internal fun DrawScope.drawKeyboardFocusIndicator(shape: Shape, width: Dp) {
     )
     val cached = focusRingPaths.get(key)
     if (cached != null) {
-        drawPath(cached.light, KeyboardFocusLight)
+        drawPath(cached.light, outer)
         drawPath(cached.dark, KeyboardFocusDark)
         return
     }
     when (val outline = shape.createOutline(size, layoutDirection, this)) {
         is Outline.Rounded -> drawBuiltBands(
             key,
+            outer,
             light = roundBandPath(outline.roundRect, inset = 0f, band = band),
             dark = roundBandPath(outline.roundRect, inset = band, band = band),
         )
         is Outline.Rectangle -> drawBuiltBands(
             key,
+            outer,
             light = rectBandPath(outline.rect, inset = 0f, band = band),
             dark = rectBandPath(outline.rect, inset = band, band = band),
         )
         is Outline.Generic -> {
-            drawOutline(outline, KeyboardFocusLight, style = Stroke(width = band * 2f))
+            drawOutline(outline, outer, style = Stroke(width = band * 2f))
             drawOutline(outline, KeyboardFocusDark, style = Stroke(width = band))
         }
     }
 }
 
-private fun DrawScope.drawBuiltBands(key: FocusRingKey, light: Path?, dark: Path?) {
+private fun DrawScope.drawBuiltBands(key: FocusRingKey, outer: Brush, light: Path?, dark: Path?) {
     if (light != null && dark != null) {
         focusRingPaths.put(key, FocusRingPaths(light, dark))
     }
-    if (light != null) drawPath(light, KeyboardFocusLight)
+    if (light != null) drawPath(light, outer)
     if (dark != null) drawPath(dark, KeyboardFocusDark)
 }
 

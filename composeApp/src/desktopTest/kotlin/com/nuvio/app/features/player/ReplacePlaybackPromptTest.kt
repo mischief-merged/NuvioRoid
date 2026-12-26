@@ -735,13 +735,25 @@ class ReplacePlaybackPromptTest {
         val hooks = backend.toDesktopHooks()
         val sessionController = PlayerSessionController(onExitPictureInPicture = {})
         val navigator = NuvioNavigator(NavBackStack<NavKey>(TabsRoute))
+        // Desktop opens only a player it found on this computer, and only a local file that exists.
+        val fixtures = java.nio.file.Files.createTempDirectory("external-player-").toFile()
+        val media = java.io.File(fixtures, "severance-s1e1.mkv").apply { writeBytes(ByteArray(16)) }
+        val playerFile = java.io.File(fixtures, "player").apply {
+            writeText("#!/bin/sh\nexit 0\n")
+            setExecutable(true)
+        }
+        val externalApp = assertNotNull(ExternalPlayerPlatform.selectCustomPlayer(playerFile))
+        PlayerSettingsRepository.onProfileChanged()
+        PlayerSettingsRepository.setExternalPlayerId(externalApp.id)
+        assertEquals(externalApp, PlayerSettingsRepository.uiState.value.externalPlayerApp)
         val launch = sampleLaunch(
             title = "Severance",
             videoId = firstVideoId,
             parentMetaId = "tt1111111",
-            sourceUrl = "file:///tmp/severance-s1e1.mkv",
+            sourceUrl = media.toURI().toString(),
         )
         val externalHandoffs = mutableListOf<String>()
+        try {
 
         sessionController.open(launch = launch, launchId = 701L)
         compose.setContent {
@@ -751,7 +763,7 @@ class ReplacePlaybackPromptTest {
                         PlayerSessionHost(
                             controller = sessionController,
                             navController = navigator,
-                            externalPlayerId = "system",
+                            externalPlayerId = externalApp.id,
                             externalPlayerNotConfiguredText = "",
                             externalPlayerFailedText = "",
                             onExternalPlayerLaunch = {},
@@ -797,6 +809,13 @@ class ReplacePlaybackPromptTest {
         assertEquals(0, backend.activeHandleCount)
         assertEquals(listOf(launch.sourceUrl), externalHandoffs)
         assertEquals(395_000L, WatchProgressRepository.progressForVideo(firstVideoId)?.lastPositionMs)
+        } finally {
+            allowDispose.countDown()
+            PlayerSettingsStorage.saveCustomPlayerPath(null)
+            PlayerSettingsStorage.saveExternalPlayerId(null)
+            PlayerSettingsRepository.clearLocalState()
+            fixtures.deleteRecursively()
+        }
     }
 
     @Test

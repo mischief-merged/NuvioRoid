@@ -41,6 +41,36 @@ private val desktopDownloadHttpClient = com.nuvio.app.core.network.guardedHttpCl
     .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
     .build()
 
+/**
+ * Reads torrent downloads from the local streaming engine. Local addresses stay blocked for every other
+ * download; this client trusts the loopback names only, and is used only for a torrent download's stream.
+ */
+private val engineDownloadHttpClient = com.nuvio.app.core.network.guardedHttpClient(
+    policy = com.nuvio.app.core.network.DestinationPolicy(trusted = ::isLoopbackHostName),
+)
+    .connectTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+    .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+    .build()
+
+private fun isLoopbackHostName(host: String): Boolean =
+    host.removePrefix("[").removeSuffix("]").lowercase() in setOf("127.0.0.1", "localhost", "::1")
+
+/** What one transfer from the torrent engine ended with. */
+private sealed interface EngineAttempt {
+    class Done(val transfer: DownloadsPlatformDownloader.Transferred) : EngineAttempt
+    class Stopped(val error: Throwable) : EngineAttempt
+}
+
+/** A stream from the engine that dropped. Checks, refusals and limits are not: they are handled as for any source. */
+private fun Throwable.isDroppedEngineStream(): Boolean =
+    this is IOException &&
+        this !is PartialNotOurs &&
+        this !is RefreshNeedsNewPartial &&
+        this !is NeedsReplacementPartial &&
+        this !is ExpiredDownloadLinkException &&
+        this !is PageInsteadOfFile &&
+        this !is com.nuvio.app.core.network.NetworkPolicyException
+
 internal actual object DownloadsPlatformDownloader {
     /** The folder of the app's own downloads, and the one the "open" button shows when the default is away. */
     private val appDownloadsDir: File
@@ -279,34 +309,59 @@ internal actual object DownloadsPlatformDownloader {
                 val bytesBeforeAttempt = tempFile.partialLength()
                 refreshBudget.noteBytesWritten(bytesBeforeAttempt)
                 try {
+                    // One transfer from the current source. A torrent download reads the file from the
+                    // local engine, through the same checks as any other source.
+                    suspend fun transferFrom(current: DownloadPlatformRequest): Transferred = transferToTempFile(
+                        request = current,
+                        tempFile = tempFile,
+                        onProgress = onProgress,
+                        partial = partial,
+                        verifyBeforeJoin = pendingFreshVerification,
+                        onIdentityObserved = { observed ->
+                            val merged = SourceFileIdentity(
+                                totalBytes = observed.totalBytes?.takeIf { it > 0L } ?: knownIdentity?.totalBytes,
+                                eTag = observed.eTag ?: knownIdentity?.eTag,
+                                lastModified = observed.lastModified ?: knownIdentity?.lastModified,
+                            )
+                            knownIdentity = merged
+                            request = request.copy(
+                                item = request.item.copy(
+                                    totalBytes = merged.totalBytes ?: request.item.totalBytes,
+                                    sourceETag = merged.eTag ?: request.item.sourceETag,
+                                    sourceLastModified = merged.lastModified ?: request.item.sourceLastModified,
+                                ),
+                            )
+                            request.onSourceIdentityObserved(merged.totalBytes, merged.eTag, merged.lastModified)
+                        },
+                        onJoinVerified = {
+                            pendingFreshVerification = null
+                            request = request.copy(item = request.item.copy(pendingLinkVerification = false))
+                        },
+                    )
                     val transfer = try {
-                        transferToTempFile(
-                            request = request,
-                            tempFile = tempFile,
-                            onProgress = onProgress,
-                            partial = partial,
-                            verifyBeforeJoin = pendingFreshVerification,
-                            onIdentityObserved = { observed ->
-                                val merged = SourceFileIdentity(
-                                    totalBytes = observed.totalBytes?.takeIf { it > 0L } ?: knownIdentity?.totalBytes,
-                                    eTag = observed.eTag ?: knownIdentity?.eTag,
-                                    lastModified = observed.lastModified ?: knownIdentity?.lastModified,
-                                )
-                                knownIdentity = merged
-                                request = request.copy(
-                                    item = request.item.copy(
-                                        totalBytes = merged.totalBytes ?: request.item.totalBytes,
-                                        sourceETag = merged.eTag ?: request.item.sourceETag,
-                                        sourceLastModified = merged.lastModified ?: request.item.sourceLastModified,
-                                    ),
-                                )
-                                request.onSourceIdentityObserved(merged.totalBytes, merged.eTag, merged.lastModified)
-                            },
-                            onJoinVerified = {
-                                pendingFreshVerification = null
-                                request = request.copy(item = request.item.copy(pendingLinkVerification = false))
-                            },
-                        )
+                        val torrent = request.item.torrentSource
+                        if (torrent == null) {
+                            transferFrom(request)
+                        } else {
+                            // The engine opens the stream again by itself only after a dropped stream that made
+                            // progress. Every other stop is handed back here, to be handled as for any source.
+                            val attempt = transferFromTorrentStream(request.item, torrent, tempFile::partialLength) { streamUrl ->
+                                try {
+                                    EngineAttempt.Done(
+                                        transferFrom(request.copy(item = request.item.copy(sourceUrl = streamUrl, sourceHeaders = emptyMap()))),
+                                    )
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Throwable) {
+                                    if (error.isDroppedEngineStream()) throw error
+                                    EngineAttempt.Stopped(error)
+                                }
+                            }
+                            when (attempt) {
+                                is EngineAttempt.Done -> attempt.transfer
+                                is EngineAttempt.Stopped -> throw attempt.error
+                            }
+                        }
                     } catch (_: PartialNotOurs) {
                         if (request.item.partialFileName == null) {
                             takeFreeName()
@@ -381,13 +436,13 @@ internal actual object DownloadsPlatformDownloader {
                         }
                     }
                 } catch (error: CancellationException) {
-                    onPaused()
                     throw error
                 } catch (error: TransferStoppedByLimit) {
                     request.limits?.onStopped?.invoke(error.reason)
                     return@launch
                 } catch (error: ExpiredDownloadLinkException) {
-                    val refresher = request.refreshSourceLink
+                    // A torrent download's address is the local engine's: there is no fresh link to fetch for it.
+                    val refresher = request.refreshSourceLink.takeIf { request.item.torrentSource == null }
                     if (refresher == null || !refreshBudget.tryAcquireAttempt(tempFile.partialLength())) {
                         onFailure("Download failed with HTTP ${error.statusCode}")
                         return@launch
@@ -452,6 +507,9 @@ internal actual object DownloadsPlatformDownloader {
                 WriterTokens.release(request.item.id)
                 request.onFinished()
             }
+        }.invokeOnCompletion { error ->
+            // A pause at any point, a wait between attempts included, is reported once, after the file is closed.
+            if (error is CancellationException) onPaused()
         }
 
         return handle
@@ -1077,7 +1135,12 @@ internal actual object DownloadsPlatformDownloader {
             builder.header("Range", "bytes=$rangeStart-$endSpec")
         }
         return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
-            val call = desktopDownloadHttpClient.newCall(builder.build())
+            val client = if (request.item.torrentSource != null && isLoopbackHostName(builder.build().url.host)) {
+                engineDownloadHttpClient
+            } else {
+                desktopDownloadHttpClient
+            }
+            val call = client.newCall(builder.build())
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, e: IOException) {

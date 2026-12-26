@@ -25,6 +25,7 @@
 		<string>ro</string>
 		<string>ru</string>
 		<string>sk</string>
+		<string>sl</string>
 		<string>es</string>
 		<string>ta</string>
 		<string>tr</string>
@@ -69,6 +70,10 @@
 	<dict>
 		<key>UIColorName</key>
 		<string>LaunchBackground</string>
+		<key>UIImageName</key>
+		<string>LaunchSymbol</string>
+		<key>UIImageRespectsSafeAreaInsets</key>
+		<false/>
 	</dict>
 	<key>UIBackgroundModes</key>
 	<array>

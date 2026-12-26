@@ -406,6 +406,8 @@ class WatchedAfterDownloadTest {
             val showId = "tt9911501"
             val runtime = localPlayerRuntime(profileId = profileId, showId = showId, episodeNumber = 1)
             runtime.scope = this
+            // The playback began at the start, below the completion bar, where its start opened a session.
+            runtime.hasOpenedScrobbleSessionForCurrentItem = true
             runtime.playbackSnapshot = PlayerPlaybackSnapshot(
                 isLoading = false,
                 isPlaying = false,
@@ -450,6 +452,8 @@ class WatchedAfterDownloadTest {
             val showId = "tt9911502"
             val runtime = localPlayerRuntime(profileId = profileId, showId = showId, episodeNumber = 2)
             runtime.scope = this
+            // The playback began at the start, below the completion bar, where its start opened a session.
+            runtime.hasOpenedScrobbleSessionForCurrentItem = true
             runtime.playbackSnapshot = PlayerPlaybackSnapshot(
                 isLoading = false,
                 isPlaying = false,
@@ -590,6 +594,8 @@ class WatchedAfterDownloadTest {
             // First finish on episode 1.
             val firstWatch = localPlayerRuntime(profileId = profileId, showId = showId, episodeNumber = 1)
             firstWatch.scope = this
+            // The playback began at the start, below the completion bar, where its start opened a session.
+            firstWatch.hasOpenedScrobbleSessionForCurrentItem = true
             firstWatch.playbackSnapshot = PlayerPlaybackSnapshot(
                 isLoading = false,
                 isPlaying = false,
@@ -622,6 +628,8 @@ class WatchedAfterDownloadTest {
             recorder.scrobbles.clear()
             val rewatch = localPlayerRuntime(profileId = profileId, showId = showId, episodeNumber = 1)
             rewatch.scope = this
+            // The playback began at the start, below the completion bar, where its start opened a session.
+            rewatch.hasOpenedScrobbleSessionForCurrentItem = true
             rewatch.playbackSnapshot = PlayerPlaybackSnapshot(
                 isLoading = false,
                 isPlaying = false,
@@ -1217,6 +1225,8 @@ class WatchedAfterDownloadTest {
             val showId = "tt9911504"
             val runtime = localPlayerRuntime(profileId = profileId, showId = showId)
             runtime.scope = this
+            // The playback began at the start, below the completion bar, where its start opened a session.
+            runtime.hasOpenedScrobbleSessionForCurrentItem = true
             runtime.playbackSnapshot = PlayerPlaybackSnapshot(
                 isLoading = false,
                 isPlaying = false,

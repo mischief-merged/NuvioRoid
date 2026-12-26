@@ -16,12 +16,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.controller.audio.ControllerSoundSettings
+import com.nuvio.app.controller.controllerInputEnabled
+import com.nuvio.app.isDesktop
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogButtonStyle
 import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.calendar.CalendarRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.watchprogress.ContinueWatchingEnrichmentCache
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
@@ -43,7 +46,12 @@ import nuvio.composeapp.generated.resources.settings_advanced_section_diagnostic
 import nuvio.composeapp.generated.resources.settings_advanced_section_discord
 import nuvio.composeapp.generated.resources.settings_advanced_section_controller
 import nuvio.composeapp.generated.resources.settings_advanced_section_startup
+import nuvio.composeapp.generated.resources.settings_advanced_section_window_behavior
+import nuvio.composeapp.generated.resources.settings_advanced_close_to_tray
+import nuvio.composeapp.generated.resources.settings_advanced_close_to_tray_description
 import nuvio.composeapp.generated.resources.settings_advanced_section_windows_graphics
+import nuvio.composeapp.generated.resources.settings_advanced_controller_input
+import nuvio.composeapp.generated.resources.settings_advanced_controller_input_description
 import nuvio.composeapp.generated.resources.settings_advanced_controller_sounds
 import nuvio.composeapp.generated.resources.settings_advanced_controller_sounds_description
 import nuvio.composeapp.generated.resources.settings_advanced_sentry_reports
@@ -72,6 +80,26 @@ internal fun LazyListScope.advancedSettingsContent(
     isTablet: Boolean,
     rememberLastProfileEnabled: Boolean,
 ) {
+    if (DesktopTraySettings.isSupported) {
+        item {
+            val closeToTray by remember { DesktopTraySettings.closeToTray }.collectAsStateWithLifecycle()
+
+            SettingsSection(
+                title = stringResource(Res.string.settings_advanced_section_window_behavior),
+                isTablet = isTablet,
+            ) {
+                SettingsGroup(isTablet = isTablet) {
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_advanced_close_to_tray),
+                        description = stringResource(Res.string.settings_advanced_close_to_tray_description),
+                        checked = closeToTray,
+                        isTablet = isTablet,
+                        onCheckedChange = DesktopTraySettings::setCloseToTray,
+                    )
+                }
+            }
+        }
+    }
     item {
         SettingsSection(
             title = stringResource(Res.string.settings_advanced_section_startup),
@@ -199,6 +227,19 @@ internal fun LazyListScope.advancedSettingsContent(
                 isTablet = isTablet,
             ) {
                 SettingsGroup(isTablet = isTablet) {
+                    if (isDesktop) {
+                        var inputEnabled by remember { mutableStateOf(controllerInputEnabled) }
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_advanced_controller_input),
+                            description = stringResource(Res.string.settings_advanced_controller_input_description),
+                            checked = inputEnabled,
+                            isTablet = isTablet,
+                            onCheckedChange = {
+                                controllerInputEnabled = it
+                                inputEnabled = it
+                            },
+                        )
+                    }
                     SettingsSwitchRow(
                         title = stringResource(Res.string.settings_advanced_controller_sounds),
                         description = stringResource(Res.string.settings_advanced_controller_sounds_description),
@@ -230,6 +271,9 @@ internal fun LazyListScope.advancedSettingsContent(
                         if (!cleared) {
                             ContinueWatchingEnrichmentCache.clearAll(ProfileRepository.activeProfileId)
                             cleared = true
+                            scope.launch {
+                                CalendarRepository.expireAll()
+                            }
                             scope.launch {
                                 WatchProgressRepository.clearLocalAndForceSnapshotRefreshFromServer(
                                     ProfileRepository.activeProfileId,

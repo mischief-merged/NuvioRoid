@@ -3,6 +3,8 @@ package com.nuvio.app.core.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
@@ -16,10 +18,16 @@ import com.nuvio.app.controller.DesktopControllerInput
 import com.nuvio.app.controller.XboxButton
 import com.nuvio.app.controller.audio.ControllerSoundPlayer
 import com.nuvio.app.controller.audio.DesktopControllerSound
+import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import com.nuvio.app.features.player.PlayerCommand
 import com.nuvio.app.features.player.PlayerControllerBridge
+import com.nuvio.app.features.player.desktop.DesktopHostOs
 import java.awt.AWTEvent
+import java.awt.Component
+import java.awt.Cursor
+import java.awt.Point
 import java.awt.Toolkit
+import java.awt.Window
 import java.awt.event.AWTEventListener
 import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
@@ -79,14 +87,16 @@ private fun replayEnterAsKeyEvent() {
     val target = resolveComposeInputComponent() ?: return
     target.requestFocusInWindow()
     val timestamp = System.currentTimeMillis()
-    focusManager.redispatchEvent(
-        target,
-        KeyEvent(target, KeyEvent.KEY_PRESSED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
-    )
-    focusManager.redispatchEvent(
-        target,
-        KeyEvent(target, KeyEvent.KEY_RELEASED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
-    )
+    javax.swing.SwingUtilities.invokeLater {
+        focusManager.redispatchEvent(
+            target,
+            KeyEvent(target, KeyEvent.KEY_PRESSED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
+        )
+        focusManager.redispatchEvent(
+            target,
+            KeyEvent(target, KeyEvent.KEY_RELEASED, timestamp, 0, KeyEvent.VK_ENTER, KeyEvent.CHAR_UNDEFINED),
+        )
+    }
 }
 
 /**
@@ -130,29 +140,34 @@ private fun FocusManager.moveSpatialFocus(direction: ControllerDirection): Boole
     return false
 }
 
-private val blankCursor: java.awt.Cursor by lazy {
+private val blankCursor: Cursor by lazy {
     val transparent = java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_ARGB)
-    java.awt.Toolkit.getDefaultToolkit().createCustomCursor(transparent, java.awt.Point(0, 0), "nuvio-blank")
+    Toolkit.getDefaultToolkit().createCustomCursor(transparent, Point(0, 0), "nuvio-blank")
 }
 
-/** Hides the pointer while the user navigates with a controller/keyboard; mouse input restores it. */
-private fun applyNavigationCursor(hidden: Boolean) {
-    val windows = java.awt.Window.getWindows().filter { it.isShowing && it.isFocusableWindow }
-    if (windows.isEmpty()) return
-    val cursor = if (hidden) blankCursor else java.awt.Cursor.getDefaultCursor()
-    windows.forEach { window ->
-        window.cursor = cursor
-        resolveComposeInputComponent()?.cursor = cursor
+internal fun hideNavigationCursor(components: Collection<Component>, hidden: Cursor): () -> Unit {
+    val previous = components.associateWith { component ->
+        component.cursor.takeIf { component.isCursorSet && it.type != Cursor.HAND_CURSOR }
     }
-    if (hidden) releasePointerHover()
+    previous.keys.forEach { it.cursor = hidden }
+    return {
+        previous.forEach { (component, cursor) ->
+            if (component.cursor === hidden) component.cursor = cursor
+        }
+    }
 }
 
-private fun releasePointerHover() {
-    val pointer = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return
-    val queue = java.awt.Toolkit.getDefaultToolkit().systemEventQueue
-    java.awt.Window.getWindows().filter { it.isShowing }.forEach { window ->
+internal fun MouseEvent.isPointerInput(initialPosition: Point?): Boolean = when (id) {
+    MouseEvent.MOUSE_MOVED -> locationOnScreen != initialPosition
+    MouseEvent.MOUSE_DRAGGED, MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_WHEEL -> true
+    else -> false
+}
+
+private fun releasePointerHover(pointer: Point) {
+    val queue = Toolkit.getDefaultToolkit().systemEventQueue
+    Window.getWindows().filter { it.isShowing }.forEach { window ->
         val target = deepestMouseTarget(window) ?: return@forEach
-        val point = java.awt.Point(pointer)
+        val point = Point(pointer)
         javax.swing.SwingUtilities.convertPointFromScreen(point, target)
         queue.postEvent(
             MouseEvent(target, MouseEvent.MOUSE_EXITED, System.currentTimeMillis(), 0, point.x, point.y, 0, false),
@@ -167,6 +182,20 @@ private fun deepestMouseTarget(component: java.awt.Component): java.awt.Componen
         }
     }
     return component.takeIf { it.isVisible && it.mouseMotionListeners.isNotEmpty() }
+}
+
+internal fun KeyEvent.navigationShortcut(mac: Boolean): XboxButton? {
+    if (isAltDown || isAltGraphDown) return null
+    if (isControlDown && keyCode == KeyEvent.VK_TAB) return if (isShiftDown) XboxButton.LB else XboxButton.RB
+    if (!isShiftDown && (isControlDown || mac && isMetaDown)) {
+        if (keyCode == KeyEvent.VK_K) return XboxButton.Y
+        if (keyCode == KeyEvent.VK_B) return XboxButton.Menu
+    }
+    if (keyCode == KeyEvent.VK_CONTEXT_MENU || (isShiftDown && keyCode == KeyEvent.VK_F10)) {
+        if (component?.inputMethodRequests != null || ControllerFocusEngine.focusedNodeSnapshot.value?.isTextInput == true) return null
+        return XboxButton.X
+    }
+    return null
 }
 
 @Composable
@@ -188,7 +217,8 @@ actual fun PlatformKeyboardNavigationHost() {
         }
     }
 
-    // Movement restores the cursor; a press releases keyboard selection immediately.
+    // Movement restores the cursor; a press releases keyboard selection immediately. Keyboard
+    // selection, its ring and Enter stay together until a press releases them.
     DisposableEffect(Unit) {
         val listener = AWTEventListener { event: AWTEvent ->
             if (event is MouseEvent) {
@@ -224,10 +254,21 @@ actual fun PlatformKeyboardNavigationHost() {
     }
 
     // Cursor visibility follows the last input independently of the armed keyboard selection.
-    LaunchedEffect(Unit) {
-        ControllerManager.isNavigationCursorHidden.collect { hidden ->
-            applyNavigationCursor(hidden)
+    // Hiding keeps the hand cursor of links, and showing again restores each window's own cursor.
+    val navigationCursorHidden by ControllerManager.isNavigationCursorHidden.collectAsState()
+    DisposableEffect(navigationCursorHidden) {
+        if (!navigationCursorHidden) return@DisposableEffect onDispose {}
+        val pointer = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()
+        val windows = Window.getWindows().filter { it.isShowing && it.isFocusableWindow }
+        val components = windows + listOfNotNull(resolveComposeInputComponent())
+        // A headless toolkit has no cursor to hide and cannot make one.
+        val restore: () -> Unit = if (components.isEmpty() || java.awt.GraphicsEnvironment.isHeadless()) {
+            {}
+        } else {
+            hideNavigationCursor(components, blankCursor)
         }
+        pointer?.let(::releasePointerHover)
+        onDispose { restore() }
     }
 
     // Gamepad events the spatial engine cannot consume (profile picker, details, streams, settings,
@@ -311,25 +352,16 @@ actual fun PlatformKeyboardNavigationHost() {
                 !ControllerFocusEngine.isModalOverlayActive &&
                 !DesktopEscapeShortcut.hasOpenModal()
             ) {
-                val shortcutButton = when {
-                    event.isControlDown && event.keyCode == KeyEvent.VK_K -> XboxButton.Y
-                    event.isControlDown && event.keyCode == KeyEvent.VK_TAB ->
-                        if (event.isShiftDown) XboxButton.LB else XboxButton.RB
-                    event.isControlDown && event.keyCode == KeyEvent.VK_B -> XboxButton.Menu
-                    event.keyCode == KeyEvent.VK_CONTEXT_MENU ||
-                        (event.isShiftDown && event.keyCode == KeyEvent.VK_F10) -> XboxButton.X
-                    else -> null
-                }
-                if (shortcutButton != null) {
-                    if (ControllerManager.dispatchKeyboardShortcut(shortcutButton)) {
-                        return@KeyEventDispatcher true
-                    }
+                val shortcut = event.navigationShortcut(DesktopHostOs.current == DesktopHostOs.MACOS)
+                if (shortcut != null && ControllerManager.dispatchKeyboardShortcut(shortcut)) {
+                    return@KeyEventDispatcher true
                 }
             }
 
             // Enter activates the spatially focused item. Fall through to Compose when the engine
             // has nothing registered, so regular buttons keep their native Enter handling.
             if (event.keyCode == KeyEvent.VK_ENTER) {
+                if (event.component?.inputMethodRequests != null) return@KeyEventDispatcher false
                 return@KeyEventDispatcher ControllerManager.dispatchKeyboardSelect()
             }
 
@@ -353,6 +385,12 @@ actual fun PlatformKeyboardNavigationHost() {
                 else -> return@KeyEventDispatcher false
             }
 
+            // Text being edited keeps its caret keys and modified arrows.
+            val horizontal = direction == ControllerDirection.Left || direction == ControllerDirection.Right
+            if ((horizontal || event.modifiersEx != 0) && event.component?.inputMethodRequests != null) {
+                return@KeyEventDispatcher false
+            }
+
             if (isPlayerPlaybackControlsActive) {
                 val command = when (direction) {
                     ControllerDirection.Left -> PlayerCommand.SeekBack
@@ -369,6 +407,9 @@ actual fun PlatformKeyboardNavigationHost() {
 
             // The spatial engine drives instrumented screens (home shelves, catalog grids, sidebar).
             if (ControllerManager.dispatchKeyboardNavigation(direction)) {
+                if (event.component?.inputMethodRequests != null && ControllerFocusEngine.focusedNodeSnapshot.value?.isTextInput == false) {
+                    activeFocusManager().clearFocus()
+                }
                 return@KeyEventDispatcher true
             }
 

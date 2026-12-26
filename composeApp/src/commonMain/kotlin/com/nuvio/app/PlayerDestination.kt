@@ -301,6 +301,8 @@ internal fun BoxScope.PlayerSessionHost(
                         request = request,
                         playerId = externalPlayerId,
                     )
+                    // This session is closed here, before the external player starts, so the player
+                    // screen is told false and does not close the same session a second time.
                     when (intentResult) {
                         is ExternalPlayerIntentResult.Success -> {
                             controller.closeActiveSession(
@@ -312,12 +314,15 @@ internal fun BoxScope.PlayerSessionHost(
                                     }
                                 },
                             )
+                            false
                         }
                         ExternalPlayerIntentResult.NotConfigured -> {
                             NuvioToastController.show(externalPlayerNotConfiguredText)
+                            false
                         }
                         ExternalPlayerIntentResult.Failed -> {
                             NuvioToastController.show(externalPlayerFailedText)
+                            false
                         }
                     }
                 }
@@ -345,7 +350,7 @@ internal fun PlayerDestination(
     externalPlayerId: String?,
     externalPlayerNotConfiguredText: String,
     externalPlayerFailedText: String,
-    onExternalPlayerLaunch: (PlayerLaunch) -> Unit,
+    onExternalPlayerLaunch: (PlayerLaunch, Double?) -> Unit,
     launchExternalPlayer: (ExternalPlayerIntentResult.Success) -> Boolean,
     openExternalStreamUrl: (String) -> Boolean,
     onSystemBackHandlerChanged: (PlayerRoute, (() -> Unit)?) -> Unit,
@@ -460,7 +465,7 @@ internal fun PlayerDestination(
                 initialPositionMs = request.resumePositionMs,
                 subtitleExtras = launch.subtitleExtras,
             )
-            onExternalPlayerLaunch(playerLaunch)
+            onExternalPlayerLaunch(playerLaunch, request.contentEndSeconds)
             val intentResult = ExternalPlayerPlatform.buildIntent(
                 request = request,
                 playerId = externalPlayerId,
@@ -473,12 +478,15 @@ internal fun PlayerDestination(
                     } else if (externalPlayerId == "infuse") {
                         popBack()
                     }
+                    launched
                 }
                 ExternalPlayerIntentResult.NotConfigured -> {
                     NuvioToastController.show(externalPlayerNotConfiguredText)
+                    false
                 }
                 ExternalPlayerIntentResult.Failed -> {
                     NuvioToastController.show(externalPlayerFailedText)
+                    false
                 }
             }
         } } else null,

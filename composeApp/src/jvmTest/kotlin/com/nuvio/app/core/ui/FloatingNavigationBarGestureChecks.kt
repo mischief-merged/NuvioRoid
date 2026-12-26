@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.jelly.JellyMotion
 import com.nuvio.app.core.ui.jelly.JellyTabTargets
+import com.nuvio.app.core.ui.jelly.jellyTabLabelHeight
 import org.junit.Rule
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -171,7 +172,7 @@ abstract class FloatingNavigationBarGestureChecks {
                             detectJellyTabGestures(motion, 1f, { items }, { isRtl })
                         },
                     ) {
-                        JellyTabTargets(items, 1f, motion, false, Modifier.matchParentSize())
+                        JellyTabTargets(items, jellyTabLabelHeight(items, false), 1f, motion, false, Modifier.matchParentSize())
                     }
                 }
             }

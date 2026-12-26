@@ -2,7 +2,7 @@
 
 NuvioRoid is a fork of [NuvioMedia/NuvioDesktop](https://github.com/NuvioMedia/NuvioDesktop). It adds offline-viewing features to the desktop app and makes the existing download and playback flows easier to follow. Everything here is offered back to the upstream project; nothing has been submitted yet, and each change is kept on its own branch so it can be proposed and reviewed separately.
 
-- **Based on:** upstream release `0.1.42-alpha` (`61ffbf9f`, 8 December 2026).
+- **Based on:** upstream release `0.1.45-beta` (`1d282e56`, 23 December 2026).
 - **Everything together:** the `downloads-suite` branch.
 - **Scope:** desktop. Built and tested on macOS (Apple silicon). Shared code compiles for desktop only in this fork's test runs; the Android and iOS builds have not been run, and the Linux and Windows player bridges are unchanged.
 
@@ -90,9 +90,9 @@ User-facing English text uses one set of terms ("source", "Auto-download") and p
 
 ## Testing
 
-The desktop test suite on `downloads-suite` runs 6,049 tests. One fails, and it also fails on upstream without any of these changes:
+The desktop test suite on `downloads-suite` runs 6,612 tests. One class fails only when run with the whole suite and passes on its own; the cause is tracked in [#222](https://github.com/mischief-merged/NuvioRoid/issues/222):
 
-- `DesktopWindowInsetsTest` (title bar clearance)
+- `DesktopExternalProgressTest` (outside-player progress)
 
 Not covered: Android and iOS builds, Intel Macs, Linux and Windows, and screen-reader testing beyond what the semantics tests assert.
 

@@ -27,6 +27,7 @@ const nextEpisodeButton = document.getElementById("nextEpisodeButton");
 const nextEpisodeButtonLabel = document.getElementById("nextEpisodeButtonLabel");
 const fullscreenButton = document.getElementById("fullscreenButton");
 const minimizeButton = document.getElementById("minimizeButton");
+const externalPlayerButton = document.getElementById("externalPlayerButton");
 const pipButton = document.getElementById("pipButton");
 const fullscreenIcon = document.getElementById("fullscreenIcon");
 const title = document.getElementById("title");
@@ -1695,6 +1696,7 @@ const renderAutoSyncCues = () => {
     time.textContent = cue.timeLabel || "";
     const text = document.createElement("span");
     text.className = "sync-text";
+    text.dir = "auto";
     text.textContent = cue.text || "";
     row.appendChild(time);
     row.appendChild(text);
@@ -3155,6 +3157,15 @@ const noteCursorActivity = () => {
   }
 };
 
+// Shows the hidden controls for an input that is not a mouse move (a touch or Tab), with one hide timer.
+const revealChrome = () => {
+  if (state.controlsVisible || state.isInMiniPlayer || playbackErrorText() || activeModal || isPipLocked) return;
+  chromeAutoHideActivity += 1;
+  state = { ...state, controlsVisible: true };
+  renderChrome();
+  send("cursorActivity", 0);
+};
+
 const hideChromeFromAutoTimer = () => {
   if (!canAutoHideChrome(isOpeningOverlayActive())) return;
   lastCursorWakeSentWhileHidden = false;
@@ -3217,9 +3228,11 @@ const flushStuckScrubbingIfNeeded = () => {
 
 const finishChromePointerInteraction = event => {
   isChromePointerDown = false;
-  isChromePointerInside = event && event.type !== "pointercancel"
-    ? isChromeInteractionTarget(event.target)
-    : false;
+  if (event && event.type !== "pointercancel" && event.pointerType !== "touch") {
+    isChromePointerInside = isChromeInteractionTarget(event.target);
+  } else {
+    isChromePointerInside = false;
+  }
   clearPressedButton();
   if (!activeModal && !isTextEntryTarget(document.activeElement)) {
     focusShortcutRoot();
@@ -3311,6 +3324,9 @@ const renderChrome = () => {
   setAttr(bufferingStatus, "aria-hidden", showBuffering ? "false" : "true");
   bufferingLoadingIndicator.setActive(showBuffering);
 
+  setVisible(externalPlayerButton, Boolean(state.showExternalPlayer));
+  setAttr(externalPlayerButton, "aria-label", state.externalPlayerLabel);
+  setAttr(externalPlayerButton, "title", state.externalPlayerLabel);
   setVisible(submitIntroButton, Boolean(state.showSubmitIntro));
   setVisible(videoSettingsButton, Boolean(state.showVideoSettings));
   setVisible(sourcesButton, Boolean(state.showSources));
@@ -3831,6 +3847,7 @@ const resetTransientPointerAndFocusState = () => {
   syncChromeAutoHideTimer(isOpeningOverlayActive());
   syncHiddenCursor();
   clearSpeedBoostTimers();
+  spacePressed = false;
   clearNextEpisodeCardDrag();
   releaseFilterRowPointerCaptures();
   if (isHoldSpeedActive || isSpaceBoosting || isSpeedBoosting) {
@@ -4108,7 +4125,13 @@ const updateSubmitSegment = segment => {
   });
 });
 
-const currentTimeText = () => formatTime(isScrubbing ? scrubPositionMs : state.positionMs);
+const currentTimeText = () => {
+  // The submission fields use MM:SS even when the playback clock shows hours.
+  const positionMs = isScrubbing ? scrubPositionMs : state.positionMs;
+  const total = Number.isFinite(positionMs) ? Math.max(0, Math.floor(positionMs / 1000)) : 0;
+  const minutes = Math.floor(total / 60);
+  return `${String(minutes).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+};
 
 captureStartButton.addEventListener("click", event => {
   event.stopPropagation();
@@ -4729,6 +4752,7 @@ let rootPointerStartY = 0;
 let pipPointerStartX = 0;
 let pipPointerStartY = 0;
 let pipPointerDown = false;
+let spacePressed = false;
 let spaceHoldTimer = null;
 let isSpaceBoosting = false;
 let pausedBeforeSpeedBoosting = false;
@@ -4761,6 +4785,7 @@ const preventClickAndStopSpeedBoost = () => {
 }
 
 const clearSpaceHoldTimerAndStopSpeedBoost = () => {
+  spacePressed = false;
   clearSpaceHoldTimer();
   if (isSpaceBoosting || isSpeedBoosting) {
     isSpaceBoosting = false;
@@ -4822,6 +4847,13 @@ root.addEventListener("contextmenu", event => {
 });
 
 root.addEventListener("pointerdown", event => {
+  if (event.pointerType === "touch" && !state.controlsVisible && !state.isInMiniPlayer && !isPipLocked &&
+      !activeModal && !playbackErrorText() && !isChromeInteractionTarget(event.target)) {
+    // A tap on hidden controls only shows them; it does not also pause or seek.
+    revealChrome();
+    suppressNextRootClick = true;
+    return;
+  }
   if (!canSpeedBoostStart() || state.isInPip || state.isInMiniPlayer || playbackErrorText() || isControlsSurfaceEvent(event)) return;
   if (event.button !== 0) return;
 
@@ -5002,8 +5034,10 @@ root.addEventListener("dblclick", event => {
 });
 
 root.addEventListener("wheel", event => {
-  if (!playerAccessState().canOpenModal || activeModal) return;
+  // A pinch (reported with Ctrl or Command) is not a scroll.
+  if (!playerAccessState().canOpenModal || activeModal || event.ctrlKey || event.metaKey) return;
   const isProgressTarget = Boolean(event.target.closest("#seek, .time-row, .time-pill, .scrub"));
+  if (!isProgressTarget && !event.shiftKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
   const delta = event.deltaY !== 0 ? Math.sign(event.deltaY) * -1 : Math.sign(event.deltaX);
   if (delta === 0) return;
   event.preventDefault();
@@ -5022,7 +5056,7 @@ document.addEventListener("keyup", event => {
     return;
   }
   if (event.code === "Space") {
-    if (clearSpaceHoldTimerAndStopSpeedBoost()) return;
+    if (!spacePressed || clearSpaceHoldTimerAndStopSpeedBoost()) return;
     if (!playerAccessState().canOpenModal) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (activeModal || pendingSubtitleMenuToken !== null || isTextEntryTarget(event.target)) return;
@@ -5092,6 +5126,9 @@ document.addEventListener("keydown", event => {
   if (isTextEntryTarget(event.target)) {
     return;
   }
+  // Tab does not show the hidden controls by itself: focus that lands on a control in them shows
+  // them (focusin), while a skip or next-episode prompt can take focus with the controls still hidden.
+  if (event.code.startsWith("Arrow") && event.target.matches?.('input[type="range"]')) return;
 
   const isShortcutsToggleKey = event.key === "?" || (event.code === "Slash" && event.shiftKey);
   if (isShortcutsToggleKey) {
@@ -5381,6 +5418,8 @@ document.addEventListener("keydown", event => {
   if (event.code === "Space") {
     event.preventDefault();
     focusShortcutRoot();
+    // Only a Space that went down here may toggle playback on its release.
+    spacePressed = true;
     if (!canSpeedBoostStart()) {
       return;
     }

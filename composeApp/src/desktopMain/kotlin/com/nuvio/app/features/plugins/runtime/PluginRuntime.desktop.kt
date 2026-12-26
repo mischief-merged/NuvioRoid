@@ -11,7 +11,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import kotlin.coroutines.CoroutineContext
 
-internal val pluginDispatcher: CoroutineDispatcher = Dispatchers.Default
+internal val pluginDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
 
 // The native wrapper shares a non-atomic instance count and JNI cache across engines.
 private val engineLifecycleLock = Any()
