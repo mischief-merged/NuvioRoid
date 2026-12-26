@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.1.45.1] - 2026-12-26
+
 ### Changed
 
 - Brought up to date with upstream 0.1.45-beta: outside players (mpv, VLC, IINA), video-only playback when the audio is locked, the subtitle sync panel, the episode calendar, library lists, torrent downloads, theme-colour focus rings and shelf arrows; the Trakt queue still keeps watches that fail to send (#223) ([#224](https://github.com/mischief-merged/NuvioRoid/pull/224)).
@@ -176,7 +178,8 @@ First downloadable alpha build of NuvioRoid for macOS (Apple silicon), based on 
 - Serialised download state updates across threads, saved the downloads list atomically with a fallback copy and tolerant decoding, and resumed or retried interrupted downloads on launch and reconnect ([#4](https://github.com/mischief-merged/NuvioRoid/pull/4)).
 - Showed the "Add Profile" tile and guidance on the first-run profile picker when continuing without an account, with labels and keyboard navigation ([#40](https://github.com/mischief-merged/NuvioRoid/pull/40)).
 
-[Unreleased]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.42.1...HEAD
+[Unreleased]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.45.1...HEAD
+[1.1.45.1]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.42.1...nuvioroid-1.1.45.1
 [1.1.42.1]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.39.2...nuvioroid-1.1.42.1
 [1.1.39.2]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.39.1...nuvioroid-1.1.39.2
 [1.1.39.1]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.38.1...nuvioroid-1.1.39.1
