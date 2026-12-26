@@ -2,6 +2,9 @@ package com.nuvio.app.features.updater
 
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -389,21 +392,28 @@ class NuvioRoidReleaseNotesTest {
 
     @Test
     fun `offline release notes page displays all local versions newest first`() {
+        // The bundled changelog grows every release, so the test reads its own newest two versions.
+        val entries = LocalReleaseNotesHistory.entries
+        assertTrue(entries.size >= 2, "the bundled changelog should hold at least two releases")
+        val newest = entries[0].versionDisplay
+        val previous = entries[1].versionDisplay
         compose.setContent {
             NuvioTheme {
                 LazyColumn {
                     releaseNotesSettingsContent(
                         isTablet = true,
-                        entries = LocalReleaseNotesHistory.entries,
-                        currentVersionDisplay = "1.1.39.2",
+                        entries = entries,
+                        currentVersionDisplay = newest,
                     )
                 }
             }
         }
 
-        compose.onNodeWithText("NuvioRoid 1.1.39.2").assertIsDisplayed()
+        compose.onNodeWithText("NuvioRoid $newest").assertIsDisplayed()
         compose.onNodeWithText("Installed").assertIsDisplayed()
-        compose.onNodeWithText("NuvioRoid 1.1.39.1").performScrollTo().assertIsDisplayed()
+        // The newest notes can be long, so the list scrolls to an entry it has not drawn yet.
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("NuvioRoid $previous"))
+        compose.onNodeWithText("NuvioRoid $previous").assertIsDisplayed()
     }
 
     @Test
