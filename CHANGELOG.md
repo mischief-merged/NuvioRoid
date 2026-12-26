@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Accessibility tools such as Voice Control can press controls while a tooltip is showing, and clickable items without a declared role are announced as buttons (#226) ([#227](https://github.com/mischief-merged/NuvioRoid/pull/227)).
+
 ## [1.1.45.1] - 2026-12-26
 
 ### Changed
