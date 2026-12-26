@@ -1,5 +1,9 @@
 package com.nuvio.app.features.downloads
 
+import com.nuvio.app.controller.ControllerManager
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.input.key.Key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -36,6 +40,7 @@ import com.nuvio.app.features.watchprogress.WatchProgressUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.downloads_trip_ready_button
 import nuvio.composeapp.generated.resources.downloads_auto_recent_heading
 import nuvio.composeapp.generated.resources.downloads_cleanup_clear_selection
 import nuvio.composeapp.generated.resources.downloads_cleanup_confirm_archive
@@ -1755,6 +1760,29 @@ class WatchedCleanupUiTest {
     private fun text(resource: StringResource, vararg arguments: Any) = runBlocking { getString(resource, *arguments) }
 
     @Test
+    fun cleanup_filters_bulk_action_and_items_draw_the_shared_ring() {
+        val item = testDownload(1, DownloadStatus.Completed, id = "focus").copy(title = "North")
+        compose.setContent {
+            NuvioTheme {
+                WatchedCleanupDialog(listOf(CleanableWatchedDownload(item, 100L, 1L)),
+                    1_800_000_000_000L, true, {}, {})
+            }
+        }
+        try {
+            ControllerManager.notifyNavigationInput()
+            listOf(Res.string.downloads_cleanup_filter_all, Res.string.downloads_cleanup_filter_30_days,
+                Res.string.downloads_cleanup_clear_selection).forEach {
+                val target = compose.onNodeWithText(text(it))
+                target.assertDownloadsFocusRing()
+            }
+            val row = compose.onNodeWithContentDescription(text(Res.string.downloads_select_description, "North S01E01"))
+            row.assertDownloadsFocusRing()
+            row.performKeyInput { pressKey(Key.Enter) }
+            row.assertIsOff()
+        } finally { ControllerManager.forceDeactivateController() }
+    }
+
+    @Test
     fun dialog_shows_watched_downloads_sizes_30_day_filter_and_confirms_chosen_subset() {
         val dayMs = 24L * 60 * 60 * 1_000L
         val now = 1_800_000_000_000L
@@ -2072,17 +2100,24 @@ class WatchedCleanupUiTest {
             }
 
             // 1. Mobile default (showAutoDownloads = false, autoDownloads = null): Clean up watched action is not offered.
+            // The action is in the menu of the header: the menu is opened each time, and Trip ready in it shows it is open.
             compose.onNodeWithText("Arrival").assertIsDisplayed()
+            compose.openDownloadsMenu()
+            compose.onNodeWithText(text(Res.string.downloads_trip_ready_button)).assertIsDisplayed()
             compose.onNodeWithText(text(Res.string.downloads_cleanup_watched_button)).assertDoesNotExist()
 
             // 2. Controller reporting supportsWatchedCleanup = false: Clean up watched action is not offered.
+            // Each mode is a screen of its own, so the menu opened above is gone with the screen it was on.
             compose.runOnIdle { mode = "unsupported" }
             compose.waitForIdle()
+            compose.openDownloadsMenu()
+            compose.onNodeWithText(text(Res.string.downloads_trip_ready_button)).assertIsDisplayed()
             compose.onNodeWithText(text(Res.string.downloads_cleanup_watched_button)).assertDoesNotExist()
 
             // 3. Supported controller (including archive mode on desktop): action opens dialog and confirms via controller.
             compose.runOnIdle { mode = "archive" }
             compose.waitForIdle()
+            compose.openDownloadsMenu()
             compose.onNodeWithText(text(Res.string.downloads_cleanup_watched_button)).assertIsDisplayed().performClick()
             compose.onNode(hasText(text(Res.string.downloads_cleanup_confirm_archive)) and hasAnyAncestor(isDialog()))
                 .assertIsEnabled()

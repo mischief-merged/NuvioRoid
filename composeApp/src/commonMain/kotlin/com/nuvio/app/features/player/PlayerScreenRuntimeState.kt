@@ -29,6 +29,7 @@ import com.nuvio.app.features.watchprogress.WatchProgressUiState
 import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CoroutineScope
+import com.nuvio.app.features.usenet.UsenetFallbackSession
 import kotlinx.coroutines.Job
 import kotlin.time.TimeMark
 
@@ -37,6 +38,7 @@ internal data class PlayerSurfaceSource(
     val sourceAudioUrl: String?,
     val sourceHeaders: Map<String, String>,
     val sourceResponseHeaders: Map<String, String>,
+    val clearKeys: String?,
     val externalSubtitles: List<com.nuvio.app.features.streams.StreamSubtitle>,
     val streamType: String?,
     val initialPositionMs: Long?,
@@ -233,7 +235,12 @@ internal class PlayerScreenRuntime(
     var shouldPlay by mutableStateOf(true)
     var resizeMode by mutableStateOf(playerSettingsUiState.resizeMode.supportedOnCurrentPlatform())
     var layoutSize by mutableStateOf(IntSize.Zero)
-    private var _playbackSnapshot by mutableStateOf(PlayerPlaybackSnapshot())
+    private val snapshotState = PlayerSnapshotState()
+    val playbackChromeSnapshot: PlayerPlaybackSnapshot get() = snapshotState.chrome
+    val playbackChromeSample: PlayerPlaybackSnapshot get() = snapshotState.chromeSample
+    private var _playbackSnapshot: PlayerPlaybackSnapshot
+        get() = snapshotState.snapshot
+        set(value) { snapshotState.snapshot = value }
     var playbackSnapshot: PlayerPlaybackSnapshot
         get() = _playbackSnapshot
         set(value) {
@@ -248,11 +255,26 @@ internal class PlayerScreenRuntime(
             }
         }
     var playbackSnapshotKey by mutableStateOf<PlaybackKey?>(null)
-    var playerController by mutableStateOf<PlayerEngineController?>(null)
+    private var currentPlayerController by mutableStateOf<PlayerEngineController?>(null)
+    var playerController: PlayerEngineController?
+        get() = currentPlayerController
+        set(value) {
+            if (currentPlayerController !== value) {
+                endCaptionReplay(restore = true)
+                subtitleSelectionOwnedByApp = false
+            }
+            currentPlayerController = value
+        }
     var playerLifecycleController by mutableStateOf<PlayerEngineController?>(null)
     val playerReleaseSurfaceRetention = PlayerReleaseSurfaceRetention()
     var playerControllerSourceUrl by mutableStateOf<String?>(null)
-    var errorMessage by mutableStateOf<String?>(null)
+    private var currentErrorMessage by mutableStateOf<String?>(null)
+    var errorMessage: String?
+        get() = currentErrorMessage
+        set(value) {
+            if (value != null) endCaptionReplay(restore = true)
+            currentErrorMessage = value
+        }
     var isScrubbingTimeline by mutableStateOf(false)
     var scrubbingPositionMs by mutableStateOf<Long?>(null)
     var pausedOverlayVisible by mutableStateOf(false)
@@ -364,10 +386,15 @@ internal class PlayerScreenRuntime(
         get() = (nextEpisodeAutoPlayTarget ?: nextEpisodeInfo?.let {
             PlayerEpisodeCardState(it, isPrevious = false)
         })?.takeIf {
-            isSeries && (showNextEpisodeCard || nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null)
+            isSeries && (showNextEpisodeCard || nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null ||
+                stillWatchingCountdown != null)
         }
     var nextEpisodePreloadJob by mutableStateOf<Job?>(null)
     var nextEpisodePreloadTriggered by mutableStateOf(false)
+    var consecutiveAutoPlayCount by mutableStateOf(0)
+    var stillWatchingCountdown by mutableStateOf<Int?>(null)
+    var stillWatchingJob by mutableStateOf<Job?>(null)
+    var stillWatchingPlaybackPaused by mutableStateOf(false)
     var pendingP2pSwitch by mutableStateOf<PendingPlayerP2pSwitch?>(null)
     var credentialRefreshJob by mutableStateOf<Job?>(null)
     var credentialRefreshAttemptedSourceUrl by mutableStateOf<String?>(null)
@@ -378,6 +405,9 @@ internal class PlayerScreenRuntime(
     var sourceFallbackAttempts = 0
     val sourceFallbackTriedKeys = mutableSetOf<String>()
     var sourceFallbackJob by mutableStateOf<Job?>(null)
+    /** Automatic Usenet fallback of the release playing now, from the stream screen or a source switch. */
+    var usenetFallbackSession: UsenetFallbackSession? = null
+    var usenetFallbackJob: Job? = null
     /** Set when the user presses Back, so a source that is still being looked up is not started after leaving. */
     var sourceFailoverCancelled by mutableStateOf(false)
     /** The source being tried in place of one that failed, named on the loading screen until it plays. */
@@ -475,6 +505,15 @@ internal class PlayerScreenRuntime(
     var autoFetchedAddonSubtitlesForKey by mutableStateOf<String?>(null)
     var trackPreferenceRestoreApplied by mutableStateOf(false)
     var subtitleDelayMs by mutableStateOf(0)
+    /** Temporary caption replay. Plain fields so arming the window does not redraw the controls. */
+    val captionReplay = CaptionReplayMachine()
+    var subtitleSelectionOwnedByApp by mutableStateOf(false)
+    var subtitleMenuReadyToken by mutableStateOf(0L)
+    var captionReplaySeekTimeoutJob: Job? = null
+    val captionReplayWindow: CaptionReplayWindow? get() = captionReplay.window
+    val captionReplayHolding: Boolean get() = captionReplay.holding
+    var subtitlesVisible by mutableStateOf(true)
+    var captionReplayNoCaptionsText: String = "No captions are available"
     var subtitleFontImportToken by mutableStateOf(0)
     var subtitleFontsRevision by mutableStateOf(0)
     var subtitleFontImportFailed by mutableStateOf(false)

@@ -7,12 +7,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import com.nuvio.app.core.ui.SkiaGifDecoder
 import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.NuvioDesktopAnimation
+import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 
 /** Collection previews share the image loader's heap budget and bounded animation players. */
 @Composable
@@ -39,6 +41,8 @@ internal actual fun CollectionCardRemoteImage(
         contentDescription = contentDescription,
         modifier = modifier.hoverable(interaction),
         contentScale = contentScale,
+        filterQuality = FilterQuality.Medium,
+        desktopImageScaling = NuvioDesktopImageScaling.Card,
         desktopAnimation = if (playing) NuvioDesktopAnimation.Always else NuvioDesktopAnimation.Off,
     )
 }

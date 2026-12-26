@@ -96,6 +96,7 @@ internal data class SeasonBatchRequest(
     /** Most sources tried for one item. */
     val maxSources: Int = SeasonBatchDownloader.MaxSourcesPerEpisode,
     val appProfileId: Int? = null,
+    val notificationRunId: String = "",
 )
 
 /** The key of the title of [episode] in this request, as [DownloadItem.logicalContentKey] writes it. */
@@ -438,6 +439,7 @@ internal class SeasonBatchDownloader(
     private val prepareStream: suspend (StreamItem, SeasonBatchEpisode) -> StreamItem?,
     private val enqueue: (SeasonBatchRequest, SeasonBatchEpisode, StreamItem) -> DownloadEnqueueResult,
     private val onFinished: suspend (SeasonBatchRequest, SeasonBatchSummary) -> Unit = { _, _ -> },
+    private val onStarted: (SeasonBatchRequest) -> Unit = {},
     private val maxConcurrent: Int = DefaultMaxConcurrent,
     /** Rejects a source this batch queued, keeping its history and any file it wrote. */
     private val discard: (DownloadItem) -> Unit = {},
@@ -543,6 +545,7 @@ internal class SeasonBatchDownloader(
     }
 
     private suspend fun run(key: String, request: SeasonBatchRequest, batch: Batch) {
+        onStarted(request)
         val results = MutableStateFlow(emptyMap<SeasonBatchEpisode, SeasonBatchEpisodeResult>())
         var cancelled = false
         try {

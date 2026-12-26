@@ -1555,6 +1555,11 @@ object AuthRepository {
     }
 
     internal suspend fun resetForTest() {
+        val caller = currentCoroutineContext()[Job]
+        val children = scope.coroutineContext[Job]?.children?.toList().orEmpty()
+        val stray = children.filterNot { child -> jobOwns(child, caller) }
+        stray.forEach { it.cancel() }
+        stray.forEach { it.join() }
         val job = sessionStatusJob
         sessionStatusJob = null
         job?.cancelAndJoin()
@@ -1576,6 +1581,15 @@ object AuthRepository {
         _state.value = AuthState.Loading
         _error.value = null
         _notice.value = null
+    }
+
+    private fun jobOwns(job: Job, descendant: Job?): Boolean {
+        var current = descendant
+        while (current != null) {
+            if (current === job) return true
+            current = current.parent
+        }
+        return false
     }
 
     private fun Throwable.safeAuthErrorDescription(): String? =

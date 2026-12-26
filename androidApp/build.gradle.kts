@@ -91,6 +91,12 @@ android {
     }
 
     sourceSets.getByName("androidTest").assets.srcDir("../testFixtures")
+    // The Usenet engine executable, downloaded and verified by native/usenet/android.gradle.kts,
+    // and its license notices.
+    sourceSets.getByName("main") {
+        jniLibs.directories.add("build/generated/usenet/jniLibs")
+        assets.directories.add("../native/usenet/licenses")
+    }
     sourceSets.getByName("main").baselineProfiles.directories.add("src/main/generated/baselineProfiles")
 
     packaging {
@@ -98,7 +104,12 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
         jniLibs {
+            // Also extracts the Usenet engine to nativeLibraryDir, where it can be executed.
             useLegacyPackaging = true
+            // Packaged exactly as published, so its checksum stays verifiable.
+            keepDebugSymbols += "**/libnuvio_usenet.so"
+            // Audio Sync uses the JNI API; these unused native APIs duplicate runtime code.
+            excludes += listOf("lib/*/libsherpa-onnx-c-api.so", "lib/*/libsherpa-onnx-cxx-api.so")
             pickFirsts += listOf(
                 "lib/*/libc++_shared.so",
                 "lib/*/libavcodec.so",
@@ -214,4 +225,13 @@ dependencies {
     androidTestImplementation(libs.compose.foundation)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
     debugImplementation("androidx.compose.ui:ui-test-manifest:${libs.versions.composeMultiplatform.get()}")
+}
+
+// The Usenet engine is built for Android only. A machine without the Android SDK (a desktop-only
+// build or test host) must still be able to configure the project.
+val usenetSdkDirectory = runCatching { androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath }.getOrNull()
+if (usenetSdkDirectory != null) {
+    extra["usenetSdkDirectory"] = usenetSdkDirectory
+    extra["usenetNdkVersion"] = android.ndkVersion
+    apply(from = rootProject.file("native/usenet/android.gradle.kts"))
 }

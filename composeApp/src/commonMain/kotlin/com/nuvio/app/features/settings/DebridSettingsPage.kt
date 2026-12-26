@@ -21,6 +21,7 @@ import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogButtonStyle
 import com.nuvio.app.core.ui.DialogOption
 import com.nuvio.app.core.ui.DialogSurface
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
@@ -664,7 +665,7 @@ private fun DebridTemplateDialog(
             onValueChange = { draft = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 140.dp, max = 280.dp),
+                .heightIn(min = 140.dp, max = 280.dp).nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
             minLines = 5,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
@@ -709,6 +710,7 @@ private fun DebridPreferenceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(4.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -1107,7 +1109,7 @@ private fun DebridTextListDialog(
             onValueChange = { value = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 120.dp),
+                .heightIn(min = 120.dp).nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
             minLines = 4,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
@@ -1634,7 +1636,7 @@ private fun DebridApiKeyDialog(
                 draft = it
                 validationMessage = null
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
             singleLine = true,
             placeholder = { Text(placeholder) },
             colors = OutlinedTextFieldDefaults.colors(

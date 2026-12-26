@@ -194,6 +194,8 @@ data class ServerPlaybackEvent(
     val type: ServerPlaybackEventType,
     val positionMs: Long,
     val isPaused: Boolean,
+    /** False on a stop for a session that never played: its position is not a real playhead. */
+    val played: Boolean = true,
 )
 
 enum class ServerFailure {
@@ -210,4 +212,6 @@ enum class ServerFailure {
 class ServerException(
     val failure: ServerFailure,
     message: String? = null,
+    /** Set when sign-in stopped because the entered address forwards to another server address. */
+    val redirectedTo: String? = null,
 ) : Exception(message ?: failure.name)

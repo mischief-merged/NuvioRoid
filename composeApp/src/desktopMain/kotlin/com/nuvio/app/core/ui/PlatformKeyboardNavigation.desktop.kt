@@ -10,6 +10,7 @@ import com.nuvio.app.controller.ControllerDirection
 import com.nuvio.app.controller.ControllerEvent
 import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.controller.KeyboardFocus
 import com.nuvio.app.controller.ControllerScreenType
 import com.nuvio.app.controller.DesktopControllerInput
 import com.nuvio.app.controller.XboxButton
@@ -143,6 +144,29 @@ private fun applyNavigationCursor(hidden: Boolean) {
         window.cursor = cursor
         resolveComposeInputComponent()?.cursor = cursor
     }
+    if (hidden) releasePointerHover()
+}
+
+private fun releasePointerHover() {
+    val pointer = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return
+    val queue = java.awt.Toolkit.getDefaultToolkit().systemEventQueue
+    java.awt.Window.getWindows().filter { it.isShowing }.forEach { window ->
+        val target = deepestMouseTarget(window) ?: return@forEach
+        val point = java.awt.Point(pointer)
+        javax.swing.SwingUtilities.convertPointFromScreen(point, target)
+        queue.postEvent(
+            MouseEvent(target, MouseEvent.MOUSE_EXITED, System.currentTimeMillis(), 0, point.x, point.y, 0, false),
+        )
+    }
+}
+
+private fun deepestMouseTarget(component: java.awt.Component): java.awt.Component? {
+    if (component is java.awt.Container) {
+        component.components.forEach { child ->
+            deepestMouseTarget(child)?.let { return it }
+        }
+    }
+    return component.takeIf { it.isVisible && it.mouseMotionListeners.isNotEmpty() }
 }
 
 @Composable
@@ -164,17 +188,18 @@ actual fun PlatformKeyboardNavigationHost() {
         }
     }
 
-    // A real mouse move or click means the user is no longer navigating with a controller or the
-    // keyboard: hide focus rings and the controller hint toolbar.
+    // Movement restores the cursor; a press releases keyboard selection immediately.
     DisposableEffect(Unit) {
         val listener = AWTEventListener { event: AWTEvent ->
             if (event is MouseEvent) {
                 when (event.id) {
+                    MouseEvent.MOUSE_PRESSED -> {
+                        ControllerManager.forceDeactivateController()
+                    }
                     MouseEvent.MOUSE_MOVED,
                     MouseEvent.MOUSE_DRAGGED,
-                    MouseEvent.MOUSE_PRESSED,
                     MouseEvent.MOUSE_WHEEL,
-                    -> ControllerManager.notifyMouseOrKeyboardInput()
+                    -> ControllerManager.notifyPointerMovement()
                 }
             }
         }
@@ -191,18 +216,17 @@ actual fun PlatformKeyboardNavigationHost() {
         ControllerFocusEngine.routeGeneration.collect {
             delay(180)
             if (ControllerFocusEngine.isModalOverlayActive) return@collect
-            if (ControllerFocusEngine.hasInteractiveContent.value) return@collect
+            if (ControllerFocusEngine.hasInteractiveContent) return@collect
             if (FocusPresence.hasAnyFocus) return@collect
             focusManager.clearFocus(force = true)
             if (!ContentEntry.request()) focusManager.moveFocus(FocusDirection.Next)
         }
     }
 
-    // Hide the mouse pointer while the user navigates with a controller or the keyboard; the first
-    // real mouse movement switches navigation off again and restores it.
+    // Cursor visibility follows the last input independently of the armed keyboard selection.
     LaunchedEffect(Unit) {
-        ControllerManager.isNavigationActive.collect { active ->
-            applyNavigationCursor(active)
+        ControllerManager.isNavigationCursorHidden.collect { hidden ->
+            applyNavigationCursor(hidden)
         }
     }
 
@@ -263,6 +287,17 @@ actual fun PlatformKeyboardNavigationHost() {
             if (isPlayerPlaybackControlsActive) {
                 if (event.keyCode == KeyEvent.VK_SPACE || event.keyCode == KeyEvent.VK_ENTER) {
                     if (PlayerControllerBridge.dispatch(PlayerCommand.TogglePlayback)) {
+                        return@KeyEventDispatcher true
+                    }
+                }
+                if (
+                    event.keyCode == KeyEvent.VK_R &&
+                    !event.isShiftDown &&
+                    !event.isControlDown &&
+                    !event.isMetaDown &&
+                    !event.isAltDown
+                ) {
+                    if (PlayerControllerBridge.dispatch(PlayerCommand.ReplayWithCaptions)) {
                         return@KeyEventDispatcher true
                     }
                 }

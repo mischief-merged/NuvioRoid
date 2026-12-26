@@ -64,6 +64,8 @@ import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.ReorderableCollectionItemScope
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,7 +87,7 @@ fun CollectionManagementScreen(
                 title = stringResource(Res.string.collections_header),
                 onBack = onBack,
             ) {
-                IconButton(onClick = {
+                IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.collections_copy_json)), onClick = {
                     val json = CollectionRepository.exportToJson()
                     showCopyError = runCatching {
                         clipboardManager.setText(AnnotatedString(json))
@@ -97,7 +99,7 @@ fun CollectionManagementScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = { showImportDialog = true }) {
+                IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.collections_import)), onClick = { showImportDialog = true }) {
                     Icon(
                         imageVector = Icons.Rounded.ContentPaste,
                         contentDescription = stringResource(Res.string.collections_import),
@@ -324,7 +326,7 @@ private fun CollectionListItem(
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         },
                     ).size(36.dp)
-                },
+                }.nuvioTooltip(stringResource(Res.string.action_reorder)),
                 onClick = {},
             ) {
                 Icon(
@@ -337,7 +339,7 @@ private fun CollectionListItem(
             Spacer(modifier = Modifier.weight(1f))
             IconButton(
                 onClick = onEdit,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(36.dp).nuvioTooltip(stringResource(Res.string.action_edit)),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Edit,
@@ -348,7 +350,7 @@ private fun CollectionListItem(
             }
             IconButton(
                 onClick = onDelete,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(36.dp).nuvioTooltip(stringResource(Res.string.action_delete)),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Delete,
@@ -379,7 +381,7 @@ private fun ImportDialog(
             onValueChange = onTextChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(160.dp),
+                .height(160.dp).nuvioFocusBorder(RoundedCornerShape(14.dp)),
             placeholder = {
                 Text(
                     stringResource(Res.string.collections_import_json_placeholder),

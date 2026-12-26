@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
@@ -55,6 +56,7 @@ import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.core.ui.NuvioInputField
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
@@ -108,6 +110,7 @@ import nuvio.composeapp.generated.resources.compose_search_placeholder
 import nuvio.composeapp.generated.resources.compose_search_recent_searches
 import nuvio.composeapp.generated.resources.compose_search_remove_recent_search
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 fun SearchScreen(
@@ -346,7 +349,10 @@ fun SearchScreen(
                                 .onFocusChanged { isSearchFocused = it.isFocused },
                             trailingContent = if (query.isNotBlank()) {
                                 {
-                                    IconButton(onClick = { query = "" }) {
+                                    IconButton(
+                                        onClick = { query = "" },
+                                        modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.compose_search_clear)),
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = stringResource(Res.string.compose_search_clear),
@@ -604,6 +610,7 @@ internal fun SearchRecentRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(16.dp))
             .clickable(onClick = onSearchPress)
             .padding(vertical = 2.dp)
             .background(
@@ -622,7 +629,7 @@ internal fun SearchRecentRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onRemovePress) {
+        IconButton(onClick = onRemovePress, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(stringResource(Res.string.compose_search_remove_recent_search))) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(Res.string.compose_search_remove_recent_search),

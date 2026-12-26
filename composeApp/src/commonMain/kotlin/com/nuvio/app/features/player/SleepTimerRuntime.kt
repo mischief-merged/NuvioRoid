@@ -120,15 +120,24 @@ internal fun PlayerScreenRuntime.onNextEpisodeThresholdChanged(canPlayNext: Bool
     }
     if (shouldShow && !showNextEpisodeCard) {
         showNextEpisodeCard = true
-        if (
-            !blocked &&
-            playerSettingsUiState.streamAutoPlayNextEpisodeEnabled &&
-            nextEpisodeInfo?.hasAired == true &&
-            !isPartyControlLocked
-        ) {
-            playNextEpisode(automatic = true)
+        val autoPlayNextEpisode = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled
+        val nextEpisodeHasAired = nextEpisodeInfo?.hasAired == true
+        when {
+            // Only the party host advances episodes, so guests get neither autoplay nor the prompt.
+            isPartyControlLocked -> Unit
+            // A sleep timer that stops playback here does so without autoplay or the prompt.
+            blocked -> Unit
+            shouldEnterStillWatchingPrompt(
+                stillWatchingEnabled = playerSettingsUiState.stillWatchingEnabled,
+                autoPlayNextEpisodeEnabled = autoPlayNextEpisode,
+                nextEpisodeHasAired = nextEpisodeHasAired,
+                consecutiveAutoPlayCount = consecutiveAutoPlayCount,
+                threshold = playerSettingsUiState.stillWatchingEpisodeThreshold,
+            ) -> enterStillWatchingPrompt()
+            autoPlayNextEpisode && nextEpisodeHasAired -> playNextEpisode(automatic = true)
         }
-    } else if (!shouldShow) {
+    } else if (!shouldShow && (stillWatchingCountdown == null || nextEpisodeInfo == null)) {
         showNextEpisodeCard = false
+        cancelStillWatchingPrompt()
     }
 }

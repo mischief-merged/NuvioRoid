@@ -41,7 +41,7 @@ abstract class DesktopAccessibilityActions : TransformAction<TransformParameters
             outputs.file(input)
             return
         }
-        check(input.name == "ui-desktop-1.13.0-beta01.jar") {
+        check(input.name == "ui-desktop-1.13.0.jar") {
             "Review the desktop accessibility patch before changing the UI version"
         }
         val target = "androidx/compose/ui/platform/a11y/ComposeAccessible\$ComposeAccessibleComponent"

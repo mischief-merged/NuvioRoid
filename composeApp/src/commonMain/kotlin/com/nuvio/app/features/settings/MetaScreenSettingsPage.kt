@@ -123,6 +123,7 @@ import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.ReorderableCollectionItemScope
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import com.nuvio.app.core.ui.nuvioTooltip
 
 internal fun LazyListScope.metaScreenSettingsContent(
     isTablet: Boolean,
@@ -385,7 +386,7 @@ private fun MetaSectionRow(
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         },
                     )
-                },
+                }.nuvioTooltip(stringResource(Res.string.action_reorder)),
                 onClick = {},
             ) {
                 Icon(

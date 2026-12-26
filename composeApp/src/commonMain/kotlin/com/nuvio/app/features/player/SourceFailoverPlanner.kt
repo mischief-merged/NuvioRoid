@@ -298,3 +298,18 @@ internal fun stepTrackingDurationSettle(
         nowMs - next.stableSinceMs >= PLACEHOLDER_MIN_STABLE_MS
     return next to settled
 }
+
+/**
+ * Where the source that replaces a placeholder clip starts. The placeholder's own playhead means
+ * nothing for the real video, but the point the viewer asked to resume from still does.
+ * Null leaves a resume fraction that has not been turned into a position yet in place.
+ */
+internal fun placeholderFailoverResumeMs(
+    requestedPositionMs: Long,
+    pendingFraction: Float?,
+    initialSeekApplied: Boolean,
+): Long? = when {
+    requestedPositionMs > 0L -> requestedPositionMs
+    pendingFraction != null && !initialSeekApplied -> null
+    else -> 0L
+}

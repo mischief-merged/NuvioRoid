@@ -30,7 +30,10 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.performScrollTo
+import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.ui.NuvioTheme
+import com.nuvio.app.features.downloads.assertDownloadsFocusRing
+import com.nuvio.app.features.details.components.AutoDownloadDialog
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.details.components.SeasonDownloadButton
 import com.nuvio.app.features.downloads.AutoDownloadMix
@@ -39,7 +42,11 @@ import com.nuvio.app.features.downloads.AutoDownloadRemoval
 import com.nuvio.app.features.downloads.AutoDownloadRule
 import com.nuvio.app.features.downloads.AutoDownloadScope
 import com.nuvio.app.features.downloads.AutoDownloadStatus
+import com.nuvio.app.features.downloads.DownloadKind
+import com.nuvio.app.features.downloads.DownloadProfile
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
 import com.nuvio.app.features.downloads.SeasonBatchStart
+import java.nio.file.Files
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.downloads_auto_mix
@@ -57,6 +64,9 @@ import nuvio.composeapp.generated.resources.downloads_auto_button_on
 import nuvio.composeapp.generated.resources.downloads_auto_delete_after
 import nuvio.composeapp.generated.resources.downloads_auto_delete_no_trash_note
 import nuvio.composeapp.generated.resources.downloads_auto_delete_note
+import nuvio.composeapp.generated.resources.download_profile_laptop
+import nuvio.composeapp.generated.resources.download_profile_tv
+import nuvio.composeapp.generated.resources.downloads_auto_choices_note
 import nuvio.composeapp.generated.resources.downloads_auto_dialog_title
 import nuvio.composeapp.generated.resources.downloads_auto_keep_heading
 import nuvio.composeapp.generated.resources.downloads_auto_keep_option
@@ -142,6 +152,32 @@ class AutoDownloadDialogTest {
         keepCount = 10,
         scope = AutoDownloadScope.LatestReleased,
     )
+
+    @org.junit.After
+    fun resetKeyboardFocus() { com.nuvio.app.controller.ControllerManager.forceDeactivateController() }
+
+    @Test
+    fun the_mix_action_draws_the_shared_focus_ring() {
+        compose.setContent { NuvioTheme {
+            AutoDownloadDialog(show, existingRule, profile, controller, onDismiss = {})
+        } }
+        compose.onNodeWithText(text(Res.string.downloads_auto_mix)).performScrollTo().assertDownloadsFocusRing()
+    }
+
+    @Test
+    fun mix_counters_and_shuffle_draw_the_shared_focus_ring() {
+        compose.setContent { NuvioTheme {
+            AutoDownloadDialog(show, existingRule.copy(mix = AutoDownloadMix(1, 2, 3)),
+                profile, controller, onDismiss = {})
+        } }
+        listOf(Res.string.downloads_auto_scope_next, Res.string.downloads_auto_scope_latest,
+            Res.string.downloads_auto_random).forEach { part ->
+            listOf(Res.string.downloads_auto_fewer, Res.string.downloads_auto_more).forEach {
+                compose.onNodeWithContentDescription(text(it, text(part))).performScrollTo().assertDownloadsFocusRing()
+            }
+        }
+        compose.onNodeWithText(text(Res.string.downloads_auto_shuffle)).performScrollTo().assertDownloadsFocusRing()
+    }
 
     @Test
     fun a_mix_saves_three_counts_up_to_twenty_for_the_original_profile() {
@@ -385,6 +421,39 @@ class AutoDownloadDialogTest {
         compose.onNodeWithText(text(Res.string.downloads_auto_turn_off)).performClick()
 
         assertEquals(listOf(profile), controller.profiles)
+    }
+
+    @Test
+    fun the_note_names_the_auto_download_profile_and_falls_back_to_the_default() {
+        DesktopStorage.setRootDirForTest(Files.createTempDirectory("auto-download-note"))
+        try {
+            showButton()
+            openDialog(Res.string.downloads_auto_button)
+            assertChoicesNote(text(Res.string.download_profile_laptop))
+
+            compose.onNodeWithText(text(Res.string.action_cancel)).performClick()
+            val named = DownloadProfilesRepository.create(profile, "Train", DownloadProfile.laptop.choices)
+            DownloadProfilesRepository.setDefault(profile, named.id, DownloadKind.Automatic)
+            openDialog(Res.string.downloads_auto_button)
+            assertChoicesNote("Train")
+
+            compose.onNodeWithText(text(Res.string.action_cancel)).performClick()
+            DownloadProfilesRepository.setDefault(profile, null, DownloadKind.Automatic)
+            DownloadProfilesRepository.setDefault(profile, "tv")
+            openDialog(Res.string.downloads_auto_button)
+            assertChoicesNote(text(Res.string.download_profile_tv))
+        } finally {
+            DesktopStorage.setRootDirForTest(null)
+        }
+    }
+
+    private fun assertChoicesNote(profileName: String) {
+        val note = text(Res.string.downloads_auto_choices_note, profileName)
+        assertEquals("Uses the $profileName profile. Change it in Settings, Media, Downloads.", note)
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText(note)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()
     }
 
     private fun showButton() {

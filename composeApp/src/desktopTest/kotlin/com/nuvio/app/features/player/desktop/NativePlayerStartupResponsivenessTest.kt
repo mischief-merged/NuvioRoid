@@ -58,7 +58,7 @@ class NativePlayerStartupResponsivenessTest {
         val errors = java.util.concurrent.atomic.AtomicInteger()
         val controller = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ ->
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ ->
                 created.countDown()
                 finishCreate.await(5, TimeUnit.SECONDS)
                 12L
@@ -69,7 +69,7 @@ class NativePlayerStartupResponsivenessTest {
         )
         try {
             SwingUtilities.invokeAndWait {
-                controller.attach("https://example.invalid/episode", emptyMap(), true, 0L, 0, false) {
+                controller.attach("https://example.invalid/episode", emptyMap(), "", true, 0L, 0, false) {
                     if (it != null) { errors.incrementAndGet(); error.countDown() }
                 }
             }
@@ -178,7 +178,7 @@ class NativePlayerStartupResponsivenessTest {
         )
         try {
             SwingUtilities.invokeAndWait {
-                controller.attach("https://example.invalid/new-episode", emptyMap(), true, 0L, 0, false) {
+                controller.attach("https://example.invalid/new-episode", emptyMap(), "", true, 0L, 0, false) {
                     if (it != null) error.countDown()
                 }
                 controller.assignNativeHandleForTest(4L)
@@ -215,7 +215,7 @@ class NativePlayerStartupResponsivenessTest {
         )
         try {
             SwingUtilities.invokeAndWait {
-                controller.attach("https://example.invalid/episode", emptyMap(), true, 0L, 0, false) {}
+                controller.attach("https://example.invalid/episode", emptyMap(), "", true, 0L, 0, false) {}
                 controller.assignNativeHandleForTest(5L)
             }
             SwingUtilities.invokeLater {
@@ -262,11 +262,11 @@ class NativePlayerStartupResponsivenessTest {
         val failed = CountDownLatch(1)
         val errors = java.util.concurrent.atomic.AtomicInteger()
         val controller = NativePlayerController(NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> error("Cannot start") }, nativeDispose = {},
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> error("Cannot start") }, nativeDispose = {},
             isHostDisplayable = { true }, resolveHostView = { 1L }, startupNowMs = now::get,
             startupTimeoutMs = 100L, startupIsOffline = { false })
         try {
-            controller.attach("https://example.invalid/a", emptyMap(), true, 0L, 0, false) {
+            controller.attach("https://example.invalid/a", emptyMap(), "", true, 0L, 0, false) {
                 errors.incrementAndGet(); failed.countDown()
             }
             assertTrue(failed.await(5, TimeUnit.SECONDS))
@@ -285,7 +285,7 @@ class NativePlayerStartupResponsivenessTest {
             isHostDisplayable = { true }, resolveHostView = { error("Cannot open the video surface") },
             startupNowMs = now::get, startupTimeoutMs = 100L, startupIsOffline = { false })
         try {
-            controller.attach("https://example.invalid/a", emptyMap(), true, 0L, 0, false) {
+            controller.attach("https://example.invalid/a", emptyMap(), "", true, 0L, 0, false) {
                 errors.incrementAndGet(); failed.countDown()
             }
             assertTrue(failed.await(5, TimeUnit.SECONDS))
@@ -303,7 +303,7 @@ class NativePlayerStartupResponsivenessTest {
         val controller = NativePlayerController(NativePlayerHost(), backend = NoOpNativePlayerBackend, nativeDispose = {},
             isHostDisplayable = { false }, startupNowMs = now::get, startupTimeoutMs = 100L, startupIsOffline = { false })
         try {
-            controller.attach("https://example.invalid/a", emptyMap(), true, 0L, 0, false) {
+            controller.attach("https://example.invalid/a", emptyMap(), "", true, 0L, 0, false) {
                 errors.incrementAndGet(); failed.countDown()
             }
             controller.javaClass.getDeclaredMethod("handlePlayerEvent", String::class.java, Double::class.javaPrimitiveType)
@@ -323,7 +323,7 @@ class NativePlayerStartupResponsivenessTest {
         val controller = NativePlayerController(NativePlayerHost(), backend = NoOpNativePlayerBackend, nativeDispose = {},
             isHostDisplayable = { false }, startupNowMs = now::get, startupTimeoutMs = 100L, startupIsOffline = { offline })
         try {
-            controller.attach("https://example.invalid/a", emptyMap(), false, 0L, 0, false) { failed.countDown() }
+            controller.attach("https://example.invalid/a", emptyMap(), "", false, 0L, 0, false) { failed.countDown() }
             now.set(200L); controller.snapshot()
             controller.play()
             offline = true
@@ -349,11 +349,11 @@ class NativePlayerStartupResponsivenessTest {
             }
         }
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
-            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> 71L },
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> 71L },
             nativeDispose = { freed.set(true); disposed.countDown() }, isHostDisplayable = { true }, resolveHostView = { 1L },
             resolveLocalFilePath = { entered.countDown(); finish.await(); "/startup-test/sub.srt" })
         try {
-            controller.attach("https://example.invalid/a", emptyMap(), true, 0L, 0, false,
+            controller.attach("https://example.invalid/a", emptyMap(), "", true, 0L, 0, false,
                 externalSubtitles = listOf(com.nuvio.app.features.streams.StreamSubtitle("file:/startup-test/sub.srt", "en")), onError = {})
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             SwingUtilities.invokeAndWait { controller.dispose(); controller.dispose() }

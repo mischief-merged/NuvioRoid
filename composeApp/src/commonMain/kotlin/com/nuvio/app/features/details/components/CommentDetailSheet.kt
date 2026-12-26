@@ -4,6 +4,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +43,8 @@ import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.trakt.TraktCommentReview
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,7 +121,9 @@ fun CommentDetailSheet(
                                 if (canGoBack) MaterialTheme.colorScheme.surfaceVariant
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                             )
-                            .then(if (canGoBack) Modifier.clickable(onClick = onPrevious) else Modifier),
+                            .nuvioFocusBorder(CircleShape)
+                            .nuvioTooltip(stringResource(Res.string.action_previous))
+                            .clickable(enabled = canGoBack, onClick = onPrevious),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -143,7 +149,9 @@ fun CommentDetailSheet(
                                 if (canGoForward) MaterialTheme.colorScheme.surfaceVariant
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                             )
-                            .then(if (canGoForward) Modifier.clickable(onClick = onNext) else Modifier),
+                            .nuvioFocusBorder(CircleShape)
+                            .nuvioTooltip(stringResource(Res.string.action_next))
+                            .clickable(enabled = canGoForward, onClick = onNext),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -168,6 +176,7 @@ fun CommentDetailSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
+                    .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
                     .verticalScroll(scrollState),
             ) {
                 Text(

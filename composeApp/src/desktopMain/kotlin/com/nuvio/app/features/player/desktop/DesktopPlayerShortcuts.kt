@@ -30,6 +30,7 @@ internal enum class DesktopPlayerShortcutCommand {
     TOGGLE_SUBTITLE_VISIBILITY,
     SUBTITLE_DELAY_EARLIER,
     SUBTITLE_DELAY_LATER,
+    REPLAY_WITH_CAPTIONS,
 }
 
 internal enum class DesktopPlayerShortcutGroup {
@@ -52,6 +53,7 @@ internal data class DesktopPlayerShortcutContext(
     val activeModal: String = "",
     val isConfirmDialogOpen: Boolean = false,
     val hasPlaybackError: Boolean = false,
+    val canReplayCaptions: Boolean = DesktopHostOs.current == DesktopHostOs.MACOS,
     val isFullscreen: Boolean = false,
     val isInPip: Boolean = false,
     val skipPromptVisible: Boolean = false,
@@ -148,13 +150,17 @@ internal fun resolveDesktopPlayerShortcut(
         "KeyG" -> DesktopPlayerShortcutCommand.SUBTITLE_DELAY_EARLIER
         "KeyH" -> DesktopPlayerShortcutCommand.SUBTITLE_DELAY_LATER
         "KeyP" -> DesktopPlayerShortcutCommand.TOGGLE_PIP
+        "KeyR" -> if (input.shift || !context.canReplayCaptions) null else DesktopPlayerShortcutCommand.REPLAY_WITH_CAPTIONS
         else -> null
     }
 }
 
-internal fun defaultDesktopPlayerShortcuts(): List<DesktopPlayerShortcutEntry> = listOf(
+internal fun defaultDesktopPlayerShortcuts(
+    canReplayCaptions: Boolean = DesktopHostOs.current == DesktopHostOs.MACOS,
+): List<DesktopPlayerShortcutEntry> = listOf(
     DesktopPlayerShortcutEntry("Space / K", "Play or pause", DesktopPlayerShortcutGroup.PLAYBACK),
     DesktopPlayerShortcutEntry("Left / Right", "Seek back or forward 10 s", DesktopPlayerShortcutGroup.PLAYBACK),
+    DesktopPlayerShortcutEntry("R", "Replay the last 10 seconds with captions", DesktopPlayerShortcutGroup.PLAYBACK),
     DesktopPlayerShortcutEntry("Up / Down", "Turn volume up or down", DesktopPlayerShortcutGroup.PLAYBACK),
     DesktopPlayerShortcutEntry("M", "Mute or unmute", DesktopPlayerShortcutGroup.PLAYBACK),
     DesktopPlayerShortcutEntry("F", "Enter or exit fullscreen", DesktopPlayerShortcutGroup.NAVIGATION),
@@ -169,7 +175,7 @@ internal fun defaultDesktopPlayerShortcuts(): List<DesktopPlayerShortcutEntry> =
     DesktopPlayerShortcutEntry("E", "Episodes", DesktopPlayerShortcutGroup.NAVIGATION),
     DesktopPlayerShortcutEntry("Q", "Sources", DesktopPlayerShortcutGroup.NAVIGATION),
     DesktopPlayerShortcutEntry("P", "Picture-in-Picture", DesktopPlayerShortcutGroup.NAVIGATION),
-)
+).filter { it.keys != "R" || canReplayCaptions }
 
 internal fun List<DesktopPlayerShortcutEntry>.toControlShortcutItems(): List<PlayerControlShortcutItem> =
     map { entry ->

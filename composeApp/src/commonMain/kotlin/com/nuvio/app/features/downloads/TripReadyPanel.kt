@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.network.NetworkStatusRepository
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.NuvioSectionLabel
@@ -64,6 +67,7 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 internal val TripFillHourPresets = listOf(4, 8, 12)
 internal const val TripFillMinHours = 1
@@ -730,6 +734,7 @@ private fun TripFillCard(
                     val selected = selectedHours == preset
                     if (selected) {
                         Button(
+                            modifier = Modifier.nuvioFocusBorder(ButtonDefaults.shape),
                             enabled = !runState.isRunning && !isBuildingPlan,
                             onClick = { onSelectHours(preset) },
                         ) {
@@ -737,6 +742,7 @@ private fun TripFillCard(
                         }
                     } else {
                         OutlinedButton(
+                            modifier = Modifier.nuvioFocusBorder(ButtonDefaults.outlinedShape),
                             enabled = !runState.isRunning && !isBuildingPlan,
                             onClick = { onSelectHours(preset) },
                         ) {
@@ -747,7 +753,7 @@ private fun TripFillCard(
                 Spacer(modifier = Modifier.weight(1f))
                 OutlinedButton(
                     enabled = !runState.isRunning && !isBuildingPlan && selectedHours > TripFillMinHours,
-                    modifier = Modifier.semantics { contentDescription = minusDescription },
+                    modifier = Modifier.semantics { contentDescription = minusDescription }.nuvioFocusBorder(ButtonDefaults.outlinedShape),
                     onClick = { onSelectHours(selectedHours - 1) },
                 ) {
                     Text("-")
@@ -760,7 +766,7 @@ private fun TripFillCard(
                 )
                 OutlinedButton(
                     enabled = !runState.isRunning && !isBuildingPlan && selectedHours < TripFillMaxHours,
-                    modifier = Modifier.semantics { contentDescription = plusDescription },
+                    modifier = Modifier.semantics { contentDescription = plusDescription }.nuvioFocusBorder(ButtonDefaults.outlinedShape),
                     onClick = { onSelectHours(selectedHours + 1) },
                 ) {
                     Text("+")
@@ -768,6 +774,7 @@ private fun TripFillCard(
             }
 
             Button(
+                modifier = Modifier.nuvioFocusBorder(ButtonDefaults.shape),
                 enabled = !isBuildingPlan && !runState.isRunning,
                 onClick = onPreviewPlan,
             ) {
@@ -807,7 +814,7 @@ private fun TripFillCard(
                         style = MaterialTheme.typography.bodyMedium,
                         color = tokens.colors.textPrimary,
                     )
-                    OutlinedButton(onClick = onStopRun) {
+                    OutlinedButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.outlinedShape), onClick = onStopRun) {
                         Text(stringResource(Res.string.downloads_trip_fill_stop_queueing))
                     }
                 }
@@ -967,7 +974,7 @@ private fun TripFillPlanPreview(
                     if (reason.canDownloadAnyway) {
                         val anywayDescription = stringResource(Res.string.downloads_held_download_anyway_description)
                         TextButton(
-                            modifier = Modifier.semantics { contentDescription = anywayDescription },
+                            modifier = Modifier.semantics { contentDescription = anywayDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                             onClick = onDownloadAnyway,
                         ) {
                             Text(stringResource(Res.string.downloads_held_download_anyway))
@@ -1043,7 +1050,7 @@ private fun TripFillPlanPreview(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (showStartButton) {
-                Button(onClick = onStartPlan) {
+                Button(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.shape), onClick = onStartPlan) {
                     Text(
                         stringResource(
                             if (plan.connectionHoldReason != null) {
@@ -1055,7 +1062,7 @@ private fun TripFillPlanPreview(
                     )
                 }
             }
-            TextButton(onClick = onClearPlan) {
+            TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = onClearPlan) {
                 Text(stringResource(Res.string.downloads_trip_fill_cancel_plan))
             }
         }
@@ -1139,7 +1146,7 @@ private fun TripDownloadingRow(
                 color = tokens.colors.textSecondary,
             )
         }
-        IconButton(onClick = onPause) {
+        IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
             Icon(imageVector = Icons.Rounded.Pause, contentDescription = pauseDescription)
         }
     }
@@ -1178,12 +1185,12 @@ private fun TripPausedRow(
         }
         if (item.pausedByConnection) {
             val pauseDescription = stringResource(Res.string.downloads_pause_description, name)
-            IconButton(onClick = onPause) {
+            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
                 Icon(imageVector = Icons.Rounded.Pause, contentDescription = pauseDescription)
             }
         } else {
             val resumeDescription = stringResource(Res.string.downloads_resume_description, name)
-            IconButton(onClick = onResume) {
+            IconButton(onClick = onResume, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(resumeDescription)) {
                 Icon(imageVector = Icons.Rounded.PlayArrow, contentDescription = resumeDescription)
             }
         }
@@ -1215,14 +1222,14 @@ private fun TripAttentionHeader(
         if ((needsCheck && onRecheckAll != null) || (needsCompanions && onFetchMissingCompanions != null)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (needsCheck && onRecheckAll != null) {
-                    TextButton(onClick = onRecheckAll) {
+                    TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = onRecheckAll) {
                         Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(Res.string.downloads_trip_ready_check_files))
                     }
                 }
                 if (needsCompanions && onFetchMissingCompanions != null) {
-                    TextButton(enabled = !isFetchingCompanions, onClick = onFetchMissingCompanions) {
+                    TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), enabled = !isFetchingCompanions, onClick = onFetchMissingCompanions) {
                         Text(stringResource(Res.string.downloads_trip_ready_fetch_extras))
                     }
                 }
@@ -1281,7 +1288,7 @@ private fun TripAttentionRow(
         if ((entry.isFlaggedPlaceholder || entry.isSuspect) && onChooseAnotherSource != null) {
             val chooseDescription = stringResource(Res.string.downloads_choose_another_source_description, name)
             TextButton(
-                modifier = Modifier.semantics { contentDescription = chooseDescription },
+                modifier = Modifier.semantics { contentDescription = chooseDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                 onClick = { onChooseAnotherSource(entry.item) },
             ) {
                 Text(stringResource(Res.string.downloads_choose_another_source))
@@ -1391,6 +1398,7 @@ private fun TripTitleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(8.dp))
             .clickable(onClickLabel = actionLabel, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = actionLabel }
             .padding(horizontal = NuvioTokens.Space.s14, vertical = 8.dp),

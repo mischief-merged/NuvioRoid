@@ -30,7 +30,7 @@ class NativeReviewRegressionTest {
                 val runtime = native.resolve("runtime/$arch")
                 val java = Path.of(System.getProperty("java.home"))
                 val output = directory.resolve(source)
-                val frameworks = listOf("Foundation", "Security", "AppKit", "IOKit", "OpenGL", "QuartzCore", "WebKit", "Metal", "MediaPlayer", "Network")
+                val frameworks = listOf("Foundation", "Security", "AppKit", "IOKit", "OpenGL", "QuartzCore", "WebKit", "Metal", "MediaPlayer", "Network", "UserNotifications")
                 run(listOf("xcrun", "clang++", "-std=c++17", "-fobjc-arc", "-Wno-deprecated-declarations", "-I$native", "-I${native.resolve("include")}", "-I${java.resolve("include")}", "-I${java.resolve("include/darwin")}",
                     app.resolve("src/desktopTest/native/$source.mm").toString(), runtime.resolve("libmpv.2.dylib").toString(), "-Wl,-rpath,$runtime") +
                     frameworks.flatMap { listOf("-framework", it) } + listOf("-o", output.toString()))
@@ -39,6 +39,19 @@ class NativeReviewRegressionTest {
             run(listOf(binary.toString()) + args).lineSequence().filter { it.startsWith("controls=") }.forEach(::println)
         }
     }
+    @Test fun `download notifications reject malformed and unregistered application bundles`() =
+        probe("DownloadNotificationBundleProbe")
+    @Test fun `notification bundle lookup leaves the main queue responsive`() = probe("DownloadNotificationLifecycleProbe", "bundle-lookup")
+    @Test fun `notification installation refuses a main thread caller before lookup`() = probe("DownloadNotificationLifecycleProbe", "main-install")
+    @Test fun `notification permission requests report a shared pending prompt and an already granted result`() = probe("DownloadNotificationLifecycleProbe", "permission-in-flight")
+    @Test fun `notification shutdown drains queued native callbacks`() = probe("DownloadNotificationLifecycleProbe", "shutdown")
+    @Test fun `notification installation rejects a different registered copy`() = probe("DownloadNotificationLifecycleProbe", "unregistered")
+    @Test fun `notification installation rejects an unbundled process inside an app folder`() = probe("DownloadNotificationLifecycleProbe", "wrong-process")
+    @Test fun `notification centre exceptions are contained`() = probe("DownloadNotificationLifecycleProbe", "centre-exception")
+    @Test fun `notification settings exceptions are contained`() = probe("DownloadNotificationLifecycleProbe", "settings-exception")
+    @Test fun `notification permission errors permit a later request`() = probe("DownloadNotificationLifecycleProbe", "permission-error")
+    @Test fun `notification request exceptions are contained`() = probe("DownloadNotificationLifecycleProbe", "request-exception")
+    @Test fun `notification post exceptions are contained`() = probe("DownloadNotificationLifecycleProbe", "post-exception")
     @Test fun `unconditional trust survives scoped sibling settings`() = probe("TrustSettingsProbe", "siblings")
     @Test fun `CA signing key usage permits an inspection anchor`() = probe("TrustSettingsProbe", "usage")
     @Test fun `SSL server policy permits an inspection anchor`() = probe("TrustSettingsProbe", "ssl-server")

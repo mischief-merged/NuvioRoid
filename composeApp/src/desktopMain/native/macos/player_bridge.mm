@@ -6,6 +6,7 @@
 #import <IOKit/ps/IOPSKeys.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <Network/Network.h>
+#import <UserNotifications/UserNotifications.h>
 #include <arpa/inet.h>
 #include <net/if_dl.h>
 #include <net/route.h>
@@ -159,6 +160,13 @@ static NSString *NuvioPlaybackNetwork(void) {
 
 @end
 
+static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
+    NSUInteger length = value.length;
+    std::vector<unichar> characters(length);
+    [value getCharacters:characters.data() range:NSMakeRange(0, length)];
+    return env->NewString(reinterpret_cast<const jchar *>(characters.data()), (jsize)length);
+}
+
 @interface MpvWebPlayer : NSObject
 - (instancetype)initWithHostView:(NSView *)hostView
                        sourceUrl:(NSString *)sourceUrl
@@ -174,6 +182,7 @@ static NSString *NuvioPlaybackNetwork(void) {
                            javaVm:(JavaVM *)javaVm
                         eventSink:(jobject)eventSink
                       eventMethod:(jmethodID)eventMethod
+                        logMethod:(jmethodID)logMethod
                            caFile:(NSString *)caFile
                           network:(NSString *)network
                   allowUnverified:(BOOL)allowUnverified
@@ -182,10 +191,15 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (void)runOnUiAsync:(dispatch_block_t)block;
 - (void)shutdown;
 - (void)abandonEventSinkForFailedCreate;
-- (void)startMpvWithSource:(NSString *)sourceUrl headerLines:(NSArray<NSString *> *)headers
-           playWhenReady:(BOOL)play initialPositionMs:(long long)position decoderPriority:(int)decoder;
+- (void)startMpvWithSource:(NSString *)sourceUrl
+               headerLines:(NSArray<NSString *> *)headerLines
+               lavfOptions:(NSString *)lavfOptions
+              playWhenReady:(BOOL)playWhenReady
+           initialPositionMs:(long long)initialPositionMs
+            decoderPriority:(int)decoderPriority;
 - (int)initializeCore:(mpv_handle *)core;
 - (void)startPlaybackWithSource:(NSString *)sourceUrl headerLines:(NSArray<NSString *> *)headers
+                   lavfOptions:(NSString *)lavfOptions
                  playWhenReady:(BOOL)play initialPositionMs:(long long)position decoderPriority:(int)decoder;
 - (void)updatePeriodicTimers;
 - (void)syncControls;
@@ -203,6 +217,8 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (BOOL)isPaused;
 - (void)seekToMilliseconds:(long long)positionMs;
 - (void)seekByMilliseconds:(long long)offsetMs;
+- (void)seekToMilliseconds:(long long)positionMs replayId:(uint64_t)requestId;
+- (void)seekByMilliseconds:(long long)offsetMs replayId:(uint64_t)requestId;
 - (void)setSpeed:(double)speed;
 - (double)speed;
 - (void)setVolume:(double)level;
@@ -210,6 +226,7 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (void)setResizeMode:(int)mode;
 - (long long)durationMs;
 - (long long)positionMs;
+- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial replayId:(uint64_t *)replayId cancelledId:(uint64_t *)cancelledId ended:(BOOL *)ended;
 - (long long)bufferedPositionMs;
 - (BOOL)isLoading;
 - (BOOL)isEnded;
@@ -232,6 +249,14 @@ static NSString *NuvioPlaybackNetwork(void) {
 - (void)removeExternalSubtitlesAndSelect:(int)trackId;
 - (void)setSubtitleDelayMs:(int)delayMs;
 - (void)setSubtitleVisible:(BOOL)visible;
+- (void)acknowledgeReplaySeek:(uint64_t)requestId;
+- (void)noteReplaySeekStarted;
+- (void)noteReplayPlaybackRestart;
+- (void)sendSeekOnMpv:(mpv_handle *)mpv target:(double)targetSeconds commandSeconds:(double)commandSeconds relative:(BOOL)relative replayId:(uint64_t)requestId;
+- (void)applyReplaySampleForTest:(double)target position:(double)position requestId:(uint64_t)requestId phase:(int)phase;
+- (void)drainEngineQueueForTest;
+- (void)shutdownForTest;
+
 - (void)applySubtitleStyleWithTextColor:(NSString *)textColor
                         backgroundColor:(NSString *)backgroundColor
                             outlineColor:(NSString *)outlineColor
@@ -241,6 +266,7 @@ static NSString *NuvioPlaybackNetwork(void) {
                                   subPos:(int)subPos
                                useLibass:(BOOL)useLibass
                                 stripSdh:(BOOL)stripSdh;
+- (void)syncSubtitleTrackOverride;
 - (void)applySubtitleAppearanceWithFont:(NSString *)font
                               fontsDir:(NSString *)fontsDir
                            shadowColor:(NSString *)shadowColor
@@ -269,16 +295,22 @@ static NSString *NuvioPlaybackNetwork(void) {
                             speed:(double)speed;
 - (BOOL)updateCachedDuration:(double)duration
                     position:(double)position
+             positionIsValid:(BOOL)positionIsValid
+                  eofIsValid:(BOOL)eofIsValid
+                  eofReached:(BOOL)eofReached
               positionReadAt:(double)positionReadAt
           positionGeneration:(uint64_t)positionGeneration
                   cacheAhead:(double)cacheAhead
                       paused:(BOOL)paused
                      loading:(BOOL)loading
-                       ended:(BOOL)ended
                        speed:(double)speed;
 - (double)activeSyncTimerIntervalSecondsForTest;
 - (BOOL)attemptedInitialFocusForTest;
 - (double)lastNowPlayingRateForTest;
+- (void)setPositionReadFailureForTest:(BOOL)failed;
+- (uint64_t)failedPositionPollsForTest;
+- (NSArray<NSNumber *> *)controlsSyncQueueCountsForTest;
+- (BOOL)readPositionSeconds:(double *)position from:(mpv_handle *)mpv;
 - (void)layoutControlsWebViewToBounds:(NSRect)bounds immediate:(BOOL)immediate;
 - (void)hostViewBoundsDidChange:(NSNotification *)notification;
 - (void)hostViewFrameDidChange:(NSNotification *)notification;
@@ -1305,6 +1337,7 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     JavaVM *_javaVm;
     jobject _eventSink;
     jmethodID _eventMethod;
+    jmethodID _logMethod;
     NSString *_lastConfiguredHdrKey;
     NSString *_lastResizeRefreshKey;
     dispatch_queue_t _mpvEventQueue;
@@ -1355,6 +1388,18 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     std::mutex _cachedPositionLock;
     double _cachedPositionStamp;
     uint64_t _cachedPositionGeneration;
+    uint64_t _cachedSeekSerial;
+    uint64_t _requestedReplaySeekId;
+    uint64_t _completedReplaySeekId;
+    uint64_t _cancelledReplaySeekId;
+    BOOL _cachedSeekNeedsLanding;
+    std::atomic_bool _positionReadFailureForTest;
+    std::atomic<uint64_t> _failedPositionPollsForTest;
+    std::atomic<uint64_t> _controlsSyncCountForTest;
+    std::atomic<uint64_t> _controlsSyncWrongQueueForTest;
+    uint64_t _acceptedReplaySeekId;
+    uint64_t _startedReplaySeekId;
+    uint64_t _restartedReplaySeekId;
     std::atomic<double> _cachedCacheAheadSeconds;
     std::atomic<double> _cachedSpeed;
     std::atomic_bool _cachedPaused;
@@ -1363,6 +1408,7 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     NSLock *_propertyCacheLock;
     NSMutableDictionary<NSString *, NSString *> *_propertyCache;
     std::atomic_bool _tracksDirty;
+    std::mutex _subtitleStyleMutex;
     BOOL _hasAppliedSubtitleStyle;
     BOOL _appliedSubtitleUseLibass;
     NSString *_appliedSubtitleTextColor;
@@ -1371,7 +1417,11 @@ static __weak MpvWebPlayer *gRemoteCommandOwner = nil;
     double _appliedSubtitleOutlineSize;
     BOOL _appliedSubtitleBold;
     double _appliedSubtitleFontSize;
+    int64_t _appliedSubtitleRawPosition;
     int64_t _appliedSubtitlePosition;
+    double _appliedSubtitleScale;
+    NSString *_appliedSubtitleAssOverride;
+    NSString *_appliedSubtitleAssStyleOverride;
     BOOL _appliedSubtitleStripSdh;
 }
 
@@ -1388,11 +1438,17 @@ static char kPlayerUiQueueKey;
 }
 
 - (void)runOnUiAsync:(dispatch_block_t)block {
-    if (!block) return;
+    // Shutdown sets the flag first, then drains this queue with a synchronous block, then destroys
+    // the engine off this queue. A block that checks the flag when it runs therefore either finishes
+    // before that drain or does nothing, so no queued work can touch the engine while it is destroyed.
+    if (!block || _shuttingDown.load()) return;
     if (!_headlessForTest && [NSThread isMainThread]) {
         block();
     } else if (_uiQueue) {
-        dispatch_async(_uiQueue, block);
+        dispatch_async(_uiQueue, ^{
+            if (self->_shuttingDown.load()) return;
+            block();
+        });
     }
 }
 
@@ -1410,6 +1466,7 @@ static char kPlayerUiQueueKey;
                            javaVm:(JavaVM *)javaVm
                         eventSink:(jobject)eventSink
                       eventMethod:(jmethodID)eventMethod
+                        logMethod:(jmethodID)logMethod
                            caFile:(NSString *)caFile
                           network:(NSString *)network
                   allowUnverified:(BOOL)allowUnverified
@@ -1438,6 +1495,11 @@ static char kPlayerUiQueueKey;
     _cachedPaused.store(!playWhenReady);
     _cachedLoading.store(true);
     _cachedEnded.store(false);
+    _cachedSeekNeedsLanding = NO;
+    _positionReadFailureForTest.store(false);
+    _failedPositionPollsForTest.store(0);
+    _controlsSyncCountForTest.store(0);
+    _controlsSyncWrongQueueForTest.store(0);
     _mpvEventQueue = dispatch_queue_create("com.nuvio.desktop.mpv-events", DISPATCH_QUEUE_SERIAL);
     _mpvDrainQueue = dispatch_queue_create("com.nuvio.desktop.mpv-drain", DISPATCH_QUEUE_SERIAL);
     _mpvDrainStopped.store(false);
@@ -1452,6 +1514,7 @@ static char kPlayerUiQueueKey;
     _javaVm = javaVm;
     _eventSink = eventSink;
     _eventMethod = eventMethod;
+    _logMethod = logMethod;
     _trustBundleFile = caFile;
     _playbackNetwork = network;
     _playbackSource = sourceUrl;
@@ -1475,6 +1538,7 @@ static char kPlayerUiQueueKey;
         [contentController addScriptMessageHandler:_scriptHandler name:@"player"];
 
         WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+        configuration.preferences.tabFocusesLinks = YES;
         configuration.userContentController = contentController;
         _controlsImages = [PlayerControlsImages new];
         _controlsImages.player = self;
@@ -1538,7 +1602,7 @@ static char kPlayerUiQueueKey;
         _attemptedInitialFocus = YES;
         if (!_headlessForTest) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self focusControlsWebViewIfNeeded];
+                if (!self->_shuttingDown.load()) [self focusControlsWebViewIfNeeded];
             });
         }
     }
@@ -2017,6 +2081,7 @@ static char kPlayerUiQueueKey;
 
 - (void)startMpvWithSource:(NSString *)sourceUrl
                headerLines:(NSArray<NSString *> *)headerLines
+               lavfOptions:(NSString *)lavfOptions
               playWhenReady:(BOOL)playWhenReady
            initialPositionMs:(long long)initialPositionMs
             decoderPriority:(int)decoderPriority {
@@ -2040,13 +2105,15 @@ static char kPlayerUiQueueKey;
     if (!NuvioSecureMpv(mpv, _trustBundleFile.fileSystemRepresentation, _allowUnverified)) {
         @throw [NSException exceptionWithName:@"PlayerBridgeError" reason:@"PLAYBACK_TRUST_SETUP" userInfo:nil];
     }
-    mpv_request_log_messages(mpv, "warn");
+    // Info level carries the load-error details reported to the app; certificate failures are warnings.
+    mpv_request_log_messages(mpv, "info");
     if (_allowUnverified) [self runOnUiAsync:^{ [self showTrustBanner]; }];
     setMpvOptionString(mpv, "config", "no");
     setMpvOptionString(mpv, "osc", "no");
     setMpvOptionString(mpv, "input-default-bindings", "no");
     setMpvOptionString(mpv, "input-vo-keyboard", "no");
     setMpvOptionString(mpv, "keep-open", "yes");
+    setMpvOptionString(mpv, "sub-ass-override", "no");
     setMpvOptionString(mpv, "volume-max", "200");
     if (_headlessForTest) {
         setMpvOptionString(mpv, "vo", "null");
@@ -2092,6 +2159,10 @@ static char kPlayerUiQueueKey;
         }
         NSString *headers = [escaped componentsJoinedByString:@","];
         setMpvOptionString(mpv, "http-header-fields", headers.UTF8String);
+    }
+    // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions). Never logged.
+    if (lavfOptions.length > 0) {
+        setMpvOptionString(mpv, "demuxer-lavf-o", lavfOptions.UTF8String);
     }
 
     int initResult = [self initializeCore:mpv];
@@ -2141,9 +2212,10 @@ static char kPlayerUiQueueKey;
 
 // The factory calls this on its create worker, after the native views are attached.
 - (void)startPlaybackWithSource:(NSString *)sourceUrl headerLines:(NSArray<NSString *> *)headers
+                   lavfOptions:(NSString *)lavfOptions
                  playWhenReady:(BOOL)play initialPositionMs:(long long)position decoderPriority:(int)decoder {
     @try {
-        [self startMpvWithSource:sourceUrl headerLines:headers playWhenReady:play
+        [self startMpvWithSource:sourceUrl headerLines:headers lavfOptions:lavfOptions playWhenReady:play
               initialPositionMs:position decoderPriority:decoder];
         [self runOnUiSync:^{
             [self updatePeriodicTimers];
@@ -2203,7 +2275,11 @@ static char kPlayerUiQueueKey;
 }
 
 - (void)syncControls {
-    if ((!_webView && !_headlessForTest) || !_mpv) {
+    if (_headlessForTest) {
+        _controlsSyncCountForTest.fetch_add(1);
+        if (dispatch_get_specific(&kPlayerUiQueueKey) == NULL) _controlsSyncWrongQueueForTest.fetch_add(1);
+    }
+    if (_shuttingDown.load() || (!_webView && !_headlessForTest) || !_mpv) {
         return;
     }
     if (!_isInMiniPlayer && !_headlessForTest) {
@@ -2220,7 +2296,7 @@ static char kPlayerUiQueueKey;
     mpv_handle *mpv = _mpv;
     dispatch_async(_mpvEventQueue, ^{
         @autoreleasepool {
-            if (self->_mpv != mpv) {
+            if (self->_shuttingDown.load() || self->_mpv != mpv) {
                 [self runOnUiAsync:^{
                     self->_controlsSyncInFlight = NO;
                 }];
@@ -2230,13 +2306,21 @@ static char kPlayerUiQueueKey;
             if (self->_tracksDirty.exchange(false)) [self refreshTrackCache];
             uint64_t positionGeneration = [self cachedPositionGeneration];
             double duration = [self doubleProperty:"duration" fallback:0.0];
-            double position = [self doubleProperty:"time-pos" fallback:0.0];
+            double position = 0.0;
+            BOOL positionIsValid = [self readPositionSeconds:&position from:mpv];
+            if (!positionIsValid) {
+                if (self->_headlessForTest) self->_failedPositionPollsForTest.fetch_add(1);
+                // Display can keep the last position; a failed read is never landing proof.
+                position = [self estimatedPositionSeconds];
+            }
             double positionReadAt = CACurrentMediaTime();
             double volumeLevel = (miniMode || self->_headlessForTest) ? 1.0 : [self volume];
             double cacheAhead = [self cacheAheadSecondsForPosition:position];
             double bufferedPosition = miniMode ? 0.0 : fmax(position + cacheAhead, 0.0);
             BOOL paused = [self rawIsPaused];
-            BOOL ended = [self rawIsEnded];
+            BOOL eofReached = NO;
+            BOOL eofIsValid = [self readEofReached:&eofReached from:mpv];
+            BOOL ended = self->_cachedEnded.load();
             BOOL loading = [self rawLoadingWithPaused:paused ended:ended duration:duration];
             BOOL wasLoading = self->_cachedLoading.load();
             if (wasLoading && !loading) [self refreshTrackCache];
@@ -2253,17 +2337,19 @@ static char kPlayerUiQueueKey;
             BOOL wasEnded = self->_cachedEnded.load();
             BOOL generationMatched = [self updateCachedDuration:duration
                                                        position:position
+                                                positionIsValid:positionIsValid
+                                                   eofIsValid:eofIsValid
+                                                   eofReached:eofReached
                                                  positionReadAt:positionReadAt
                                              positionGeneration:positionGeneration
                                                      cacheAhead:cacheAhead
                                                          paused:paused
                                                         loading:loading
-                                                          ended:ended
                                                           speed:speed];
 
             [self runOnUiAsync:^{
                 self->_controlsSyncInFlight = NO;
-                if ((!self->_webView && !self->_headlessForTest) || self->_mpv != mpv) {
+                if (self->_shuttingDown.load() || (!self->_webView && !self->_headlessForTest) || self->_mpv != mpv) {
                     return;
                 }
                 [self updatePeriodicTimers];
@@ -2391,7 +2477,7 @@ static char kPlayerUiQueueKey;
     dispatch_queue_t queue = _mpvEventQueue;
     if (queue) {
         dispatch_async(queue, ^{
-            if (self->_mpv != mpv) {
+            if (self->_shuttingDown.load() || self->_mpv != mpv) {
                 return;
             }
             mpv_set_property_string(mpv, "target-colorspace-hint", "yes");
@@ -2429,6 +2515,42 @@ static char kPlayerUiQueueKey;
         *didAttach = YES;
     }
     return env;
+}
+
+- (void)sendPlayerLog:(const char *)prefix level:(int)level text:(const char *)text {
+    if (!_eventSink || !_logMethod || !text) {
+        return;
+    }
+    // Called for every log line on the event-drain thread, which has no pool of its own per line.
+    @autoreleasepool {
+    NSString *prefixString = prefix ? [NSString stringWithUTF8String:prefix] : nil;
+    NSString *textString = [NSString stringWithUTF8String:text];
+    if (!textString) {
+        return;
+    }
+
+    BOOL didAttach = NO;
+    JNIEnv *env = [self jniEnvDidAttach:&didAttach];
+    if (!env) {
+        return;
+    }
+
+    jstring prefixText = javaStringFromNSString(env, prefixString ?: @"");
+    jstring messageText = javaStringFromNSString(env, textString);
+    env->CallVoidMethod(_eventSink, _logMethod, prefixText, (jint)level, messageText);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (prefixText) {
+        env->DeleteLocalRef(prefixText);
+    }
+    if (messageText) {
+        env->DeleteLocalRef(messageText);
+    }
+    if (didAttach) {
+        _javaVm->DetachCurrentThread();
+    }
+    }
 }
 
 - (void)sendPlayerEvent:(NSString *)type value:(double)value {
@@ -2657,6 +2779,7 @@ static char kPlayerUiQueueKey;
         _eventSink = nullptr;
     }
     _eventMethod = nullptr;
+    _logMethod = nullptr;
     _javaVm = nullptr;
 }
 
@@ -2689,41 +2812,47 @@ static char kPlayerUiQueueKey;
 }
 
 - (void)seekToMilliseconds:(long long)positionMs {
-    if (!_mpv) return;
-    double targetSeconds = fmax((double)positionMs / 1000.0, 0.0);
-    std::string seconds = std::to_string(targetSeconds);
-    const char *command[] = {"seek", seconds.c_str(), "absolute+exact", NULL};
-    mpv_command_async(_mpv, 0, command);
-    [self storeCachedPosition:targetSeconds at:CACurrentMediaTime()];
-    _nowPlayingMetadataDirty = YES;
-    [self updateNowPlayingWithTitle:@""
-                           duration:_cachedDurationSeconds.load()
-                           position:targetSeconds
-                             paused:_cachedPaused.load()
-                            loading:_cachedLoading.load()
-                              speed:_cachedSpeed.load()];
-    [self sendPlayerEvent:@"stateSynchronized" value:0.0];
+    [self seekToMilliseconds:positionMs replayId:0];
+}
+
+- (void)seekToMilliseconds:(long long)positionMs replayId:(uint64_t)requestId {
+    [self enqueueMpvBlock:^(mpv_handle *mpv) {
+        double targetSeconds = fmax((double)positionMs / 1000.0, 0.0);
+        double duration = self->_cachedDurationSeconds.load();
+        if (duration > 0.0) targetSeconds = fmin(targetSeconds, duration);
+        [self sendSeekOnMpv:mpv target:targetSeconds commandSeconds:targetSeconds relative:NO replayId:requestId];
+    }];
 }
 
 - (void)seekByMilliseconds:(long long)offsetMs {
-    if (!_mpv) return;
-    double duration = _cachedDurationSeconds.load();
-    double targetSeconds = fmax([self estimatedPositionSeconds] + ((double)offsetMs / 1000.0), 0.0);
-    if (duration > 0.0 && targetSeconds > duration) {
-        targetSeconds = duration;
-    }
-    std::string seconds = std::to_string((double)offsetMs / 1000.0);
-    const char *command[] = {"seek", seconds.c_str(), "relative+exact", NULL};
-    mpv_command_async(_mpv, 0, command);
-    [self storeCachedPosition:targetSeconds at:CACurrentMediaTime()];
-    _nowPlayingMetadataDirty = YES;
-    [self updateNowPlayingWithTitle:@""
-                           duration:duration
-                           position:targetSeconds
-                             paused:_cachedPaused.load()
-                            loading:_cachedLoading.load()
-                              speed:_cachedSpeed.load()];
-    [self sendPlayerEvent:@"stateSynchronized" value:0.0];
+    [self seekByMilliseconds:offsetMs replayId:0];
+}
+
+- (void)seekByMilliseconds:(long long)offsetMs replayId:(uint64_t)requestId {
+    [self enqueueMpvBlock:^(mpv_handle *mpv) {
+        double duration = self->_cachedDurationSeconds.load();
+        double targetSeconds = fmax([self estimatedPositionSeconds] + ((double)offsetMs / 1000.0), 0.0);
+        if (duration > 0.0) targetSeconds = fmin(targetSeconds, duration);
+        // Use the same clamped target for the command and cache, including EOF overshoot.
+        BOOL relative = requestId == 0;
+        double commandSeconds = relative ? (double)offsetMs / 1000.0 : targetSeconds;
+        [self sendSeekOnMpv:mpv target:targetSeconds commandSeconds:commandSeconds relative:relative replayId:requestId];
+    }];
+}
+
+- (void)sendSeekOnMpv:(mpv_handle *)mpv target:(double)targetSeconds commandSeconds:(double)commandSeconds relative:(BOOL)relative replayId:(uint64_t)requestId {
+    std::string seconds = std::to_string(commandSeconds);
+    const char *command[] = {"seek", seconds.c_str(), relative ? "relative+exact" : "absolute+exact", NULL};
+    [self storeCachedSeekTarget:targetSeconds at:CACurrentMediaTime() replayId:requestId];
+    if (mpv_command_async(mpv, requestId, command) < 0) [self cancelReplaySeek:requestId];
+    [self runOnUiAsync:^{
+        if (self->_shuttingDown.load()) return;
+        self->_nowPlayingMetadataDirty = YES;
+        [self updateNowPlayingWithTitle:@"" duration:self->_cachedDurationSeconds.load()
+                               position:targetSeconds paused:self->_cachedPaused.load()
+                                loading:self->_cachedLoading.load() speed:self->_cachedSpeed.load()];
+        [self sendPlayerEvent:@"stateSynchronized" value:0.0];
+    }];
 }
 
 - (void)setSpeed:(double)speed {
@@ -2756,6 +2885,8 @@ static void nuvioMpvWakeup(void *ctx) {
 }
 
 static constexpr uint64_t kObserveAoUserdata = 2;
+static constexpr uint64_t kObserveEofUserdata = 4;
+static constexpr uint64_t kObserveSubCodecUserdata = 5;
 
 - (void)startMpvEventDrain {
     mpv_handle *mpv = _mpv;
@@ -2763,6 +2894,8 @@ static constexpr uint64_t kObserveAoUserdata = 2;
     _mpvDrainStopped.store(false);
     mpv_observe_property(mpv, kObserveAoUserdata, "current-ao", MPV_FORMAT_STRING);
     mpv_observe_property(mpv, 3, "track-list", MPV_FORMAT_NONE);
+    mpv_observe_property(mpv, kObserveEofUserdata, "eof-reached", MPV_FORMAT_FLAG);
+    mpv_observe_property(mpv, kObserveSubCodecUserdata, "current-tracks/sub/codec", MPV_FORMAT_STRING);
     mpv_set_wakeup_callback(mpv, nuvioMpvWakeup, (__bridge void *)self);
 }
 
@@ -2785,13 +2918,17 @@ static constexpr uint64_t kObserveAoUserdata = 2;
         switch (event->event_id) {
             case MPV_EVENT_LOG_MESSAGE: {
                 mpv_event_log_message *line = (mpv_event_log_message *)event->data;
+                if (line) {
+                    [self sendPlayerLog:line->prefix level:line->log_level text:line->text];
+                }
                 if (line && NuvioCertificateFailure(line->text)) {
                     _certificateFailureSeen = YES;
                     if (!_certificatePromptSent) {
                         _certificatePromptSent = YES;
                         // A failed segment or subtitle can otherwise be skipped without an end-file event.
                         dispatch_async(dispatch_get_main_queue(), ^{
-                            if (!self->_mpv) return;
+                            // Queued from the event thread: it can run after shutdown has drained this queue.
+                            if (self->_shuttingDown.load() || !self->_mpv) return;
                             const char *stop[] = {"stop", nullptr};
                             mpv_command_async(self->_mpv, 0, stop);
                             [self sendPlayerEvent:@"certificateFailure" value:0];
@@ -2800,20 +2937,57 @@ static constexpr uint64_t kObserveAoUserdata = 2;
                 }
                 break;
             }
+            case MPV_EVENT_COMMAND_REPLY: {
+                if (event->error < 0) {
+                    [self cancelReplaySeek:event->reply_userdata];
+                    break;
+                }
+                [self acknowledgeReplaySeek:event->reply_userdata];
+                [self samplePendingSeek];
+                break;
+            }
+            case MPV_EVENT_SEEK: {
+                [self noteReplaySeekStarted];
+                break;
+            }
+            case MPV_EVENT_PLAYBACK_RESTART: {
+                [self noteReplayPlaybackRestart];
+                [self samplePendingSeek];
+                break;
+            }
             case MPV_EVENT_END_FILE: {
                 mpv_event_end_file *end = (mpv_event_end_file *)event->data;
+                uint64_t requestId = 0;
+                {
+                    std::lock_guard<std::mutex> guard(_cachedPositionLock);
+                    _cachedEnded.store(end && end->reason == MPV_END_FILE_REASON_EOF);
+                    _cachedSeekNeedsLanding = NO;
+                    _cachedPositionGeneration += 1;
+                    requestId = _requestedReplaySeekId;
+                }
+                [self cancelReplaySeek:requestId];
+                [self sampleEndedPosition];
+                [self sendPlayerEvent:@"playbackStopped" value:0.0];
+                [self sendPlayerEvent:@"playbackSampleChanged" value:0.0];
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR && !_certificateFailureSeen) {
+                    // The detailed error goes first: it may restart the source, which retires this player's events.
+                    [self sendPlayerEvent:@"mpvEndFileError" value:end->error];
                     [self sendPlayerEvent:@"playbackFailed" value:0.0];
                 }
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR && _certificateFailureSeen && !_certificatePromptSent) {
                     _certificatePromptSent = YES;
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        if (self->_mpv) [self sendPlayerEvent:@"certificateFailure" value:0];
+                        if (!self->_shuttingDown.load() && self->_mpv) [self sendPlayerEvent:@"certificateFailure" value:0];
                     });
                 }
                 break;
             }
             case MPV_EVENT_FILE_LOADED: {
+                {
+                    std::lock_guard<std::mutex> guard(_cachedPositionLock);
+                    _cachedEnded.store(false);
+                    _cachedPositionGeneration += 1;
+                }
                 _tracksDirty.store(true);
                 NSArray<NSDictionary *> *items = nil;
                 BOOL disableAuto = NO;
@@ -2838,6 +3012,7 @@ static constexpr uint64_t kObserveAoUserdata = 2;
                 break;
             }
             case MPV_EVENT_PROPERTY_CHANGE: {
+                if (event->reply_userdata == kObserveEofUserdata) [self refreshCachedEof];
                 if (event->reply_userdata == 3) {
                     _tracksDirty.store(true);
                     [self enqueueMpvBlock:^(mpv_handle * /* mpv */) {
@@ -2858,6 +3033,12 @@ static constexpr uint64_t kObserveAoUserdata = 2;
                             [self applyVolumeSplit:_requestedVolumePercent.load()];
                         }
                     }
+                }
+                if (event->reply_userdata == kObserveSubCodecUserdata) {
+                    // Runs with the other style work, on the engine queue, and not at all once shutdown began.
+                    [self enqueueMpvBlock:^(mpv_handle * /* mpv */) {
+                        [self syncSubtitleTrackOverride];
+                    }];
                 }
                 break;
             }
@@ -3024,7 +3205,268 @@ static constexpr uint64_t kObserveAoUserdata = 2;
 }
 
 - (long long)positionMs {
-    return (long long)llround(fmax([self estimatedPositionSeconds], 0.0) * 1000.0);
+    return [self positionMsForSeekSerial:NULL replayId:NULL cancelledId:NULL ended:NULL];
+}
+
+- (long long)positionMsForSeekSerial:(uint64_t *)seekSerial replayId:(uint64_t *)replayId cancelledId:(uint64_t *)cancelledId ended:(BOOL *)ended {
+    if (_shuttingDown.load()) return 0;
+    double position = 0.0;
+    double stamp = 0.0;
+    uint64_t serial = 0;
+    BOOL sampleEnded = NO;
+    BOOL pending = NO;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        position = _cachedPositionSeconds.load();
+        stamp = _cachedPositionStamp;
+        serial = _cachedSeekSerial;
+        pending = _cachedSeekNeedsLanding;
+        if (replayId != NULL) *replayId = _completedReplaySeekId;
+        if (cancelledId != NULL) *cancelledId = _cancelledReplaySeekId;
+        sampleEnded = _cachedEnded.load();
+        if (ended != NULL) *ended = sampleEnded;
+    }
+    if (!pending && !_cachedPaused.load() && !_cachedLoading.load() && !sampleEnded) {
+        double maxLead = fmax(_activeSyncTimerInterval.load() * 1.25, 1.0);
+        position += fmin(fmax(CACurrentMediaTime() - stamp, 0.0), maxLead) * _cachedSpeed.load();
+    }
+    double duration = _cachedDurationSeconds.load();
+    if (duration > 0.0) position = fmin(position, duration);
+    if (seekSerial != NULL) *seekSerial = serial;
+    return (long long)llround(fmax(position, 0.0) * 1000.0);
+}
+
+- (void)storeCachedSeekTarget:(double)seconds at:(double)stamp replayId:(uint64_t)requestId {
+    uint64_t cancelledId = 0;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        if (_requestedReplaySeekId != 0 && _requestedReplaySeekId != requestId) {
+            cancelledId = _requestedReplaySeekId;
+            _cancelledReplaySeekId = cancelledId;
+        }
+        _cachedPositionSeconds.store(std::isfinite(seconds) ? fmax(seconds, 0.0) : 0.0);
+        _cachedPositionStamp = stamp;
+        _cachedPositionGeneration += 1;
+        _cachedSeekSerial += 1;
+        _cachedSeekNeedsLanding = YES;
+        _requestedReplaySeekId = requestId;
+        _acceptedReplaySeekId = 0;
+        _startedReplaySeekId = 0;
+        _restartedReplaySeekId = 0;
+        _completedReplaySeekId = 0;
+    }
+    if (cancelledId != 0) [self sendPlayerEvent:@"replaySeekCancelled" value:(double)cancelledId];
+}
+
+- (void)acknowledgeReplaySeek:(uint64_t)requestId {
+    std::lock_guard<std::mutex> guard(_cachedPositionLock);
+    if (requestId != 0 && requestId == _requestedReplaySeekId) {
+        _acceptedReplaySeekId = requestId;
+        // Reject property reads begun before this command's reply.
+        _cachedPositionGeneration += 1;
+    }
+}
+
+// Event order binds a restart to the seek that began after the matching reply.
+// A restart from the previous seek cannot complete a new request before its seek event.
+- (void)noteReplaySeekStarted {
+    std::lock_guard<std::mutex> guard(_cachedPositionLock);
+    if (_cachedSeekNeedsLanding && _requestedReplaySeekId != 0 && _acceptedReplaySeekId == _requestedReplaySeekId) {
+        _startedReplaySeekId = _requestedReplaySeekId;
+        _restartedReplaySeekId = 0;
+        _cachedPositionGeneration += 1;
+    }
+}
+
+- (void)noteReplayPlaybackRestart {
+    std::lock_guard<std::mutex> guard(_cachedPositionLock);
+    if (_cachedSeekNeedsLanding && _requestedReplaySeekId != 0 &&
+        _acceptedReplaySeekId == _requestedReplaySeekId && _startedReplaySeekId == _requestedReplaySeekId) {
+        _restartedReplaySeekId = _requestedReplaySeekId;
+        _cachedPositionGeneration += 1;
+    }
+}
+
+- (void)shutdownForTest {
+    if (_headlessForTest) [self shutdown];
+}
+
+- (void)drainEngineQueueForTest {
+    if (_headlessForTest && _mpvEventQueue) dispatch_sync(_mpvEventQueue, ^{});
+}
+
+// Inject engine reads through the same cache publication and reply paths as event draining.
+- (void)applyReplaySampleForTest:(double)target position:(double)position requestId:(uint64_t)requestId phase:(int)phase {
+    if (!_headlessForTest) return;
+    BOOL newRequest = NO;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        newRequest = _requestedReplaySeekId != requestId;
+    }
+    if (newRequest) [self storeCachedSeekTarget:target at:CACurrentMediaTime() replayId:requestId];
+    if (phase == 1) [self acknowledgeReplaySeek:requestId];
+    if (phase == 2) [self noteReplaySeekStarted];
+    if (phase == 3) [self noteReplayPlaybackRestart];
+    [self updateCachedDuration:600.0 position:position positionIsValid:YES eofIsValid:YES eofReached:NO
+               positionReadAt:CACurrentMediaTime() positionGeneration:[self cachedPositionGeneration]
+                   cacheAhead:0.0 paused:YES loading:NO speed:4.0];
+}
+
+- (void)cancelReplaySeek:(uint64_t)requestId {
+    if (requestId == 0) return;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        if (_requestedReplaySeekId != requestId) return;
+        _cancelledReplaySeekId = requestId;
+        _requestedReplaySeekId = 0;
+        _acceptedReplaySeekId = 0;
+        _startedReplaySeekId = 0;
+        _restartedReplaySeekId = 0;
+        _completedReplaySeekId = 0;
+        _cachedSeekNeedsLanding = NO;
+        _cachedPositionGeneration += 1;
+    }
+    [self sendPlayerEvent:@"replaySeekCancelled" value:(double)requestId];
+}
+
+- (void)setPositionReadFailureForTest:(BOOL)failed {
+    if (_headlessForTest) _positionReadFailureForTest.store(failed);
+}
+
+- (NSArray<NSNumber *> *)controlsSyncQueueCountsForTest {
+    return @[@(_controlsSyncCountForTest.load()), @(_controlsSyncWrongQueueForTest.load())];
+}
+
+- (uint64_t)failedPositionPollsForTest {
+    return _failedPositionPollsForTest.load();
+}
+
+- (BOOL)readPositionSeconds:(double *)position from:(mpv_handle *)mpv {
+    *position = NAN;
+    if (_positionReadFailureForTest.load()) return NO;
+    return mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, position) >= 0 &&
+        std::isfinite(*position) && *position >= 0.0;
+}
+
+- (BOOL)readEofReached:(BOOL *)ended from:(mpv_handle *)mpv {
+    int flag = 0;
+    if (mpv_get_property(mpv, "eof-reached", MPV_FORMAT_FLAG, &flag) < 0) return NO;
+    *ended = flag != 0;
+    return YES;
+}
+
+// Property notifications wake a checked read; the queued notification value may be old.
+- (void)refreshCachedEof {
+    uint64_t generation = [self cachedPositionGeneration];
+    [self enqueueMpvBlock:^(mpv_handle *mpv) {
+        BOOL eofReached = NO;
+        if (![self readEofReached:&eofReached from:mpv]) return;
+        double position = 0.0;
+        BOOL positionIsValid = [self readPositionSeconds:&position from:mpv];
+        double stamp = CACurrentMediaTime();
+        uint64_t requestId = 0;
+        BOOL changed = NO;
+        BOOL retry = NO;
+        {
+            std::lock_guard<std::mutex> guard(self->_cachedPositionLock);
+            retry = self->_cachedPositionGeneration != generation;
+            if (!retry) {
+                if (self->_cachedSeekNeedsLanding && self->_requestedReplaySeekId != 0 &&
+                    (self->_acceptedReplaySeekId != self->_requestedReplaySeekId ||
+                     self->_restartedReplaySeekId != self->_requestedReplaySeekId)) return;
+                changed = self->_cachedEnded.load() != (bool)eofReached;
+                if (changed) {
+                    self->_cachedEnded.store(eofReached);
+                    self->_cachedPositionGeneration += 1;
+                    if (eofReached) {
+                        self->_cachedSeekNeedsLanding = NO;
+                        requestId = self->_requestedReplaySeekId;
+                        if (positionIsValid) {
+                            self->_cachedPositionSeconds.store(position);
+                            self->_cachedPositionStamp = stamp;
+                        }
+                    }
+                }
+                if (!eofReached && positionIsValid && [self acceptCachedSeekLanding:position eofReached:NO]) {
+                    self->_cachedPositionSeconds.store(position);
+                    self->_cachedPositionStamp = stamp;
+                    changed = YES;
+                }
+            }
+        }
+        if (retry) {
+            [self refreshCachedEof];
+            return;
+        }
+        if (requestId != 0) [self cancelReplaySeek:requestId];
+        if (changed) [self sendPlayerEvent:@"playbackSampleChanged" value:0.0];
+    }];
+}
+
+// Called with the position lock held, after a successful read in the current generation.
+- (BOOL)acceptCachedSeekLanding:(double)position eofReached:(BOOL)eofReached {
+    if (eofReached) return NO;
+    if (!_cachedSeekNeedsLanding) return NO;
+    if (_requestedReplaySeekId != 0 && (_acceptedReplaySeekId != _requestedReplaySeekId ||
+        _restartedReplaySeekId != _requestedReplaySeekId)) return NO;
+    _cachedSeekNeedsLanding = NO;
+    double duration = _cachedDurationSeconds.load();
+    _cachedEnded.store(duration > 0.0 && position >= duration);
+    if (_requestedReplaySeekId != 0) _completedReplaySeekId = _requestedReplaySeekId;
+    _cachedPositionGeneration += 1;
+    return YES;
+}
+
+// Capture a short landing even while a paused mini player has no periodic poll.
+- (void)samplePendingSeek {
+    uint64_t requestId = 0;
+    uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        if (!_cachedSeekNeedsLanding) return;
+        if (_requestedReplaySeekId != 0 && (_acceptedReplaySeekId != _requestedReplaySeekId ||
+            _restartedReplaySeekId != _requestedReplaySeekId)) return;
+        requestId = _requestedReplaySeekId;
+        generation = _cachedPositionGeneration;
+    }
+    [self enqueueMpvBlock:^(mpv_handle *mpv) {
+        double position = 0.0;
+        if (![self readPositionSeconds:&position from:mpv]) return;
+        BOOL eofReached = NO;
+        if (![self readEofReached:&eofReached from:mpv]) return;
+        double stamp = CACurrentMediaTime();
+        {
+            std::lock_guard<std::mutex> guard(self->_cachedPositionLock);
+            if (self->_cachedPositionGeneration != generation || self->_requestedReplaySeekId != requestId ||
+                ![self acceptCachedSeekLanding:position eofReached:eofReached]) return;
+            self->_cachedPositionSeconds.store(position);
+            self->_cachedPositionStamp = stamp;
+        }
+        [self sendPlayerEvent:@"playbackSampleChanged" value:0.0];
+    }];
+}
+
+// Publish the final real position even if EOF stopped the mini player's timer.
+- (void)sampleEndedPosition {
+    uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> guard(_cachedPositionLock);
+        if (!_cachedEnded.load() || _cachedSeekNeedsLanding) return;
+        generation = _cachedPositionGeneration;
+    }
+    [self enqueueMpvBlock:^(mpv_handle *mpv) {
+        double position = 0.0;
+        if (![self readPositionSeconds:&position from:mpv]) return;
+        double stamp = CACurrentMediaTime();
+        {
+            std::lock_guard<std::mutex> guard(self->_cachedPositionLock);
+            if (self->_cachedPositionGeneration != generation || !self->_cachedEnded.load() || self->_cachedSeekNeedsLanding) return;
+            self->_cachedPositionSeconds.store(position);
+            self->_cachedPositionStamp = stamp;
+            self->_cachedPositionGeneration += 1;
+        }
+        [self sendPlayerEvent:@"playbackSampleChanged" value:0.0];
+    }];
 }
 
 - (void)storeCachedPosition:(double)seconds at:(double)stamp {
@@ -3042,12 +3484,14 @@ static constexpr uint64_t kObserveAoUserdata = 2;
 - (double)estimatedPositionSeconds {
     double position = 0.0;
     double stamp = 0.0;
+    BOOL pending = NO;
     {
         std::lock_guard<std::mutex> guard(_cachedPositionLock);
         position = _cachedPositionSeconds.load();
         stamp = _cachedPositionStamp;
+        pending = _cachedSeekNeedsLanding;
     }
-    if (!_cachedPaused.load() && !_cachedLoading.load() && !_cachedEnded.load()) {
+    if (!pending && !_cachedPaused.load() && !_cachedLoading.load() && !_cachedEnded.load()) {
         double maxLead = fmax(_activeSyncTimerInterval.load() * 1.25, 1.0);
         position += fmin(fmax(CACurrentMediaTime() - stamp, 0.0), maxLead) * _cachedSpeed.load();
     }
@@ -3123,27 +3567,30 @@ static constexpr uint64_t kObserveAoUserdata = 2;
     return _cachedEnded.load();
 }
 
-- (BOOL)rawIsEnded {
-    return [self flagProperty:"eof-reached" fallback:_cachedEnded.load()];
-}
-
 - (BOOL)updateCachedDuration:(double)duration
                     position:(double)position
+             positionIsValid:(BOOL)positionIsValid
+                  eofIsValid:(BOOL)eofIsValid
+                  eofReached:(BOOL)eofReached
               positionReadAt:(double)positionReadAt
           positionGeneration:(uint64_t)positionGeneration
                   cacheAhead:(double)cacheAhead
                       paused:(BOOL)paused
                      loading:(BOOL)loading
-                       ended:(BOOL)ended
                        speed:(double)speed {
     _cachedDurationSeconds.store(std::isfinite(duration) ? fmax(duration, 0.0) : 0.0);
     _cachedCacheAheadSeconds.store(std::isfinite(cacheAhead) ? fmax(cacheAhead, 0.0) : 0.0);
     std::lock_guard<std::mutex> guard(_cachedPositionLock);
     if (_cachedPositionGeneration != positionGeneration) return NO;
     _cachedLoading.store(loading);
-    _cachedEnded.store(ended);
-    _cachedPositionSeconds.store(std::isfinite(position) ? fmax(position, 0.0) : 0.0);
-    _cachedPositionStamp = positionReadAt;
+    if (positionIsValid) {
+        BOOL canPublish = !_cachedSeekNeedsLanding ||
+            (eofIsValid && [self acceptCachedSeekLanding:position eofReached:eofReached]);
+        if (canPublish) {
+            _cachedPositionSeconds.store(position);
+            _cachedPositionStamp = positionReadAt;
+        }
+    }
     _cachedSpeed.store(std::isfinite(speed) ? fmax(0.25, fmin(4.0, speed)) : 1.0);
     _cachedPaused.store(paused);
     return YES;
@@ -3191,8 +3638,9 @@ static constexpr uint64_t kObserveAoUserdata = 2;
     if (!queue) return;
     dispatch_async(queue, ^{
         @autoreleasepool {
+            if (self->_shuttingDown.load()) return;
             mpv_handle *mpv = self->_mpv;
-            if (!mpv || self->_shuttingDown.load()) return;
+            if (!mpv) return;
             block(mpv);
         }
     });
@@ -3200,11 +3648,11 @@ static constexpr uint64_t kObserveAoUserdata = 2;
 
 - (void)triggerSyncControlsAsync {
     if (_shuttingDown.load()) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    [self runOnUiAsync:^{
         if (!self->_shuttingDown.load()) {
             [self syncControls];
         }
-    });
+    }];
 }
 
 - (void)addSubtitleTrackOnMpv:(mpv_handle *)mpv
@@ -3392,57 +3840,54 @@ static constexpr uint64_t kObserveAoUserdata = 2;
                                useLibass:(BOOL)useLibass
                                 stripSdh:(BOOL)stripSdh {
     if (!_mpv) return;
-    double size = MAX(18.0, MIN(96.0, fontSize));
-    double scale = 1.0;
+    std::lock_guard<std::mutex> styleLock(_subtitleStyleMutex);
+    double size = MAX(18.0, MIN(120.0, fontSize));
     int64_t position = MAX(0, MIN(150, subPos));
     double outline = MAX(0.0, MIN(8.0, outlineSize));
     NSString *resolvedTextColor = textColor ?: @"#FFFFFFFF";
     NSString *resolvedBackgroundColor = backgroundColor ?: @"#00000000";
     NSString *resolvedOutlineColor = outlineColor ?: @"#FF000000";
 
-    BOOL modeChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleUseLibass != useLibass;
-    BOOL sizeChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleFontSize != size;
-    BOOL positionChanged = !_hasAppliedSubtitleStyle || _appliedSubtitlePosition != position;
-    BOOL boldChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleBold != bold;
-    BOOL textColorChanged = !_hasAppliedSubtitleStyle || ![_appliedSubtitleTextColor isEqualToString:resolvedTextColor];
+    BOOL firstApply = !_hasAppliedSubtitleStyle;
+    BOOL modeChanged = firstApply || _appliedSubtitleUseLibass != useLibass;
+    BOOL sizeChanged = firstApply || _appliedSubtitleFontSize != size;
+    BOOL boldChanged = firstApply || _appliedSubtitleBold != bold;
+    BOOL textColorChanged = firstApply || ![_appliedSubtitleTextColor isEqualToString:resolvedTextColor];
     BOOL backgroundColorChanged =
-        !_hasAppliedSubtitleStyle || ![_appliedSubtitleBackgroundColor isEqualToString:resolvedBackgroundColor];
+        firstApply || ![_appliedSubtitleBackgroundColor isEqualToString:resolvedBackgroundColor];
     BOOL outlineColorChanged =
-        !_hasAppliedSubtitleStyle || ![_appliedSubtitleOutlineColor isEqualToString:resolvedOutlineColor];
-    BOOL outlineSizeChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleOutlineSize != outline;
-    BOOL stripSdhChanged = !_hasAppliedSubtitleStyle || _appliedSubtitleStripSdh != stripSdh;
+        firstApply || ![_appliedSubtitleOutlineColor isEqualToString:resolvedOutlineColor];
+    BOOL outlineSizeChanged = firstApply || _appliedSubtitleOutlineSize != outline;
+    BOOL stripSdhChanged = firstApply || _appliedSubtitleStripSdh != stripSdh;
 
-    if (modeChanged) {
-        [self setStringProperty:"sub-ass-override" value:@"no"];
-    }
-    if (modeChanged) {
-        const char *styleOverridesCommand[] = {"change-list", "sub-ass-style-overrides", "clr", "", NULL};
-        mpv_command(_mpv, styleOverridesCommand);
-    }
-    if (modeChanged || sizeChanged) {
-        mpv_set_property(_mpv, "sub-scale", MPV_FORMAT_DOUBLE, &scale);
+    _appliedSubtitleUseLibass = useLibass;
+    _appliedSubtitleBold = bold;
+    _appliedSubtitleFontSize = size;
+    _appliedSubtitleRawPosition = position;
+    _hasAppliedSubtitleStyle = YES;
+
+    BOOL assModeChanged = [self syncSubtitleTrackOverrideLocked:firstApply];
+
+    if (firstApply || sizeChanged || assModeChanged) {
         mpv_set_property(_mpv, "sub-font-size", MPV_FORMAT_DOUBLE, &size);
-    }
-    if (modeChanged || positionChanged) {
-        mpv_set_property(_mpv, "sub-pos", MPV_FORMAT_INT64, &position);
     }
 
     {
-        if (modeChanged || textColorChanged) {
+        if (modeChanged || assModeChanged || textColorChanged) {
             [self setStringProperty:"sub-color" value:resolvedTextColor];
         }
-        if (modeChanged || backgroundColorChanged) {
+        if (modeChanged || assModeChanged || backgroundColorChanged) {
             [self setStringProperty:"sub-back-color" value:resolvedBackgroundColor];
             [self setStringProperty:"sub-border-style"
                               value:[resolvedBackgroundColor hasPrefix:@"#00"] ? @"outline-and-shadow" : @"background-box"];
         }
-        if (modeChanged || outlineColorChanged) {
+        if (modeChanged || assModeChanged || outlineColorChanged) {
             [self setStringProperty:"sub-outline-color" value:resolvedOutlineColor];
         }
-        if (modeChanged || boldChanged) {
+        if (modeChanged || assModeChanged || boldChanged) {
             [self setStringProperty:"sub-bold" value:bold ? @"yes" : @"no"];
         }
-        if (modeChanged || outlineSizeChanged) {
+        if (modeChanged || assModeChanged || outlineSizeChanged) {
             mpv_set_property(_mpv, "sub-outline-size", MPV_FORMAT_DOUBLE, &outline);
         }
     }
@@ -3451,16 +3896,65 @@ static constexpr uint64_t kObserveAoUserdata = 2;
         [self setStringProperty:"sub-filter-sdh-harder" value:stripSdh ? @"yes" : @"no"];
     }
 
-    _hasAppliedSubtitleStyle = YES;
-    _appliedSubtitleUseLibass = useLibass;
     _appliedSubtitleTextColor = resolvedTextColor;
     _appliedSubtitleBackgroundColor = resolvedBackgroundColor;
     _appliedSubtitleOutlineColor = resolvedOutlineColor;
     _appliedSubtitleOutlineSize = outline;
-    _appliedSubtitleBold = bold;
-    _appliedSubtitleFontSize = size;
-    _appliedSubtitlePosition = position;
     _appliedSubtitleStripSdh = stripSdh;
+}
+
+- (void)syncSubtitleTrackOverride {
+    if (!_mpv) return;
+    std::lock_guard<std::mutex> styleLock(_subtitleStyleMutex);
+    if (!_hasAppliedSubtitleStyle) return;
+    [self syncSubtitleTrackOverrideLocked:NO];
+}
+
+- (BOOL)syncSubtitleTrackOverrideLocked:(BOOL)force {
+    if (!_mpv) return NO;
+    NSString *subCodec = [[[self stringProperty:"current-tracks/sub/codec" fallback:@""]
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    BOOL isAss = [subCodec isEqualToString:@"ass"] || [subCodec isEqualToString:@"ssa"];
+    double assScale = _appliedSubtitleFontSize / 54.0;
+    NSString *assOverride = !isAss
+        ? @"no"
+        : (!_appliedSubtitleUseLibass ? @"force" : (fabs(assScale - 1.0) <= 0.001 ? @"no" : @"scale"));
+    double effectiveScale = [assOverride isEqualToString:@"scale"] ? assScale : 1.0;
+    int64_t effectivePosition = [assOverride isEqualToString:@"scale"] ? 100 : _appliedSubtitleRawPosition;
+    NSString *styleOverride = [assOverride isEqualToString:@"force"]
+        ? (_appliedSubtitleBold ? @"Bold=1" : @"Bold=0")
+        : @"";
+
+    BOOL overrideChanged = force || ![_appliedSubtitleAssOverride isEqualToString:assOverride];
+    BOOL styleOverrideChanged = force || overrideChanged || ![_appliedSubtitleAssStyleOverride isEqualToString:styleOverride];
+    BOOL scaleChanged = force || _appliedSubtitleScale != effectiveScale;
+    BOOL positionChanged = force || _appliedSubtitlePosition != effectivePosition;
+
+    if (overrideChanged) {
+        [self setStringProperty:"sub-ass-override" value:assOverride];
+    }
+    if (styleOverrideChanged) {
+        const char *styleOverridesCommand[] = {
+            "change-list",
+            "sub-ass-style-overrides",
+            styleOverride.length == 0 ? "clr" : "set",
+            styleOverride.length == 0 ? "" : styleOverride.UTF8String,
+            NULL
+        };
+        mpv_command(_mpv, styleOverridesCommand);
+    }
+    if (scaleChanged) {
+        mpv_set_property(_mpv, "sub-scale", MPV_FORMAT_DOUBLE, &effectiveScale);
+    }
+    if (positionChanged) {
+        mpv_set_property(_mpv, "sub-pos", MPV_FORMAT_INT64, &effectivePosition);
+    }
+
+    _appliedSubtitleAssOverride = assOverride;
+    _appliedSubtitleAssStyleOverride = styleOverride;
+    _appliedSubtitleScale = effectiveScale;
+    _appliedSubtitlePosition = effectivePosition;
+    return overrideChanged;
 }
 
 - (double)doubleProperty:(const char *)name fallback:(double)fallback {
@@ -3571,6 +4065,7 @@ static constexpr uint64_t kObserveAoUserdata = 2;
             @"label": label ?: @"",
             @"language": language ?: @"",
             @"externalFilename": [self trackStringAtIndex:index field:@"external-filename"] ?: @"",
+            @"codec": codec ?: @"",
             @"selected": @(selected),
             @"forced": @(forced),
         }];
@@ -3600,7 +4095,9 @@ static constexpr uint64_t kObserveAoUserdata = 2;
         ?: ([type isEqualToString:@"sub"]
             ? [NSString stringWithFormat:@"Subtitle %d", index + 1]
             : [NSString stringWithFormat:@"Track %d", index + 1]);
-    NSString *codecName = [self codecDisplayName:codec] ?: [self codecDisplayName:decoderDescription];
+    NSString *codecName = [type isEqualToString:@"sub"]
+        ? nil
+        : ([self codecDisplayName:codec] ?: [self codecDisplayName:decoderDescription]);
     NSString *channelName = [type isEqualToString:@"audio"]
         ? [self channelLayoutNameWithChannels:channels channelCount:channelCount]
         : nil;
@@ -3694,8 +4191,9 @@ static constexpr uint64_t kObserveAoUserdata = 2;
         return;
     }
     if ([type isEqualToString:@"selectSubtitleTrack"] && value) {
-        [self selectSubtitleTrackId:(int)llround(value.doubleValue)];
-        [self syncControls];
+        [self enqueueMpvBlock:^(mpv_handle *) {
+            [self selectSubtitleTrackId:(int)llround(value.doubleValue)];
+        }];
         return;
     }
     if ([type isEqualToString:@"setPlaybackState"] || [type isEqualToString:@"setPlaybackStateQuiet"]) {
@@ -4158,15 +4656,19 @@ static std::string jstringToString(JNIEnv *env, jstring value) {
     if (!chars) {
         return std::string();
     }
-    NSString *string = [NSString stringWithCharacters:(const unichar *)chars length:(NSUInteger)length];
-    env->ReleaseStringChars(value, chars);
+    // Java threads have no autorelease pool of their own: without one here the
+    // temporary string and its bytes would stay allocated for the life of the thread.
+    @autoreleasepool {
+        NSString *string = [NSString stringWithCharacters:(const unichar *)chars length:(NSUInteger)length];
+        env->ReleaseStringChars(value, chars);
 
-    NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data) {
-        return std::string();
+        NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data) {
+            return std::string();
+        }
+        std::string result((const char *)data.bytes, data.length);
+        return result;
     }
-    std::string result((const char *)data.bytes, data.length);
-    return result;
 }
 
 static NSArray<NSString *> *jstringArrayToNSArray(JNIEnv *env, jobjectArray values) {
@@ -4193,6 +4695,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setMacosWindowFull
     jlong windowViewPtr,
     jboolean fullscreen
 ) {
+    @autoreleasepool {
     NSView *windowView = (__bridge NSView *)(void *)(intptr_t)windowViewPtr;
     if (!windowView) return;
     BOOL requestedFullscreen = fullscreen == JNI_TRUE;
@@ -4204,6 +4707,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setMacosWindowFull
             [window toggleFullScreen:nil];
         }
     });
+    }
 }
 
 
@@ -4248,6 +4752,7 @@ static jlong createMacosPlayerHandle(
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
+    jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
     jstring controlsPageUrl,
@@ -4271,10 +4776,16 @@ static jlong createMacosPlayerHandle(
     env->GetJavaVM(&javaVm);
     jobject eventSinkRef = nullptr;
     jmethodID eventMethod = nullptr;
+    jmethodID logMethod = nullptr;
     if (eventSink) {
         eventSinkRef = env->NewGlobalRef(eventSink);
         jclass eventSinkClass = env->GetObjectClass(eventSink);
         eventMethod = env->GetMethodID(eventSinkClass, "onPlayerEvent", "(Ljava/lang/String;D)V");
+        logMethod = env->GetMethodID(eventSinkClass, "onPlayerLog", "(Ljava/lang/String;ILjava/lang/String;)V");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            logMethod = nullptr;
+        }
         env->DeleteLocalRef(eventSinkClass);
         if (!eventMethod) {
             if (eventSinkRef) {
@@ -4322,6 +4833,7 @@ static jlong createMacosPlayerHandle(
     if (headlessForTest && uiQueue) {
         dispatch_queue_set_specific(uiQueue, &kPlayerUiQueueKey, (void *)1, NULL);
     }
+    std::string lavf = jstringToString(env, lavfOptions);
     __block MpvWebPlayer *player = nil;
     __block NSString *error = nil;
     dispatch_block_t createBlock = ^{
@@ -4341,6 +4853,7 @@ static jlong createMacosPlayerHandle(
                           javaVm:javaVm
                        eventSink:eventSinkRef
                      eventMethod:eventMethod
+                       logMethod:logMethod
                           caFile:trustFile
                          network:networkKey
                  allowUnverified:resolvedAllowUnverified
@@ -4359,6 +4872,7 @@ static jlong createMacosPlayerHandle(
         @try {
             [player startPlaybackWithSource:[NSString stringWithUTF8String:source.c_str()]
                           headerLines:headers
+                          lavfOptions:[NSString stringWithUTF8String:lavf.c_str()]
                          playWhenReady:playWhenReady == JNI_TRUE
                       initialPositionMs:initialPositionMs
                        decoderPriority:decoderPriority];
@@ -4385,6 +4899,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
+    jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
     jstring controlsPageUrl,
@@ -4398,11 +4913,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
     jboolean allowUnverified,
     jstring warning
 ) {
+    @autoreleasepool {
     return createMacosPlayerHandle(
         env,
         hostViewPtr,
         sourceUrl,
         headerLines,
+        lavfOptions,
         playWhenReady,
         initialPositionMs,
         controlsPageUrl,
@@ -4416,6 +4933,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMac(
         allowUnverified,
         warning
     );
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4425,6 +4943,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
+    jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
     jstring controlsPageUrl,
@@ -4433,11 +4952,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     jboolean /* nvidiaRtxHdrEnabled */,
     jobject eventSink
 ) {
+    @autoreleasepool {
     return createMacosPlayerHandle(
         env,
         hostViewPtr,
         sourceUrl,
         headerLines,
+        lavfOptions,
         playWhenReady,
         initialPositionMs,
         controlsPageUrl,
@@ -4451,6 +4972,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
         JNI_FALSE,
         nullptr
     );
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4468,11 +4990,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMacos(
     jboolean remoteCommandsEnabled,
     jobject eventSink
 ) {
+    @autoreleasepool {
     return createMacosPlayerHandle(
         env,
         hostViewPtr,
         sourceUrl,
         headerLines,
+        nullptr,
         playWhenReady,
         initialPositionMs,
         controlsPageUrl,
@@ -4486,6 +5010,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createMacos(
         JNI_FALSE,
         nullptr
     );
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4499,11 +5024,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createHeadlessMaco
     jboolean inMiniPlayer,
     jobject eventSink
 ) {
+    @autoreleasepool {
     return createMacosPlayerHandle(
         env,
         0,
         sourceUrl,
         headerLines,
+        nullptr,
         playWhenReady,
         initialPositionMs,
         nullptr,
@@ -4517,15 +5044,18 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_createHeadlessMaco
         JNI_FALSE,
         nullptr
     );
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_hasRenderedFrameForTest(
     JNIEnv *, jobject, jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_FALSE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player hasRenderedFrameForTest] ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jdouble JNICALL
@@ -4534,9 +5064,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_activeSyncTimerInt
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0.0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player activeSyncTimerIntervalSecondsForTest];
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -4545,6 +5077,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_attemptedInitialFo
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_FALSE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     __block BOOL attempted = NO;
@@ -4552,6 +5085,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_attemptedInitialFo
         attempted = [player attemptedInitialFocusForTest];
     }];
     return attempted ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jdouble JNICALL
@@ -4560,6 +5094,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_lastNowPlayingRate
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0.0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     __block double rate = 0.0;
@@ -4567,6 +5102,47 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_lastNowPlayingRate
         rate = [player lastNowPlayingRateForTest];
     }];
     return rate;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setPositionReadFailureForTest(
+    JNIEnv *, jobject, jlong handle, jboolean failed
+) {
+    @autoreleasepool {
+    if (handle == 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player setPositionReadFailureForTest:failed == JNI_TRUE];
+    }
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_failedPositionPollsForTest(
+    JNIEnv *, jobject, jlong handle
+) {
+    @autoreleasepool {
+    if (handle == 0) return 0;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    return (jlong)[player failedPositionPollsForTest];
+    }
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_controlsSyncQueueCountsForTest(
+    JNIEnv *env, jobject, jlong handle
+) {
+    @autoreleasepool {
+    jlong values[2] = {0, 0};
+    if (handle != 0) {
+        MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+        NSArray<NSNumber *> *counts = [player controlsSyncQueueCountsForTest];
+        values[0] = counts[0].longLongValue;
+        values[1] = counts[1].longLongValue;
+    }
+    jlongArray result = env->NewLongArray(2);
+    env->SetLongArrayRegion(result, 0, 2, values);
+    return result;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4575,9 +5151,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_dispose(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge_transfer MpvWebPlayer *)(void *)(intptr_t)handle;
     [player shutdown];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4624,6 +5202,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setNowPlayingMetad
     jstring subtitle,
     jstring artworkUrl
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     std::string titleText = jstringToString(env, title);
     std::string subtitleText = jstringToString(env, subtitle);
@@ -4634,6 +5213,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setNowPlayingMetad
                           subtitle:[NSString stringWithUTF8String:subtitleText.c_str()]
                         artworkUrl:[NSString stringWithUTF8String:url.c_str()]];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4643,12 +5223,14 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setRemoteCommandsE
     jlong handle,
     jboolean enabled
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     BOOL allowCommands = enabled == JNI_TRUE;
     [player runOnUiAsync:^{
         [player setRemoteCommandsEnabled:allowCommands];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4658,12 +5240,14 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setMiniPlayerMode(
     jlong handle,
     jboolean inMiniPlayer
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     BOOL miniMode = inMiniPlayer == JNI_TRUE;
     [player runOnUiAsync:^{
         [player applyMiniPlayerMode:miniMode];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4672,47 +5256,58 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(
     jobject,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player requestFocus];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_beginWindowDrag(
     JNIEnv *, jobject, jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowResizable(
     JNIEnv *, jobject, jlong, jboolean
 ) {
+    @autoreleasepool {
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowAspectRatio(
     JNIEnv *, jobject, jlong windowViewPtr, jfloat ratio
 ) {
+    @autoreleasepool {
     if (windowViewPtr == 0 || !(ratio > 0.0f)) return;
     NSView *view = (__bridge NSView *)(void *)(intptr_t)windowViewPtr;
     runOnMainAsync(^{
         view.window.contentAspectRatio = NSMakeSize(ratio, 1.0);
     });
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_layoutNativeSubviews(
     JNIEnv *, jobject, jlong
 ) {
+    @autoreleasepool {
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_reparentSurfaceNative(
     JNIEnv *, jobject, jlong handle, jlong hostViewPtr
 ) {
+    @autoreleasepool {
     if (handle == 0 || hostViewPtr == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSView *hostView = (__bridge NSView *)(void *)(intptr_t)hostViewPtr;
@@ -4724,6 +5319,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_reparentSurfaceNat
                             withObject:hostView
                          waitUntilDone:YES
                                  modes:@[NSRunLoopCommonModes, @"AWTRunLoopMode"]];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4733,11 +5329,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setPaused(
     jlong handle,
     jboolean paused
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player setPaused:paused == JNI_TRUE];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4747,11 +5345,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekTo(
     jlong handle,
     jlong positionMs
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player seekToMilliseconds:positionMs];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4761,11 +5361,39 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekBy(
     jlong handle,
     jlong offsetMs
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player seekByMilliseconds:offsetMs];
     }];
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekToForCaptionReplay(
+    JNIEnv * /* env */, jobject /* bridge */, jlong handle, jlong positionMs, jlong requestId
+) {
+    @autoreleasepool {
+    if (handle == 0 || requestId <= 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player runOnUiAsync:^{
+        [player seekToMilliseconds:positionMs replayId:(uint64_t)requestId];
+    }];
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekByForCaptionReplay(
+    JNIEnv * /* env */, jobject /* bridge */, jlong handle, jlong offsetMs, jlong requestId
+) {
+    @autoreleasepool {
+    if (handle == 0 || requestId <= 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player runOnUiAsync:^{
+        [player seekByMilliseconds:offsetMs replayId:(uint64_t)requestId];
+    }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4775,11 +5403,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSpeed(
     jlong handle,
     jfloat speed
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player setSpeed:speed];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4789,11 +5419,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_adjustVolume(
     jlong handle,
     jfloat delta
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player adjustVolume:delta];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4803,11 +5435,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setVolume(
     jlong handle,
     jfloat level
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player runOnUiAsync:^{
         [player setVolume:level];
     }];
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4816,9 +5450,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_durationMs(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player durationMs];
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4827,9 +5463,33 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionMs(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player positionMs];
+    }
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_positionSample(
+    JNIEnv *env,
+    jobject /* bridge */,
+    jlong handle
+) {
+    @autoreleasepool {
+    if (handle == 0 || env == nullptr) return nullptr;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    uint64_t serial = 0;
+    uint64_t replayId = 0;
+    uint64_t cancelledId = 0;
+    BOOL ended = NO;
+    jlong position = [player positionMsForSeekSerial:&serial replayId:&replayId cancelledId:&cancelledId ended:&ended];
+    jlongArray array = env->NewLongArray(5);
+    if (array == nullptr) return nullptr;
+    jlong values[5] = { position, (jlong)serial, (jlong)replayId, (jlong)cancelledId, ended ? 1LL : 0LL };
+    env->SetLongArrayRegion(array, 0, 5, values);
+    return array;
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -4838,9 +5498,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_bufferedPositionMs
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 0;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player bufferedPositionMs];
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -4849,9 +5511,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isLoading(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_TRUE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player isLoading] ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -4860,9 +5524,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isEnded(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_FALSE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player isEnded] ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -4871,9 +5537,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isPaused(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return JNI_TRUE;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return [player isPaused] ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
@@ -4882,9 +5550,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_speed(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 1.0f;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return (jfloat)[player speed];
+    }
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
@@ -4893,9 +5563,11 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_volume(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return 1.0f;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     return (jfloat)[player volume];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4905,11 +5577,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setResizeMode(
     jlong handle,
     jint mode
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     runOnMainAsync(^{
         [player setResizeMode:(int)mode];
     });
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -4918,10 +5592,12 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_audioTracksJson(
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return env->NewStringUTF("[]");
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSString *json = [player cachedTracks:NO] ?: @"[]";
     return env->NewStringUTF(json.UTF8String);
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -4947,10 +5623,12 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_subtitleTracksJson
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return env->NewStringUTF("[]");
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSString *json = [player cachedTracks:YES] ?: @"[]";
     return env->NewStringUTF(json.UTF8String);
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4960,11 +5638,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_selectAudioTrack(
     jlong handle,
     jint trackId
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player selectAudioTrackId:(int)trackId];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4974,12 +5654,14 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setAudioLanguages(
     jlong handle,
     jstring languages
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSString *value = [NSString stringWithUTF8String:jstringToString(env, languages).c_str()] ?: @"";
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player setAudioLanguages:value];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -4989,11 +5671,29 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_selectSubtitleTrac
     jlong handle,
     jint trackId
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player selectSubtitleTrackId:(int)trackId];
     }];
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_confirmSubtitleSelection(
+    JNIEnv * /* env */,
+    jobject /* bridge */,
+    jlong handle,
+    jlong requestId
+) {
+    @autoreleasepool {
+    if (handle == 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
+        [player sendPlayerEvent:@"subtitleSelectionConfirmed" value:(double)requestId];
+    }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5003,6 +5703,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleUrl(
     jlong handle,
     jstring url
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     std::string subtitleUrl = jstringToString(env, url);
     NSString *nsUrl = [NSString stringWithUTF8String:subtitleUrl.c_str()] ?: @"";
@@ -5010,6 +5711,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleUrl(
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player addSubtitleUrl:nsUrl];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5022,6 +5724,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleTrack(
     jstring language,
     jboolean select
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     NSString *nsUrl = [NSString stringWithUTF8String:jstringToString(env, url).c_str()] ?: @"";
     NSString *nsTitle = [NSString stringWithUTF8String:jstringToString(env, title).c_str()] ?: @"";
@@ -5031,6 +5734,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleTrack(
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player addSubtitleTrack:nsUrl title:nsTitle language:nsLanguage select:shouldSelect];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5044,6 +5748,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_configureStartupSu
     jint selectedIndex,
     jboolean disableAutoSelect
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     NSArray<NSString *> *urlList = jstringArrayToNSArray(env, urls);
     NSArray<NSString *> *titleList = jstringArrayToNSArray(env, titles);
@@ -5054,6 +5759,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_configureStartupSu
                                     languages:langList
                                 selectedIndex:(int)selectedIndex
                             disableAutoSelect:disableAutoSelect == JNI_TRUE];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5062,11 +5768,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_clearExternalSubti
     jobject /* bridge */,
     jlong handle
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player removeExternalSubtitles];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5076,11 +5784,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_clearExternalSubti
     jlong handle,
     jint trackId
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player removeExternalSubtitlesAndSelect:(int)trackId];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5090,11 +5800,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleVisible
     jlong handle,
     jboolean visible
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player setSubtitleVisible:visible == JNI_TRUE];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5104,11 +5816,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleDelayMs
     jlong handle,
     jint delayMs
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     [player enqueueMpvBlock:^(mpv_handle * /* mpv */) {
         [player setSubtitleDelayMs:(int)delayMs];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5126,6 +5840,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applySubtitleStyle
     jboolean useLibass,
     jboolean stripSdh
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     std::string text = jstringToString(env, textColor);
     std::string background = jstringToString(env, backgroundColor);
@@ -5142,6 +5857,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applySubtitleStyle
                                        useLibass:useLibass == JNI_TRUE
                                         stripSdh:stripSdh == JNI_TRUE];
     }];
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5155,6 +5871,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleAppeara
     jfloat shadowOffset,
     jfloat shadowBlur
 ) {
+    @autoreleasepool {
     if (handle == 0) return;
     std::string fontName = jstringToString(env, font);
     std::string dir = jstringToString(env, fontsDir);
@@ -5167,6 +5884,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleAppeara
                                    shadowOffset:(double)shadowOffset
                                      shadowBlur:(double)shadowBlur];
     }];
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5425,6 +6143,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_sampleFrames(
     jlong positionTimeoutMs,
     jlong budgetMs
 ) {
+    @autoreleasepool {
     if (!path || !fractions) return nullptr;
     SampleNumericLocale numericLocale;
     if (!numericLocale.ready()) return nullptr;
@@ -5506,6 +6225,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_sampleFrames(
         env->DeleteLocalRef(bytes);
     }
     return result;
+    }
 }
 
 // ---- Network path monitor (limited connections) ----
@@ -5734,6 +6454,7 @@ static void NuvioStopPathMonitorLocked(JNIEnv *env) {
 // listener knows the path before this returns. False when it could not be started.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_downloads_MacNetworkPathNative_startMonitor(JNIEnv *env, jobject, jobject listener) {
+    @autoreleasepool {
     if (!listener) return JNI_FALSE;
     jclass listenerClass = env->GetObjectClass(listener);
     if (!listenerClass) return JNI_FALSE;
@@ -5784,12 +6505,15 @@ Java_com_nuvio_app_features_downloads_MacNetworkPathNative_startMonitor(JNIEnv *
     }
     dispatch_semaphore_wait(firstReport, dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC));
     return JNI_TRUE;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_downloads_MacNetworkPathNative_stopMonitor(JNIEnv *env, jobject) {
+    @autoreleasepool {
     std::lock_guard<std::mutex> guard(gPathMonitorMutex);
     NuvioStopPathMonitorLocked(env);
+    }
 }
 
 // Power-source notifications arrive on the main run loop; transfer updates come from worker threads.
@@ -5849,7 +6573,9 @@ static void NuvioDownloadPowerChanged(void *) {
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_nuvio_app_features_downloads_MacDownloadPowerNative_powerState(JNIEnv *, jobject) {
+    @autoreleasepool {
     return NuvioDownloadPowerState();
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -5875,19 +6601,24 @@ Java_com_nuvio_app_features_downloads_MacDownloadPowerNative_setSleepPrevention(
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_playbackNetworkIdentity(JNIEnv *env, jobject) {
+    @autoreleasepool {
     NuvioStartPlaybackMonitor();
     return env->NewStringUTF(NuvioPlaybackNetwork().UTF8String);
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_systemTrustPem(JNIEnv *env, jobject) {
+    @autoreleasepool {
     NSString *pem = NuvioSystemTrustPEM();
     if (!pem) { throwJavaError(env, @"PLAYBACK_TRUST_SETUP"); return nullptr; }
     return env->NewStringUTF(pem.UTF8String);
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_retryUnverified(JNIEnv *env, jobject, jlong handle, jstring network) {
+    @autoreleasepool {
     if (!handle) return JNI_FALSE;
     NSString *key = [NSString stringWithUTF8String:jstringToString(env, network).c_str()];
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
@@ -5895,13 +6626,16 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_retryUnverified(JN
     __block BOOL result = NO;
     [player runOnUiSync:^{ result = [player retryUnverifiedOnNetwork:key]; }];
     return result ? JNI_TRUE : JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requireVerifiedPlayback(JNIEnv *, jobject) {
+    @autoreleasepool {
     runOnMainAsync(^{
         [[NSNotificationCenter defaultCenter] postNotificationName:@"NuvioPlaybackNetworkChanged" object:nil userInfo:@{@"force": @YES}];
     });
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -5963,5 +6697,331 @@ Java_com_nuvio_app_features_downloads_MacTrashNative_trashItem(JNIEnv *env, jobj
         NSString *resultPath = resulting.path;
         if (!resultPath || resultPath.length == 0) return env->NewStringUTF("");
         return env->NewStringUTF(resultPath.UTF8String);
+    }
+}
+
+// Download alerts use the identity and authorization of the enclosing application bundle.
+struct DownloadNotificationSession {
+    JavaVM *vm = nullptr;
+    jobject listener = nullptr;
+    jmethodID canPresent = nullptr;
+    jmethodID open = nullptr;
+    std::atomic<bool> stopped{false};
+    std::atomic<bool> asking{false};
+    uint64_t settingsSerial = 0;
+    std::atomic<bool> cleanupClaimed{false};
+};
+static std::atomic<bool> downloadNotificationClosing{false};
+static std::mutex downloadNotificationLock;
+static std::shared_ptr<DownloadNotificationSession> downloadNotificationSession;
+static std::atomic<int> downloadNotificationAuthorization{-1};
+
+// Copy ownership under a short lock; never keep that lock across a main-queue wait or JNI call.
+static std::shared_ptr<DownloadNotificationSession> downloadNotificationLease() {
+    std::lock_guard<std::mutex> guard(downloadNotificationLock);
+    auto session = downloadNotificationSession;
+    return !downloadNotificationClosing && session && !session->stopped ? session : nullptr;
+}
+
+// Listener ownership and calls are serialized by the main queue. Uninstall drains that queue
+// before releasing the global reference on its JNI caller's thread.
+static bool callDownloadNotificationListener(const std::shared_ptr<DownloadNotificationSession>& session, NSString *identifier) {
+    if (!session || session->stopped || !session->vm || !session->listener) return false;
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    jint status = session->vm->GetEnv((void **)&env, JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if (session->vm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) != JNI_OK) return false;
+        attached = true;
+    } else if (status != JNI_OK) return false;
+    bool allowed = false;
+    if (identifier) {
+        std::vector<unichar> chars(identifier.length);
+        [identifier getCharacters:chars.data() range:NSMakeRange(0, identifier.length)];
+        jstring value = env->NewString((const jchar *)chars.data(), (jsize)identifier.length);
+        if (value) {
+            allowed = env->CallBooleanMethod(session->listener, session->canPresent, value);
+            env->DeleteLocalRef(value);
+        }
+    } else {
+        env->CallVoidMethod(session->listener, session->open);
+    }
+    if (env->ExceptionCheck()) { env->ExceptionClear(); allowed = false; }
+    if (attached) session->vm->DetachCurrentThread();
+    return allowed;
+}
+
+@interface DownloadNotificationDelegate : NSObject <UNUserNotificationCenterDelegate> {
+@public std::shared_ptr<DownloadNotificationSession> session;
+}
+@end
+@implementation DownloadNotificationDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)notification
+        withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    auto owner = session;
+    runOnMainAsync(^{
+        bool allowed = callDownloadNotificationListener(owner, notification.request.identifier);
+        completionHandler(allowed ? (UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList) : UNNotificationPresentationOptionNone);
+    });
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response
+        withCompletionHandler:(void (^)(void))completionHandler {
+    auto owner = session;
+    runOnMainAsync(^{
+        if (owner && !owner->stopped && [response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] &&
+                [response.notification.request.identifier hasPrefix:@"download-"]) {
+            @try {
+                [NSApp activateIgnoringOtherApps:YES];
+                callDownloadNotificationListener(owner, nil);
+            } @catch (NSException *) { /* A stale system response is safe to ignore. */ }
+        }
+        completionHandler();
+    });
+}
+@end
+static DownloadNotificationDelegate *downloadNotificationDelegate = nil;
+static UNUserNotificationCenter *downloadNotificationCenter = nil;
+
+static bool hasDownloadNotificationBundle(NSBundle *bundle = [NSBundle mainBundle]) {
+    @try {
+        if (![bundle bundleIdentifier].length || ![[bundle bundlePath] hasSuffix:@".app"] ||
+                ![[bundle objectForInfoDictionaryKey:@"CFBundlePackageType"] isEqual:@"APPL"]) return false;
+        // The public workspace lookup resolves the registered application proxy. A folder merely
+        // named .app, or an identifier registered to a different copy, cannot own these alerts.
+        NSRunningApplication *process = [NSRunningApplication currentApplication];
+        NSURL *bundleURL = bundle.bundleURL.URLByResolvingSymlinksInPath.URLByStandardizingPath;
+        if (![process.bundleIdentifier isEqual:bundle.bundleIdentifier] ||
+                ![process.bundleURL.URLByResolvingSymlinksInPath.URLByStandardizingPath isEqual:bundleURL]) return false;
+        NSURL *registered = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:bundle.bundleIdentifier];
+        return registered && [registered.URLByResolvingSymlinksInPath.URLByStandardizingPath isEqual:bundleURL];
+    } @catch (NSException *) { return false; }
+}
+
+static void refreshDownloadNotificationAuthorization(std::shared_ptr<DownloadNotificationSession> session) {
+    if (!session || session->stopped || session->asking || !downloadNotificationCenter) return;
+    const uint64_t serial = ++session->settingsSerial;
+    @try {
+        [downloadNotificationCenter getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            runOnMainAsync(^{
+                if (session->stopped || serial != session->settingsSerial) return;
+                switch (settings.authorizationStatus) {
+                    case UNAuthorizationStatusNotDetermined: downloadNotificationAuthorization = 0; break;
+                    case UNAuthorizationStatusDenied: downloadNotificationAuthorization = 1; break;
+                    case UNAuthorizationStatusAuthorized:
+                    case UNAuthorizationStatusProvisional: downloadNotificationAuthorization = 2; break;
+                    default: downloadNotificationAuthorization = 3; break;
+                }
+            });
+        }];
+    } @catch (NSException *) { downloadNotificationAuthorization = 3; }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_install(JNIEnv *env, jobject, jobject listener) {
+    if (!listener || downloadNotificationClosing) return JNI_FALSE;
+    // Bundle and registration lookups belong to the caller's worker, never the main queue.
+    if ([NSThread isMainThread]) { downloadNotificationAuthorization = 3; return JNI_FALSE; }
+    bool bundled = false;
+    @autoreleasepool { bundled = hasDownloadNotificationBundle(); }
+    if (!bundled) { downloadNotificationAuthorization = 3; return JNI_FALSE; }
+    if (downloadNotificationClosing) return JNI_FALSE;
+    auto session = std::make_shared<DownloadNotificationSession>();
+    if (env->GetJavaVM(&session->vm) != JNI_OK) return JNI_FALSE;
+    jclass cls = env->GetObjectClass(listener);
+    session->canPresent = env->GetMethodID(cls, "canPresent", "(Ljava/lang/String;)Z");
+    session->open = env->GetMethodID(cls, "openDownloads", "()V");
+    env->DeleteLocalRef(cls);
+    if (!session->canPresent || !session->open || env->ExceptionCheck()) return JNI_FALSE;
+    session->listener = env->NewGlobalRef(listener);
+    if (!session->listener) return JNI_FALSE;
+    __block bool installed = false;
+    runOnMainSync(^{
+        @try {
+            {
+                std::lock_guard<std::mutex> guard(downloadNotificationLock);
+                if (downloadNotificationSession || downloadNotificationClosing) return;
+                downloadNotificationSession = session;
+            }
+            downloadNotificationAuthorization = -1;
+            downloadNotificationCenter = [UNUserNotificationCenter currentNotificationCenter];
+            if (!downloadNotificationCenter) return;
+            downloadNotificationDelegate = [DownloadNotificationDelegate new];
+            downloadNotificationDelegate->session = session;
+            downloadNotificationCenter.delegate = downloadNotificationDelegate;
+            refreshDownloadNotificationAuthorization(session);
+            installed = true;
+        } @catch (NSException *) { downloadNotificationAuthorization = 3; }
+        if (!installed) {
+            session->stopped = true;
+            @try { if (downloadNotificationCenter.delegate == downloadNotificationDelegate) downloadNotificationCenter.delegate = nil; }
+            @catch (NSException *) {}
+            downloadNotificationCenter = nil;
+            downloadNotificationDelegate = nil;
+        }
+    });
+    if (!installed) {
+        session->stopped = true;
+        {
+            std::lock_guard<std::mutex> guard(downloadNotificationLock);
+            if (downloadNotificationSession == session) downloadNotificationSession.reset();
+        }
+        env->DeleteGlobalRef(session->listener);
+        session->listener = nullptr;
+        session->vm = nullptr;
+        downloadNotificationAuthorization = 3;
+    }
+    return installed ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_uninstall(JNIEnv *env, jobject) {
+    @autoreleasepool {
+    downloadNotificationClosing = true;
+    std::shared_ptr<DownloadNotificationSession> session;
+    {
+        std::lock_guard<std::mutex> guard(downloadNotificationLock);
+        session = downloadNotificationSession;
+        if (!session || session->cleanupClaimed.exchange(true)) return;
+        session->stopped = true;
+    }
+    runOnMainSync(^{
+        @try {
+            if (downloadNotificationCenter.delegate == downloadNotificationDelegate) downloadNotificationCenter.delegate = nil;
+        } @catch (NSException *) {}
+        downloadNotificationDelegate = nil;
+        downloadNotificationCenter = nil;
+    });
+    // JNI uses this call's live environment. Late native completions retain only a stopped session.
+    env->DeleteGlobalRef(session->listener);
+    session->listener = nullptr;
+    session->vm = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(downloadNotificationLock);
+        if (downloadNotificationSession == session) downloadNotificationSession.reset();
+    }
+    downloadNotificationAuthorization = 3;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_refreshAuthorization(JNIEnv *, jobject) {
+    @autoreleasepool {
+    auto session = downloadNotificationLease();
+    if (!session) { downloadNotificationAuthorization = 3; return; }
+    runOnMainAsync(^{ refreshDownloadNotificationAuthorization(session); });
+    }
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorization(JNIEnv *, jobject) {
+    @autoreleasepool {
+    return downloadNotificationAuthorization.load();
+    }
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_requestAuthorization(JNIEnv *env, jobject, jstring identifier) {
+    @autoreleasepool {
+    auto session = downloadNotificationLease();
+    if (!session || downloadNotificationAuthorization != 0 || session->asking.exchange(true)) return JNI_FALSE;
+    const std::string raw = jstringToString(env, identifier);
+    NSString *key = [NSString stringWithUTF8String:raw.c_str()];
+    runOnMainAsync(^{
+        if (session->stopped) return;
+        if (downloadNotificationAuthorization != 0 || !callDownloadNotificationListener(session, key)) { session->asking = false; return; }
+        ++session->settingsSerial;
+        @try {
+            [downloadNotificationCenter requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+                completionHandler:^(BOOL granted, NSError *error) {
+                    runOnMainAsync(^{
+                        if (session->stopped) return;
+                        downloadNotificationAuthorization = error ? 0 : (granted ? 2 : 1);
+                        session->asking = false;
+                    });
+                }];
+        } @catch (NSException *) { downloadNotificationAuthorization = 3; session->asking = false; }
+    });
+    return JNI_TRUE;
+    }
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_authorizationRequestPending(JNIEnv *, jobject) {
+    @autoreleasepool {
+    auto session = downloadNotificationLease();
+    return session && session->asking ? JNI_TRUE : JNI_FALSE;
+    }
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_downloads_MacDownloadNotifications_post(JNIEnv *env, jobject, jstring identifier, jstring title, jstring body) {
+    auto session = downloadNotificationLease();
+    if (!session) return;
+    @autoreleasepool {
+        auto text = [env](jstring value) -> NSString * {
+            if (!value) return @"";
+            const jchar *chars = env->GetStringChars(value, nullptr);
+            if (!chars) return @"";
+            NSString *result = [[NSString alloc] initWithCharacters:(const unichar *)chars length:env->GetStringLength(value)];
+            env->ReleaseStringChars(value, chars);
+            return result;
+        };
+        NSString *key = text(identifier), *heading = text(title), *message = text(body);
+        runOnMainAsync(^{
+            if (session->stopped || downloadNotificationAuthorization != 2 || !callDownloadNotificationListener(session, key)) return;
+            @try {
+                UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+                content.title = heading;
+                content.body = message;
+                UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:nil];
+                [downloadNotificationCenter addNotificationRequest:request withCompletionHandler:nil];
+            } @catch (NSException *) { downloadNotificationAuthorization = 3; }
+        });
+    }
+}
+
+#include "navigation_menu.h"
+#include "navigation_menu_text.h"
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateApplicationMenu(
+    JNIEnv *env, jobject, jstring title, jboolean aboutEnabled, jboolean settingsEnabled) {
+    @autoreleasepool {
+        NSString *settingsTitle = navigationMenuText(env, title);
+        if (!settingsTitle) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            configureNavigationApplicationMenu(NSApp.mainMenu, settingsTitle, aboutEnabled, settingsEnabled);
+        });
+    }
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_replayLandingForTest(
+    JNIEnv *env, jobject, jlong handle, jlong targetMs, jlong positionMs, jlong requestId, jint phase
+) {
+    @autoreleasepool {
+    if (handle == 0) return nullptr;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    jlong values[3] = {};
+    [player enqueueMpvBlock:^(mpv_handle *) {
+        [player applyReplaySampleForTest:targetMs / 1000.0 position:positionMs / 1000.0
+                              requestId:(uint64_t)requestId phase:phase];
+    }];
+    // The barrier observes publication without holding a player lock across the wait.
+    [player drainEngineQueueForTest];
+    {
+        uint64_t serial = 0, completed = 0;
+        values[0] = [player positionMsForSeekSerial:&serial replayId:&completed cancelledId:NULL ended:NULL];
+        values[1] = serial;
+        values[2] = completed;
+    }
+    jlongArray result = env->NewLongArray(3);
+    if (result) env->SetLongArrayRegion(result, 0, 3, values);
+    return result;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_shutdownForTest(JNIEnv *, jobject, jlong handle) {
+    @autoreleasepool {
+    if (handle == 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    [player shutdownForTest];
     }
 }

@@ -61,6 +61,7 @@ internal fun FullscreenActionButton(
         modifier = modifier
             .size(buttonSize)
             .nuvioFocusBorder(CircleShape)
+            .nuvioTooltip(label)
             .clip(CircleShape)
             .background(containerColor)
             .clickable(

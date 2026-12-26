@@ -7,6 +7,8 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -83,6 +85,7 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.navigation.LocalUseNativeNavigation
+import com.nuvio.app.core.ui.nuvioTooltip
 
 private sealed interface PersonDetailUiState {
     data object Loading : PersonDetailUiState
@@ -189,7 +192,7 @@ fun PersonDetailScreen(
                     modifier = Modifier
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(start = 4.dp, top = 4.dp)
-                        .align(Alignment.TopStart),
+                        .align(Alignment.TopStart).nuvioTooltip(stringResource(Res.string.action_back)),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -326,6 +329,7 @@ private fun PersonDetailContent(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
                                 .verticalScroll(scrollState)
                                 .windowInsetsPadding(WindowInsets.statusBars)
                                 .padding(top = 48.dp),
@@ -444,6 +448,7 @@ private fun WidePersonDetailContent(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .nuvioDesktopDragScroll(contentScrollState, Orientation.Vertical)
                     .verticalScroll(contentScrollState)
                     .padding(start = 40.dp, bottom = 40.dp),
                 verticalArrangement = Arrangement.spacedBy(34.dp),
@@ -539,6 +544,7 @@ private fun PersonIdentitySidebar(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
                 .verticalScroll(scrollState)
                 .padding(
                     start = 40.dp,

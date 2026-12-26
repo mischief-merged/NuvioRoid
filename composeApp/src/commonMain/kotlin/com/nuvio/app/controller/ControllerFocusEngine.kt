@@ -33,23 +33,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.drawOutline
 import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -58,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.nuvio.app.controller.audio.ControllerSoundPlayer
 import com.nuvio.app.core.ui.LocalScreenActive
+import com.nuvio.app.core.ui.disarmKeyboardFocusOnPress
+import com.nuvio.app.core.ui.drawKeyboardFocusIndicator
 import com.nuvio.app.core.ui.nuvio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -65,11 +63,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+
+internal val LocalIsControllerNavigationActive = compositionLocalOf<Boolean?> { null }
+
+@Composable
+internal fun rememberIsControllerNavigationActive(): Boolean {
+    LocalIsControllerNavigationActive.current?.let { return it }
+    val active by ControllerManager.isNavigationActive.collectAsState()
+    return active
+}
 
 enum class ControllerFocusZone {
     Navigation,
@@ -93,8 +102,8 @@ internal class ControllerFocusNode(
     val id: String,
     var zone: ControllerFocusZone,
     var groupKey: String?,
-    var boundsInRoot: Rect = Rect.Zero,
-    var unclippedBoundsInRoot: Rect = Rect.Zero,
+    boundsInRoot: Rect = Rect.Zero,
+    unclippedBoundsInRoot: Rect = Rect.Zero,
     var enabled: Boolean = true,
     var isDefaultFocus: Boolean = false,
     var isTextInput: Boolean = false,
@@ -116,6 +125,29 @@ internal class ControllerFocusNode(
     var coroutineScope: CoroutineScope? = null,
     var modalOverlayToken: Any? = null,
 ) {
+    private var cachedBoundsInRoot: Rect = boundsInRoot
+    private var cachedUnclippedBoundsInRoot: Rect = unclippedBoundsInRoot
+    var layoutCoordinates: LayoutCoordinates? = null
+
+    var boundsInRoot: Rect
+        get() = layoutCoordinates?.takeIf { it.isAttached }?.let { coords ->
+            runCatching { coords.boundsInRoot() }.getOrNull()
+        } ?: cachedBoundsInRoot
+        set(value) {
+            cachedBoundsInRoot = value
+        }
+
+    var unclippedBoundsInRoot: Rect
+        get() = layoutCoordinates?.takeIf { it.isAttached }?.let { coords ->
+            runCatching {
+                val pos = coords.positionInRoot()
+                Rect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
+            }.getOrNull()
+        } ?: cachedUnclippedBoundsInRoot
+        set(value) {
+            cachedUnclippedBoundsInRoot = value
+        }
+
     val isVisibleAndValid: Boolean
         get() = enabled && (
             (boundsInRoot.height > 2f && (
@@ -299,6 +331,7 @@ object ControllerFocusEngine {
                 activeModalOverlays.add(entry)
             }
         }
+        com.nuvio.app.core.ui.DesktopMenuActions.spatialModalOpen = hasExplicitModalOverlay
         if (alreadyOnTop) return
 
         val rePromoted = rePromotedEntry
@@ -340,6 +373,7 @@ object ControllerFocusEngine {
                 remainingTop = activeModalOverlays.lastOrNull()
             }
         }
+        com.nuvio.app.core.ui.DesktopMenuActions.spatialModalOpen = hasExplicitModalOverlay
         if (!wasRemoved || !wasTop) return
 
         val current = _focusedNodeId.value?.let { nodes[it] }
@@ -420,11 +454,11 @@ object ControllerFocusEngine {
         _isTopBarVisibleByScroll.value = visible
     }
 
-    private val _hasInteractiveContent = MutableStateFlow(false)
-    val hasInteractiveContent: StateFlow<Boolean> = _hasInteractiveContent.asStateFlow()
+    val hasInteractiveContent: Boolean
+        get() = nodes.values.any { it.zone == ControllerFocusZone.Content && it.isVisibleAndValid }
 
-    private fun updateInteractiveContentStatus() {
-        _hasInteractiveContent.value = nodes.values.any { it.zone == ControllerFocusZone.Content && it.isVisibleAndValid }
+    // Cached because the overlay check is read from input threads, which must not walk the node map.
+    private fun updateVisibleOverlayNodeStatus() {
         hasVisibleOverlayNodes = nodes.values.any { it.zone == ControllerFocusZone.Overlay && it.isVisibleAndValid }
     }
 
@@ -649,7 +683,7 @@ object ControllerFocusEngine {
                         suppressVerticalScroll = true,
                         suppressHorizontalScroll = false,
                     )
-                    updateInteractiveContentStatus()
+                    updateVisibleOverlayNodeStatus()
                     return
                 } else {
                     _focusedNodeId.value = null
@@ -679,7 +713,7 @@ object ControllerFocusEngine {
                             }
                         }
                     }
-                    updateInteractiveContentStatus()
+                    updateVisibleOverlayNodeStatus()
                     return
                 }
             } else {
@@ -699,13 +733,14 @@ object ControllerFocusEngine {
                 _focusedNodeSnapshot.value = null
             }
         }
-        updateInteractiveContentStatus()
+        updateVisibleOverlayNodeStatus()
         ensureValidFocus()
     }
 
     internal fun upsertNode(node: ControllerFocusNode) {
         nodes[node.id] = node
-        updateInteractiveContentStatus()
+        updateVisibleOverlayNodeStatus()
+        if (!ControllerManager.isNavigationActive.value) return
         val currentId = _focusedNodeId.value
         val activeOverlayNodes = activeOverlayNodes()
         if (activeOverlayNodes.isNotEmpty()) {
@@ -788,7 +823,8 @@ object ControllerFocusEngine {
 
     internal fun removeNode(id: String) {
         val removed = nodes.remove(id)
-        updateInteractiveContentStatus()
+        updateVisibleOverlayNodeStatus()
+        if (!ControllerManager.isNavigationActive.value && _focusedNodeId.value != id) return
         if (_focusedNodeId.value == id) {
             _focusedNodeId.value = null
             _focusedNodeSnapshot.value = null
@@ -1450,7 +1486,7 @@ object ControllerFocusEngine {
             node.id.startsWith("home_hero_") ||
             node.id == "search_input_field" ||
             node.groupKey == "recent_searches" ||
-            node.groupKey == "discover_filters"
+            node.groupKey == com.nuvio.app.core.ui.TopOfPageFilterFocusGroup
         if (isTopOfPageNode) {
             _isTopBarVisibleByScroll.value = true
             activeVerticalScrollJob?.cancel()
@@ -2710,6 +2746,7 @@ fun RegisterControllerVerticalScroll(
     lazyGridState: LazyGridState? = null,
 ): Modifier {
     val isScreenActive = LocalScreenActive.current
+    val isControllerActive = rememberIsControllerNavigationActive()
     val scope = rememberCoroutineScope()
     var focusVisibilityJob by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(lazyListState, scrollState, lazyGridState, isScreenActive) {
@@ -2729,8 +2766,8 @@ fun RegisterControllerVerticalScroll(
             )
         }
     }
-    LaunchedEffect(lazyListState, scrollState, lazyGridState, isScreenActive) {
-        if (!isScreenActive) return@LaunchedEffect
+    LaunchedEffect(lazyListState, scrollState, lazyGridState, isScreenActive, isControllerActive) {
+        if (!isScreenActive || !isControllerActive) return@LaunchedEffect
         var lastIndex = lazyListState?.firstVisibleItemIndex ?: lazyGridState?.firstVisibleItemIndex ?: 0
         var lastOffset = lazyListState?.firstVisibleItemScrollOffset
             ?: lazyGridState?.firstVisibleItemScrollOffset
@@ -2825,35 +2862,12 @@ fun Modifier.controllerFocusable(
     }
     val effectiveSelectLabel = actionLabel ?: selectLabel
     val effectiveFocusScale = scaleOnFocus ?: focusScale
-    val isControllerActive by ControllerManager.isNavigationActive.collectAsState()
+    val isControllerActive = rememberIsControllerNavigationActive()
     val isScreenActive = LocalScreenActive.current
     val effectiveEnabled = enabled && isScreenActive
-    val focusedNodeId by ControllerFocusEngine.focusedNodeId.collectAsState()
-    val isFocused = effectiveEnabled && isControllerActive && focusedNodeId == effectiveId
 
     val effectiveZone = zone ?: ambientZone
     val effectiveGroupKey = groupKey ?: ambientGroupKey
-
-    val coroutineScope = rememberCoroutineScope()
-    val bringIntoViewRequester = remember { BringIntoViewRequester() }
-
-    LaunchedEffect(isFocused) {
-        if (isFocused) {
-            runCatching { bringIntoViewRequester.bringIntoView() }
-        }
-    }
-
-    val latestOnSelect by rememberUpdatedState(onSelect)
-    val latestOnSecondary by rememberUpdatedState(onSecondaryAction)
-    val latestOnTertiary by rememberUpdatedState(onTertiaryAction)
-    val latestOnFocused by rememberUpdatedState(onFocused)
-    val latestMoveUp by rememberUpdatedState(onMoveUp)
-    val latestMoveDown by rememberUpdatedState(onMoveDown)
-    val latestMoveLeft by rememberUpdatedState(onMoveLeft)
-    val latestMoveRight by rememberUpdatedState(onMoveRight)
-
-    var latestBounds by remember { mutableStateOf(Rect.Zero) }
-    var latestUnclippedBounds by remember { mutableStateOf(Rect.Zero) }
 
     val node = remember(effectiveId) {
         ControllerFocusNode(
@@ -2872,21 +2886,7 @@ fun Modifier.controllerFocusable(
     node.selectLabel = effectiveSelectLabel
     node.secondaryActionLabel = secondaryActionLabel
     node.tertiaryActionLabel = tertiaryActionLabel
-    node.onSelect = { latestOnSelect() }
-    node.onSecondaryAction = latestOnSecondary
-    node.onTertiaryAction = latestOnTertiary
-    node.onMoveUp = latestMoveUp
-    node.onMoveDown = latestMoveDown
-    node.onMoveLeft = latestMoveLeft
-    node.onMoveRight = latestMoveRight
     node.rowLazyListState = ambientRowState
-    node.coroutineScope = coroutineScope
-    node.onFocusedWithOption = { _ ->
-        latestOnFocused?.invoke()
-    }
-    node.onFocused = {
-        latestOnFocused?.invoke()
-    }
 
     DisposableEffect(effectiveId, effectiveEnabled) {
         if (effectiveEnabled) {
@@ -2895,7 +2895,67 @@ fun Modifier.controllerFocusable(
             ControllerFocusEngine.removeNode(effectiveId)
         }
         onDispose {
+            node.layoutCoordinates = null
             ControllerFocusEngine.removeNode(effectiveId)
+        }
+    }
+
+    // Fast path when no controller/keyboard navigation is active: skip coroutineScope,
+    // rememberUpdatedState wrappers, focus collectors, animations, graphicsLayer, and bounds checks.
+    if (!isControllerActive) {
+        node.onSelect = onSelect
+        node.onSecondaryAction = onSecondaryAction
+        node.onTertiaryAction = onTertiaryAction
+        node.onMoveUp = onMoveUp
+        node.onMoveDown = onMoveDown
+        node.onMoveLeft = onMoveLeft
+        node.onMoveRight = onMoveRight
+        node.onFocusedWithOption = onFocused?.let { cb -> { _ -> cb() } }
+        node.onFocused = onFocused
+        return@composed this.onGloballyPositioned { coordinates ->
+            node.layoutCoordinates = coordinates
+        }
+    }
+
+    val coroutineScope = rememberCoroutineScope()
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnSecondary by rememberUpdatedState(onSecondaryAction)
+    val latestOnTertiary by rememberUpdatedState(onTertiaryAction)
+    val latestOnFocused by rememberUpdatedState(onFocused)
+    val latestMoveUp by rememberUpdatedState(onMoveUp)
+    val latestMoveDown by rememberUpdatedState(onMoveDown)
+    val latestMoveLeft by rememberUpdatedState(onMoveLeft)
+    val latestMoveRight by rememberUpdatedState(onMoveRight)
+
+    node.onSelect = { latestOnSelect() }
+    node.onSecondaryAction = latestOnSecondary
+    node.onTertiaryAction = latestOnTertiary
+    node.onMoveUp = latestMoveUp
+    node.onMoveDown = latestMoveDown
+    node.onMoveLeft = latestMoveLeft
+    node.onMoveRight = latestMoveRight
+    node.coroutineScope = coroutineScope
+    node.onFocusedWithOption = { _ ->
+        latestOnFocused?.invoke()
+    }
+    node.onFocused = {
+        latestOnFocused?.invoke()
+    }
+
+    val isFocused by remember(effectiveId, effectiveEnabled) {
+        if (!effectiveEnabled) {
+            MutableStateFlow(false)
+        } else {
+            ControllerFocusEngine.focusedNodeId
+                .map { it == effectiveId }
+                .distinctUntilChanged()
+        }
+    }.collectAsState(initial = effectiveEnabled && ControllerFocusEngine.focusedNodeId.value == effectiveId)
+
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(isFocused) {
+        if (isFocused) {
+            runCatching { bringIntoViewRequester.bringIntoView() }
         }
     }
 
@@ -2915,9 +2975,19 @@ fun Modifier.controllerFocusable(
         }
     }
 
-    val focusedSnapshot by ControllerFocusEngine.focusedNodeSnapshot.collectAsState()
-    val isSiblingActiveInGroup = !isFocused && isControllerActive && effectiveGroupKey != null &&
-        focusedSnapshot?.groupKey == effectiveGroupKey
+    val isSiblingActiveInGroup by remember(effectiveGroupKey, isFocused) {
+        if (isFocused || effectiveGroupKey == null) {
+            MutableStateFlow(false)
+        } else {
+            ControllerFocusEngine.focusedNodeSnapshot
+                .map { it?.groupKey == effectiveGroupKey }
+                .distinctUntilChanged()
+        }
+    }.collectAsState(
+        initial = !isFocused &&
+            effectiveGroupKey != null &&
+            ControllerFocusEngine.focusedNodeSnapshot.value?.groupKey == effectiveGroupKey,
+    )
     val targetAlpha = if (isSiblingActiveInGroup) 0.82f else 1f
     val animatedAlpha by animateFloatAsState(
         targetValue = targetAlpha,
@@ -2940,21 +3010,10 @@ fun Modifier.controllerFocusable(
     this
         .bringIntoViewRequester(bringIntoViewRequester)
         .onGloballyPositioned { coordinates ->
-            val bounds = if (coordinates.isAttached) coordinates.boundsInRoot() else Rect.Zero
-            val unclippedBounds = if (coordinates.isAttached) {
-                val pos = coordinates.positionInRoot()
-                Rect(pos.x, pos.y, pos.x + coordinates.size.width, pos.y + coordinates.size.height)
-            } else {
-                Rect.Zero
-            }
-            if (bounds != latestBounds || unclippedBounds != latestUnclippedBounds) {
-                latestBounds = bounds
-                latestUnclippedBounds = unclippedBounds
-                node.boundsInRoot = bounds
-                node.unclippedBoundsInRoot = unclippedBounds
-                if (effectiveEnabled) {
-                    ControllerFocusEngine.upsertNode(node)
-                }
+            val wasUnplaced = node.layoutCoordinates == null
+            node.layoutCoordinates = coordinates
+            if (wasUnplaced && effectiveEnabled) {
+                ControllerFocusEngine.upsertNode(node)
             }
         }
         .zIndex(if (isFocused) 15f else 0f)
@@ -2967,6 +3026,7 @@ fun Modifier.controllerFocusable(
                 alpha = animatedAlpha
             }
         }
+        .disarmKeyboardFocusOnPress()
         .drawWithContent {
             drawContent()
             if (sheenProgress > 0.01f) {
@@ -2993,144 +3053,11 @@ fun Modifier.controllerFocusable(
                     )
                 }
             }
-            if (isFocused && !hideFocusRing) {
-                if (useHaloFocusRing) {
-                    // Play Button Halo / High-Contrast Focus Ring:
-                    // Rendered strictly OUTSIDE the button perimeter so it never encroaches into the white button fill or icon:
-                    // 1. Dark separation ring (1.5px solid #090A10) right at the button boundary
-                    // 2. Crisp white outline (1.5px solid #FFFFFF) offset outward by 1.5px
-                    // 3. Diffused outer white glow (rgba(255, 255, 255, 0.55)) fading outward
-                    // 4. Outer subtle drop shadow
-                    val sepStrokePx = 1.5f.dp.toPx()
-                    val whiteStrokePx = 1.5f.dp.toPx()
-                    val glowStrokePx = 3.5f.dp.toPx()
-                    val shadowStrokePx = 5.dp.toPx()
-
-                    val outlineOffsetPx = 1.5f.dp.toPx()
-                    val glowOffsetPx = 3.dp.toPx()
-                    val shadowOffsetPx = 5.5f.dp.toPx()
-
-                    if (shape != null) {
-                        // 1. Boundary separation ring
-                        drawOutline(
-                            outline = shape.createOutline(size, layoutDirection, this),
-                            color = Color(0xFF090A10),
-                            style = Stroke(width = sepStrokePx),
-                        )
-                        // 2. White outline offset outward
-                        translate(left = -outlineOffsetPx, top = -outlineOffsetPx) {
-                            val expandedSize = Size(size.width + outlineOffsetPx * 2, size.height + outlineOffsetPx * 2)
-                            drawOutline(
-                                outline = shape.createOutline(expandedSize, layoutDirection, this),
-                                color = Color.White,
-                                style = Stroke(width = whiteStrokePx),
-                            )
-                        }
-                        // 3. Diffused white glow
-                        translate(left = -glowOffsetPx, top = -glowOffsetPx) {
-                            val expandedSize = Size(size.width + glowOffsetPx * 2, size.height + glowOffsetPx * 2)
-                            drawOutline(
-                                outline = shape.createOutline(expandedSize, layoutDirection, this),
-                                color = Color.White.copy(alpha = 0.55f),
-                                style = Stroke(width = glowStrokePx),
-                            )
-                        }
-                        // 4. Subtle outer shadow
-                        translate(left = -shadowOffsetPx, top = -shadowOffsetPx) {
-                            val expandedSize = Size(size.width + shadowOffsetPx * 2, size.height + shadowOffsetPx * 2)
-                            drawOutline(
-                                outline = shape.createOutline(expandedSize, layoutDirection, this),
-                                color = Color.Black.copy(alpha = 0.50f),
-                                style = Stroke(width = shadowStrokePx),
-                            )
-                        }
-                    } else {
-                        val radiusPx = cornerRadius.toPx()
-                        // 1. Boundary separation ring
-                        drawRoundRect(
-                            color = Color(0xFF090A10),
-                            topLeft = Offset.Zero,
-                            size = size,
-                            cornerRadius = CornerRadius(radiusPx, radiusPx),
-                            style = Stroke(width = sepStrokePx),
-                        )
-                        // 2. White outline offset outward
-                        drawRoundRect(
-                            color = Color.White,
-                            topLeft = Offset(-outlineOffsetPx, -outlineOffsetPx),
-                            size = Size(size.width + outlineOffsetPx * 2, size.height + outlineOffsetPx * 2),
-                            cornerRadius = CornerRadius(radiusPx + outlineOffsetPx, radiusPx + outlineOffsetPx),
-                            style = Stroke(width = whiteStrokePx),
-                        )
-                        // 3. Diffused white glow
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = 0.55f),
-                            topLeft = Offset(-glowOffsetPx, -glowOffsetPx),
-                            size = Size(size.width + glowOffsetPx * 2, size.height + glowOffsetPx * 2),
-                            cornerRadius = CornerRadius(radiusPx + glowOffsetPx, radiusPx + glowOffsetPx),
-                            style = Stroke(width = glowStrokePx),
-                        )
-                        // 4. Subtle outer shadow
-                        drawRoundRect(
-                            color = Color.Black.copy(alpha = 0.50f),
-                            topLeft = Offset(-shadowOffsetPx, -shadowOffsetPx),
-                            size = Size(size.width + shadowOffsetPx * 2, size.height + shadowOffsetPx * 2),
-                            cornerRadius = CornerRadius(radiusPx + shadowOffsetPx, radiusPx + shadowOffsetPx),
-                            style = Stroke(width = shadowStrokePx),
-                        )
-                    }
-                } else {
-                    // Subtle Modern Focus Ring across all cards/elements:
-                    // 1. Subtle drop shadow
-                    // 2. Soft diffused white glow (rgba(255, 255, 255, 0.45))
-                    // 3. Sleek thinner 1.6dp white primary border
-                    val shadowStrokePx = 5.dp.toPx()
-                    val glowStrokePx = 3.5f.dp.toPx()
-                    val whiteBorderStrokePx = 1.6f.dp.toPx()
-
-                    if (shape != null) {
-                        val outline = shape.createOutline(size, layoutDirection, this)
-                        drawOutline(
-                            outline = outline,
-                            color = Color.Black.copy(alpha = 0.50f),
-                            style = Stroke(width = shadowStrokePx),
-                        )
-                        drawOutline(
-                            outline = outline,
-                            color = Color.White.copy(alpha = 0.45f),
-                            style = Stroke(width = glowStrokePx),
-                        )
-                        drawOutline(
-                            outline = outline,
-                            color = Color.White,
-                            style = Stroke(width = whiteBorderStrokePx),
-                        )
-                    } else {
-                        val radiusPx = cornerRadius.toPx()
-                        val cr = CornerRadius(radiusPx, radiusPx)
-                        drawRoundRect(
-                            color = Color.Black.copy(alpha = 0.50f),
-                            topLeft = Offset.Zero,
-                            size = size,
-                            cornerRadius = cr,
-                            style = Stroke(width = shadowStrokePx),
-                        )
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = 0.45f),
-                            topLeft = Offset.Zero,
-                            size = size,
-                            cornerRadius = cr,
-                            style = Stroke(width = glowStrokePx),
-                        )
-                        drawRoundRect(
-                            color = Color.White,
-                            topLeft = Offset.Zero,
-                            size = size,
-                            cornerRadius = cr,
-                            style = Stroke(width = whiteBorderStrokePx),
-                        )
-                    }
-                }
+            if (isFocused && !hideFocusRing && KeyboardFocus.armed) {
+                drawKeyboardFocusIndicator(
+                    shape ?: RoundedCornerShape(cornerRadius),
+                    3.dp,
+                )
             }
         }
 }
@@ -3140,9 +3067,14 @@ fun Modifier.controllerFocusable(
  */
 @Composable
 fun isControllerNodeFocused(id: String): Boolean {
-    val isControllerActive by ControllerManager.isNavigationActive.collectAsState()
-    val focusedNodeId by ControllerFocusEngine.focusedNodeId.collectAsState()
-    return isControllerActive && focusedNodeId == id
+    val isControllerActive = rememberIsControllerNavigationActive()
+    if (!isControllerActive) return false
+    val isFocused by remember(id) {
+        ControllerFocusEngine.focusedNodeId
+            .map { it == id }
+            .distinctUntilChanged()
+    }.collectAsState(initial = ControllerFocusEngine.focusedNodeId.value == id)
+    return isFocused
 }
 
 

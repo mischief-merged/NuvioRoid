@@ -55,6 +55,7 @@ internal fun formatBytes(bytes: Long): String {
         DecimalByteScale.Kilobytes -> localizedByteUnit("KB")
         DecimalByteScale.Megabytes -> localizedByteUnit("MB")
         DecimalByteScale.Gigabytes -> localizedByteUnit("GB")
+        DecimalByteScale.Terabytes -> localizedByteUnit("TB")
     }
     return "${size.amount} $unit"
 }

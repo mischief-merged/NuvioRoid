@@ -26,6 +26,7 @@ import com.nuvio.app.core.ui.DialogOption
 import com.nuvio.app.core.ui.DialogSurface
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 internal fun subtitleFontLabel(id: String, fonts: List<SubtitleFont>? = null): String = when (id) {
@@ -70,7 +71,7 @@ internal fun SubtitleFontPicker(selectedId: String, onSelect: (String) -> Unit, 
                         modifier = Modifier.weight(1f),
                         leading = { Text("Aa", fontFamily = rememberSubtitleFontFamily(font.id)) },
                     )
-                    IconButton(onClick = {
+                    IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.subtitle_font_remove, font.name)), onClick = {
                         SubtitleFonts.remove(font.id)
                         fonts = SubtitleFonts.installed()
                         if (selectedId == font.id) onSelect("default")

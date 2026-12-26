@@ -97,7 +97,7 @@ internal fun DownloadThumbnail(
 }
 
 @Composable
-private fun rememberLibraryPosterPattern(): String {
+internal fun rememberLibraryPosterPattern(): String {
     CustomPosterUrlRepository.ensureLoaded()
     val pattern by CustomPosterUrlRepository.pattern.collectAsStateWithLifecycle()
     val screens by CustomPosterUrlRepository.enabledScreens.collectAsStateWithLifecycle()

@@ -7,11 +7,15 @@ import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerPlayMethod
+import com.nuvio.app.features.servers.ServerPlaybackEvent
+import com.nuvio.app.features.servers.ServerPlaybackEventType
 import com.nuvio.app.features.servers.ServerPlaybackRequest
 import com.nuvio.app.features.servers.ServerPlaybackTarget
 import com.nuvio.app.features.servers.ServerPlayerCapabilities
 import com.nuvio.app.features.servers.ServerSession
 import com.nuvio.app.features.servers.readableTranscodeReason
+import io.ktor.http.HttpMethod
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -204,5 +208,54 @@ class MediaBrowserPlaybackTest {
             deviceId = "d1",
         )
         assertEquals(listOf("spa"), playback.subtitles.map { it.language })
+    }
+
+    private val directSource = """{"Id": "ms1", "SupportsDirectPlay": true}"""
+    private val transcodeSource =
+        """{"Id": "ms1", "SupportsDirectPlay": false, "TranscodingUrl": "/videos/item1/master.m3u8?MediaSourceId=ms1"}"""
+    private val neverPlayedStop = ServerPlaybackEvent(ServerPlaybackEventType.STOP, positionMs = 0L, isPaused = true, played = false)
+
+    @Test
+    fun aDirectPlayThatNeverPlayedSendsNoStopReport() = runTest {
+        val http = TestHttp { "" }
+        val provider = JellyfinProvider(http.client)
+        val playback = provider.playbackSession(session, request, info(directSource), deviceId = "d1")
+
+        provider.report(session, playback, neverPlayedStop)
+
+        assertTrue(http.requests.isEmpty(), "a stop report at zero clears the saved resume point")
+    }
+
+    @Test
+    fun aConversionThatNeverPlayedIsEndedWithoutAStopReport() = runTest {
+        val http = TestHttp { "" }
+        val provider = JellyfinProvider(http.client)
+        val playback = provider.playbackSession(
+            session,
+            request.copy(capabilities = ServerPlayerCapabilities(directPlayAll = false, allowDirectPlay = false)),
+            info(transcodeSource),
+            deviceId = "d1",
+        )
+
+        provider.report(session, playback, neverPlayedStop)
+
+        val sent = http.requests.single()
+        assertEquals(HttpMethod.Delete, sent.method)
+        assertTrue(sent.url.encodedPath.endsWith("/Videos/ActiveEncodings"))
+        assertEquals("ps1", sent.url.parameters["playSessionId"])
+        assertTrue(!sent.url.parameters["deviceId"].isNullOrBlank())
+    }
+
+    @Test
+    fun aPlayedSessionStillSendsItsStopReport() = runTest {
+        val http = TestHttp { "" }
+        val provider = JellyfinProvider(http.client)
+        val playback = provider.playbackSession(session, request, info(directSource), deviceId = "d1")
+
+        provider.report(session, playback, ServerPlaybackEvent(ServerPlaybackEventType.STOP, positionMs = 90_000L, isPaused = true))
+
+        val sent = http.requests.single()
+        assertTrue(sent.url.encodedPath.endsWith("/Sessions/Playing/Stopped"))
+        assertTrue(sent.text.contains("900000000"))
     }
 }

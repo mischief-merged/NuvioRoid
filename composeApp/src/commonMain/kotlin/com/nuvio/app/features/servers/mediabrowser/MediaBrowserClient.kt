@@ -150,4 +150,16 @@ internal fun normalizeServerAddress(input: String, apiPath: String = ""): String
     }.buildString().trimEnd('/')
 }
 
+/**
+ * Whether a redirect leads to the same server, so it can be followed without asking: the host is
+ * the same, and either the scheme and port are unchanged or the redirect moves to HTTPS.
+ */
+internal fun redirectStaysOnServer(from: String, to: String): Boolean {
+    val origin = runCatching { Url(from) }.getOrNull() ?: return false
+    val target = runCatching { Url(to) }.getOrNull() ?: return false
+    if (!origin.host.equals(target.host, ignoreCase = true)) return false
+    if (origin.protocol == target.protocol) return origin.port == target.port
+    return target.protocol == URLProtocol.HTTPS
+}
+
 private fun String.headerValue(): String = filter { it != '"' && it != '\r' && it != '\n' }

@@ -267,6 +267,8 @@ data class DownloadsUiState(
     val checkingIds: Set<String> = emptySet(),
     /** Files in download folders that could not be matched confidently during a scan. */
     val unrecognisedFiles: List<UnrecognisedFile> = emptyList(),
+    /** Published with the list, so background readers cannot attribute an old list to a new profile. */
+    val profileId: Int? = null,
 ) {
     /** What is not downloaded: running, paused, failed, and finished files that are not the video. */
     val activeItems: List<DownloadItem>

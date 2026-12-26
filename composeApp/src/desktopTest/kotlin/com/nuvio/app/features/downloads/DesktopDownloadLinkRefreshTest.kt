@@ -144,7 +144,14 @@ class DesktopDownloadLinkRefreshTest : com.nuvio.app.core.network.TrustedLocalSe
                 done.countDown()
             },
         )
-        assertTrue(done.await(20, TimeUnit.SECONDS), "Download timed out")
+        if (!done.await(20, TimeUnit.SECONDS)) {
+            // Say where the download and the test server were stuck, so a rare timeout can be explained.
+            val stuck = Thread.getAllStackTraces().entries
+                .filter { (_, frames) -> frames.any { it.className.startsWith("com.nuvio.app.features.downloads") || it.className.startsWith("sun.net.httpserver") } }
+                .filter { (thread, _) -> thread !== Thread.currentThread() }
+                .joinToString("\n\n") { (thread, frames) -> "${thread.name} (${thread.state})\n" + frames.take(25).joinToString("\n") { "    at $it" } }
+            throw AssertionError("Download timed out. Threads in the downloader or the test server:\n$stuck")
+        }
         awaitWriterExit(request.item.id)
         return DownloadOutcome(successUri, successTotal, failure, paused)
     }
@@ -1472,10 +1479,10 @@ class DesktopDownloadLinkRefreshTest : com.nuvio.app.core.network.TrustedLocalSe
             totalBytes = payload.size.toLong(),
             supersededPartials = listOf(kept),
         )
-        var stored = DownloadsCodec.encode(listOf(item), null)
+        val stored = AtomicReference(DownloadsCodec.encode(listOf(item), null))
         DownloadsRepository.backend = object : DownloadsBackend {
-            override fun loadPayload() = stored
-            override fun savePayload(payload: String) { stored = payload }
+            override fun loadPayload() = stored.get()
+            override fun savePayload(payload: String) { stored.set(payload) }
             override fun restoreItem(item: DownloadItem) = item
             override fun start(
                 request: DownloadPlatformRequest,
@@ -1493,14 +1500,10 @@ class DesktopDownloadLinkRefreshTest : com.nuvio.app.core.network.TrustedLocalSe
 
         DownloadsRepository.ensureLoaded()
         assertTrue(retiredLatch.await(15, TimeUnit.SECONDS), "Leftover superseded partial was not retired on load")
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (System.currentTimeMillis() < deadline &&
-            DownloadsRepository.uiState.value.items.single().supersededPartials.isNotEmpty()
-        ) {
-            Thread.sleep(10)
-        }
+        // The list on screen changes before the record is saved, so wait for both.
+        awaitShownAndSaved(stored) { it.supersededPartials.isEmpty() }
         val finalItem = DownloadsRepository.uiState.value.items.single()
-        val savedItem = DownloadsCodec.decode(stored)!!.items.single()
+        val savedItem = DownloadsCodec.decode(stored.get())!!.items.single()
         assertFalse(Files.exists(original))
         assertTrue(original in trashedPaths)
         assertTrue(finalItem.supersededPartials.isEmpty())
@@ -1541,10 +1544,10 @@ class DesktopDownloadLinkRefreshTest : com.nuvio.app.core.network.TrustedLocalSe
             awaitingCheck = true,
             publishedFileKey = publishedKey,
         )
-        var stored = DownloadsCodec.encode(listOf(item), null)
+        val stored = AtomicReference(DownloadsCodec.encode(listOf(item), null))
         DownloadsRepository.backend = object : DownloadsBackend {
-            override fun loadPayload() = stored
-            override fun savePayload(payload: String) { stored = payload }
+            override fun loadPayload() = stored.get()
+            override fun savePayload(payload: String) { stored.set(payload) }
             override fun restoreItem(item: DownloadItem) = item
             override fun start(
                 request: DownloadPlatformRequest,
@@ -1571,14 +1574,10 @@ class DesktopDownloadLinkRefreshTest : com.nuvio.app.core.network.TrustedLocalSe
         if (accept) {
             awaitStatus(item.videoId, DownloadStatus.Completed)
             assertTrue(retiredLatch.await(15, TimeUnit.SECONDS), "Superseded partial was not retired after restart recovery")
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < deadline &&
-                DownloadsRepository.uiState.value.items.single().supersededPartials.isNotEmpty()
-            ) {
-                Thread.sleep(10)
-            }
+            // The list on screen changes before the record is saved, so wait for both.
+            awaitShownAndSaved(stored) { it.supersededPartials.isEmpty() }
             val finalItem = DownloadsRepository.uiState.value.items.single()
-            val savedItem = DownloadsCodec.decode(stored)!!.items.single()
+            val savedItem = DownloadsCodec.decode(stored.get())!!.items.single()
             assertFalse(Files.exists(original))
             assertTrue(original in trashedPaths)
             assertTrue(finalItem.supersededPartials.isEmpty())
@@ -1586,8 +1585,11 @@ class DesktopDownloadLinkRefreshTest : com.nuvio.app.core.network.TrustedLocalSe
             assertTrue(Files.exists(published))
         } else {
             awaitStatus(item.videoId, DownloadStatus.Failed)
+            // Failed shows first, while the record still holds the file. The file moves to the
+            // Trash next, and only then does the record let go of it.
+            awaitShownAndSaved(stored) { !it.awaitingCheck && it.localFileUri == null }
             val finalItem = DownloadsRepository.uiState.value.items.single()
-            val savedItem = DownloadsCodec.decode(stored)!!.items.single()
+            val savedItem = DownloadsCodec.decode(stored.get())!!.items.single()
             assertFalse(Files.exists(published))
             assertTrue(published in trashedPaths)
             assertTrue(Files.exists(original))
@@ -1595,6 +1597,17 @@ class DesktopDownloadLinkRefreshTest : com.nuvio.app.core.network.TrustedLocalSe
             assertEquals(listOf(kept), finalItem.supersededPartials)
             assertEquals(listOf(kept), savedItem.supersededPartials)
         }
+    }
+
+    private fun awaitShownAndSaved(stored: AtomicReference<String>, timeoutMs: Long = 15_000L, settled: (DownloadItem) -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val shown = DownloadsRepository.uiState.value.items.singleOrNull()
+            val saved = DownloadsCodec.decode(stored.get())?.items?.singleOrNull()
+            if (shown != null && saved != null && settled(shown) && settled(saved)) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("Timed out waiting for the shown and saved record to settle")
     }
 
     private fun awaitStatus(key: String, target: DownloadStatus, matchLogicalKey: Boolean = false) {

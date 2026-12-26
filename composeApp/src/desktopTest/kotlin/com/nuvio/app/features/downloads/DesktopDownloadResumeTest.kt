@@ -395,6 +395,127 @@ class DesktopDownloadResumeTest : com.nuvio.app.core.network.TrustedLocalServerT
         assertEquals(false, outcome.digestVerified)
     }
 
+    @Test
+    fun resumesOnlyWhenTheResponseStartsAtTheRequestedByte() {
+        val payload = "complete video".encodeToByteArray()
+        val rangeHeaders = mutableListOf<String?>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/video.mkv") { exchange ->
+            val range = exchange.requestHeaders.getFirst("Range")
+            synchronized(rangeHeaders) { rangeHeaders += range }
+            if (range != null) {
+                exchange.responseHeaders.add("Content-Range", "bytes 0-${payload.size - 1}/${payload.size}")
+            }
+            exchange.sendResponseHeaders(if (range != null) 206 else 200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+
+        val fileName = "nuvio-range-test-${System.nanoTime()}.mkv"
+        val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile().apply { mkdirs() }
+        val partial = File(downloadsDir, "$fileName.part")
+        val completed = CountDownLatch(1)
+        var successUri: String? = null
+        var failureMessage: String? = null
+
+        try {
+            partial.writeBytes(payload.copyOfRange(0, 4))
+            // The download created this partial file in an earlier run and recorded its identity then.
+            val partialKey = DownloadMover.identityOf(partial.toPath())
+            DownloadsPlatformDownloader.start(
+                request = DownloadPlatformRequest(
+                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName).copy(partialFileKey = partialKey),
+                ),
+                onProgress = { _, _ -> },
+                onSuccess = { uri, _ ->
+                    successUri = uri
+                    completed.countDown()
+                },
+                onFailure = { message ->
+                    failureMessage = message
+                    completed.countDown()
+                },
+                onPaused = { completed.countDown() },
+            )
+
+            assertTrue(completed.await(60, TimeUnit.SECONDS), "download did not finish")
+            assertNull(failureMessage)
+            // The answer started at byte 0, not byte 4: the partial is not joined, and a whole new body is fetched.
+            assertContentEquals(payload, File(URI(successUri!!)).readBytes())
+            synchronized(rangeHeaders) { assertEquals(listOf("bytes=4-", null), rangeHeaders) }
+        } finally {
+            server.stop(0)
+            val stem = fileName.substringBeforeLast('.')
+            downloadsDir.listFiles()?.filter { it.name.startsWith(stem) }?.forEach { it.delete() }
+        }
+    }
+
+    @Test
+    fun completeZeroBasedPartialResponseCanSatisfyAFullRequest() =
+        downloadFromZeroBasedPartialResponse(firstResponseLimit = Int.MAX_VALUE)
+
+    @Test
+    fun shortZeroBasedPartialResponseResumesAtTheNextByte() =
+        downloadFromZeroBasedPartialResponse(firstResponseLimit = 4)
+
+    private fun downloadFromZeroBasedPartialResponse(firstResponseLimit: Int) {
+        val payload = "complete video".encodeToByteArray()
+        val firstResponseEnd = minOf(firstResponseLimit, payload.size)
+        val requestedRanges = mutableListOf<String?>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/video.mkv") { exchange ->
+            val range = exchange.requestHeaders.getFirst("Range")
+            synchronized(requestedRanges) { requestedRanges += range }
+            val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+            val end = if (range == null) firstResponseEnd else payload.size
+            val body = payload.copyOfRange(start, end)
+            exchange.responseHeaders.add("Content-Range", "bytes $start-${end - 1}/${payload.size}")
+            exchange.sendResponseHeaders(206, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+
+        val fileName = "nuvio-full-range-test-${System.nanoTime()}.mkv"
+        val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile().also { it.mkdirs() }
+        val completed = CountDownLatch(1)
+        var successUri: String? = null
+        var failureMessage: String? = null
+        val waitBeforeRetry = DownloadsPlatformDownloader.waitBeforeRetry
+        DownloadsPlatformDownloader.waitBeforeRetry = {}
+        try {
+            DownloadsPlatformDownloader.start(
+                request = DownloadPlatformRequest(
+                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                ),
+                onProgress = { _, _ -> },
+                onSuccess = { uri, _ ->
+                    successUri = uri
+                    completed.countDown()
+                },
+                onFailure = { message ->
+                    failureMessage = message
+                    completed.countDown()
+                },
+                onPaused = { completed.countDown() },
+            )
+
+            assertTrue(completed.await(60, TimeUnit.SECONDS), "download did not finish")
+            assertNull(failureMessage)
+            assertContentEquals(payload, File(URI(successUri!!)).readBytes())
+            val expectedRanges: List<String?> = if (firstResponseEnd == payload.size) {
+                listOf(null)
+            } else {
+                listOf(null, "bytes=$firstResponseEnd-")
+            }
+            synchronized(requestedRanges) { assertEquals(expectedRanges, requestedRanges) }
+        } finally {
+            DownloadsPlatformDownloader.waitBeforeRetry = waitBeforeRetry
+            server.stop(0)
+            val stem = fileName.substringBeforeLast('.')
+            downloadsDir.listFiles()?.filter { it.name.startsWith(stem) }?.forEach { it.delete() }
+        }
+    }
+
     private fun testItem(sourceUrl: String, fileName: String) = DownloadItem(
         id = "resume-test",
         contentType = "movie",

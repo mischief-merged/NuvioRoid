@@ -14,6 +14,11 @@ interface PlayerEngineController {
         return true
     }
     fun seekBy(offsetMs: Long)
+    val confirmsCaptionReplaySeeks: Boolean get() = false
+    /** Requires request acknowledgements and working subtitle visibility restoration. */
+    val supportsCaptionReplay: Boolean get() = confirmsCaptionReplaySeeks
+    fun seekToForCaptionReplay(positionMs: Long, requestId: Long) { seekTo(positionMs) }
+    fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) { seekBy(offsetMs) }
     fun retry()
     fun setPlaybackSpeed(speed: Float)
     fun setMuted(muted: Boolean) {}
@@ -30,6 +35,13 @@ interface PlayerEngineController {
     fun selectAudioTrack(index: Int)
     fun selectSubtitleTrack(index: Int)
     fun setSubtitleUri(url: String)
+    /** Temporary selection must leave the person's pending subtitle load and sync running. */
+    fun selectSubtitleTrackForCaptionReplay(index: Int) { selectSubtitleTrack(index) }
+    /** True once the engine has processed the latest temporary or restored selection. */
+    val captionReplaySubtitleSelectionConfirmed: Boolean get() = true
+    /** Restores that same choice without treating it as a new manual selection. */
+    fun restoreSubtitleUriAfterCaptionReplay(url: String) { setSubtitleUri(url) }
+    fun externalSubtitleAttachment(): PlayerSubtitleAttachment? = null
     fun clearExternalSubtitle()
     fun clearExternalSubtitleAndSelect(trackIndex: Int)
     fun setOnExternalSubtitleLoadFailed(listener: ((String) -> Unit)?) {}
@@ -58,6 +70,10 @@ interface PlayerEngineController {
     fun isCenterMixActive(): Boolean = false
     /** Center channel level in the downmix, from [CENTER_MIX_LEVEL_MIN_DB] to [CENTER_MIX_LEVEL_MAX_DB]. */
     fun setCenterMixLevelDb(db: Int) {}
+    /** Whether [setNightMode] has an effect; the player hides the night mode control otherwise. */
+    val supportsNightMode: Boolean get() = false
+    /** Lifts dialogue and quiet sounds by the [mode]'s level; [NightMode.OFF] leaves the audio as mixed. */
+    fun setNightMode(mode: NightMode) {}
     fun configureIosVideoOutput(settings: PlayerSettingsUiState) {}
     fun updateNowPlayingMetadata(info: PlayerNowPlayingInfo) {}
     fun clearNowPlayingInfo() {}
@@ -74,6 +90,9 @@ interface PlayerEngineController {
     /** The loaded file's chapters, unsorted; empty when the engine cannot read them. */
     suspend fun getChapters(): List<PlayerChapter> = emptyList()
 }
+
+/** The address actually being attached, including a local file with adjusted timing. */
+data class PlayerSubtitleAttachment(val url: String, val loadedTrackIndex: Int = -1)
 
 enum class PlayerControlsAction {
     ToggleChrome,
@@ -102,6 +121,7 @@ enum class PlayerControlsAction {
     VideoSettings,
     DoubleTapSeekBack,
     DoubleTapSeekForward,
+    ReplayWithCaptions,
 }
 
 data class PlayerControlSubtitleFont(
@@ -126,6 +146,36 @@ data class PlayerControlInfoSection(
     val subtitle: String? = null,
     val description: String? = null,
     val items: List<PlayerControlInfoItem> = emptyList(),
+)
+
+data class PlayerControlSubtitleDisplay(val visible: Boolean = true, val menuReadyToken: Long = 0)
+
+/**
+ * The colours the player controls are drawn with. Kept apart from [PlayerControlsState] because a
+ * JVM constructor takes at most 255 argument slots, and the state alone is close to that.
+ */
+data class PlayerControlsTheme(
+    val themeAccentColor: String = "#2f6fed",
+    val themeAccentGradientColors: List<String> = emptyList(),
+    val themeAccentStrongColor: String = "#3c7bff",
+    val themeOnAccentColor: String = "#ffffff",
+    val themeFocusColor: String = "#9ecaff",
+    val themeSelectedSurfaceColor: String = "#26384f",
+    val themeSelectedSurfaceHoverColor: String = "#2d4565",
+    val themeSelectedRingColor: String = "rgba(47, 111, 237, .35)",
+    val themeTimelineFillColor: String = "#ffffff",
+    val themeTimelineTrackColor: String = "rgba(255, 255, 255, .3)",
+    val themeBufferingColor: String = "#ffffff",
+    val themeBufferingTrackColor: String = "rgba(255, 255, 255, .35)",
+    val themeControlForegroundColor: String = "#ffffff",
+    val themeSurfaceElevatedColor: String = "#16171d",
+    val themeSurfaceCardColor: String = "rgba(255, 255, 255, .08)",
+    val themeSurfacePopoverColor: String = "rgba(255, 255, 255, .08)",
+    val themeTextPrimaryColor: String = "#ffffff",
+    val themeTextSecondaryColor: String = "rgba(255, 255, 255, .72)",
+    val themeTextMutedColor: String = "rgba(255, 255, 255, .60)",
+    val themeBorderDefaultColor: String = "rgba(255, 255, 255, .12)",
+    val themeDangerColor: String = "#e5484d",
 )
 
 data class PlayerControlsState(
@@ -156,6 +206,10 @@ data class PlayerControlsState(
     val minimizeLabel: String = "",
     val isInMiniPlayer: Boolean = false,
     val mutedLabel: String = "",
+    val muteLabel: String = "Mute",
+    val unmuteLabel: String = "Unmute",
+    val showRemainingTimeLabel: String = "Show remaining time",
+    val showElapsedTimeLabel: String = "Show elapsed time",
     val volumeLevelLabelFormat: String = "",
     val lockLabel: String = "Lock player controls",
     val unlockLabel: String = "Unlock player controls",
@@ -201,9 +255,10 @@ data class PlayerControlsState(
     val subtitleBuiltInTabLabel: String = "Built-in",
     val subtitleAddonsTabLabel: String = "Addons",
     val subtitleStyleTabLabel: String = "Style",
+    val customSubtitleStyleLabel: String = "Customize ASS/SSA styling",
     val forcedLabel: String = "Forced",
     val noneLabel: String = "None",
-    val fetchSubtitlesLabel: String = "Tap to fetch subtitles",
+    val noSubtitlesLabel: String = "No subtitles found",
     val subtitleDelayLabel: String = "Subtitle Delay",
     val resetLabel: String = "Reset",
     val autoSyncLabel: String = "Auto Sync",
@@ -235,27 +290,7 @@ data class PlayerControlsState(
     val resetDefaultsLabel: String = "Reset Defaults",
     val onLabel: String = "On",
     val offLabel: String = "Off",
-    val themeAccentColor: String = "#2f6fed",
-    val themeAccentGradientColors: List<String> = emptyList(),
-    val themeAccentStrongColor: String = "#3c7bff",
-    val themeOnAccentColor: String = "#ffffff",
-    val themeFocusColor: String = "#9ecaff",
-    val themeSelectedSurfaceColor: String = "#26384f",
-    val themeSelectedSurfaceHoverColor: String = "#2d4565",
-    val themeSelectedRingColor: String = "rgba(47, 111, 237, .35)",
-    val themeTimelineFillColor: String = "#ffffff",
-    val themeTimelineTrackColor: String = "rgba(255, 255, 255, .3)",
-    val themeBufferingColor: String = "#ffffff",
-    val themeBufferingTrackColor: String = "rgba(255, 255, 255, .35)",
-    val themeControlForegroundColor: String = "#ffffff",
-    val themeSurfaceElevatedColor: String = "#16171d",
-    val themeSurfaceCardColor: String = "rgba(255, 255, 255, .08)",
-    val themeSurfacePopoverColor: String = "rgba(255, 255, 255, .08)",
-    val themeTextPrimaryColor: String = "#ffffff",
-    val themeTextSecondaryColor: String = "rgba(255, 255, 255, .72)",
-    val themeTextMutedColor: String = "rgba(255, 255, 255, .60)",
-    val themeBorderDefaultColor: String = "rgba(255, 255, 255, .12)",
-    val themeDangerColor: String = "#e5484d",
+    val theme: PlayerControlsTheme = PlayerControlsTheme(),
     val isPlaying: Boolean = false,
     val isLoading: Boolean = false,
     val isLocked: Boolean = false,
@@ -282,6 +317,7 @@ data class PlayerControlsState(
     val nextEpisodeStatus: String = "",
     val nextEpisodeActionLabel: String = "Play",
     val nextEpisodePlayable: Boolean = false,
+    val nextEpisodeExitLabel: String = "",
     val showSubmitIntro: Boolean = false,
     val showVideoSettings: Boolean = false,
     val showSources: Boolean = false,
@@ -316,6 +352,8 @@ data class PlayerControlsState(
     val isLoadingAddonSubtitles: Boolean = false,
     val selectedAddonSubtitleId: String = "",
     val useCustomSubtitles: Boolean = false,
+    val showCustomSubtitleStyleToggle: Boolean = false,
+    val customSubtitleStylingEnabled: Boolean = false,
     val subtitleStyle: SubtitleStyleState = SubtitleStyleState.DEFAULT,
     val subtitleDelayMs: Int = 0,
     val hasSelectedAddonSubtitle: Boolean = false,
@@ -338,6 +376,9 @@ data class PlayerControlsState(
     val chaptersPanelTitle: String = "Chapters",
     val chapterRemainingTemplate: String = "{time} left",
     val autoSyncedLabel: String = "Auto synced",
+    val subtitleSyncState: String = "",
+    val subtitleSyncStateLabel: String = "",
+    val subtitleSyncStatusTitle: String = "Auto sync status",
     val streamInfoLabel: String = "Stream info",
     val streamInfoSections: List<PlayerControlInfoSection> = emptyList(),
     val sleepTimerLabel: String = "Sleep timer",
@@ -360,7 +401,14 @@ data class PlayerControlsState(
     val shortcutsGroupPlaybackLabel: String = "Playback",
     val shortcutsGroupNavigationLabel: String = "Navigation",
     val shortcutsItems: List<PlayerControlShortcutItem> = emptyList(),
-)
+    val seekBackLabel: String = "Seek backward 10 seconds",
+    val replayCaptionsLabel: String = "Replay with captions",
+    val canReplayCaptions: Boolean = false,
+    val subtitleDisplay: PlayerControlSubtitleDisplay = PlayerControlSubtitleDisplay(),
+) {
+    val subtitlesVisible: Boolean get() = subtitleDisplay.visible
+    val subtitleMenuReadyToken: Long get() = subtitleDisplay.menuReadyToken
+}
 
 data class PlayerControlShortcutItem(
     val keys: String = "",
@@ -446,6 +494,7 @@ data class PlayerControlSubtitleOptionItem(
     val sourceLabel: String = "",
     val title: String = "",
     val metadata: String = "",
+    val formatBadge: String = "",
     val isSelected: Boolean = false,
     val isAutoSynced: Boolean = false,
 )
@@ -494,6 +543,8 @@ expect fun PlatformPlayerSurface(
     sourceAudioUrl: String? = null,
     sourceHeaders: Map<String, String> = emptyMap(),
     sourceResponseHeaders: Map<String, String> = emptyMap(),
+    // ClearKey DRM pairs (`kid:key,kid:key`, hex) of the stream, or null.
+    clearKeys: String? = null,
     externalSubtitles: List<com.nuvio.app.features.streams.StreamSubtitle> = emptyList(),
     streamType: String? = null,
     useYoutubeChunkedPlayback: Boolean = false,

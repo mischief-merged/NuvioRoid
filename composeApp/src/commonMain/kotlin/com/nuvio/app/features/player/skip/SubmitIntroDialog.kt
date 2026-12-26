@@ -64,6 +64,8 @@ import nuvio.composeapp.generated.resources.submit_intro_start_time_label
 import nuvio.composeapp.generated.resources.submit_intro_title
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.floor
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,7 +109,7 @@ fun SubmitIntroDialog(
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.action_close)), onClick = onDismiss) {
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = stringResource(Res.string.action_close),
@@ -311,7 +313,7 @@ private fun TimeInputRow(
                     onValueChange = onValueChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp).nuvioFocusBorder(RoundedCornerShape(12.dp)),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),

@@ -24,8 +24,11 @@ import com.nuvio.app.features.player.PlayerControlsAction
 import com.nuvio.app.features.player.PlayerControlsState
 import com.nuvio.app.features.player.PlayerChapter
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.MpvErrorLog
 import com.nuvio.app.features.player.PlayerEngineController
+import com.nuvio.app.features.player.PlayerSubtitleAttachment
 import com.nuvio.app.features.player.PlayerMediaInfo
+import com.nuvio.app.features.player.mpvHttpStatusCode
 import com.nuvio.app.features.player.mpvMediaInfo
 import com.nuvio.app.features.player.PlayerNowPlayingInfo
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
@@ -43,6 +46,7 @@ import com.nuvio.app.features.player.SubtitleStyleState
 import com.nuvio.app.features.player.SubtitleTrack
 import com.nuvio.app.features.player.inferForcedSubtitleTrack
 import com.nuvio.app.features.player.isLocalSubtitleUri
+import com.nuvio.app.features.player.subtitleFormatBadgeForCodec
 import com.nuvio.app.features.player.toStorageHexString
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -94,6 +98,7 @@ internal typealias NativePlayerCreate = (
     Long,
     String,
     Array<String>,
+    String,
     Boolean,
     Long,
     String,
@@ -252,6 +257,8 @@ internal class NativePlayerController(
     @Volatile
     private var pendingSource: PendingSource? = null
     @Volatile
+    private var fallbackUserAgentHostToRemember: String? = null
+    @Volatile
     private var releaseRequested: Boolean = false
     val isReleasing: Boolean
         get() = releaseRequested
@@ -290,6 +297,9 @@ internal class NativePlayerController(
     private var lastKnownVideoSize: IntSize = IntSize.Zero
     private class VideoSizeRead(val handle: Long, val done: CountDownLatch = CountDownLatch(1))
     private var videoSizeRead: VideoSizeRead? = null
+    private var videoSizeReadHandle = 0L
+    private var lastVideoSizeReadNs = 0L
+    private var lastSnapshotIncludedVideoSize = false
     private class NativeUse { var count = 0; val idle = CountDownLatch(1) }
     private val nativeUses = mutableMapOf<Long, NativeUse>()
     @Volatile
@@ -305,9 +315,13 @@ internal class NativePlayerController(
     private var onExternalSubtitleLoadFailed: ((String) -> Unit)? = null
     private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val subtitleRequestGeneration = AtomicLong(0L)
+    private val subtitleSelectionRequest = AtomicLong(0L)
+    private val confirmedSubtitleSelection = AtomicLong(0L)
     private val subtitleAppearanceGeneration = AtomicLong(0L)
     @Volatile
     private var activeSubtitleJob: Job? = null
+    @Volatile
+    private var activeSubtitleUrl: String? = null
     @Volatile
     private var startupConfiguredForSource: String? = null
     @Volatile
@@ -316,19 +330,43 @@ internal class NativePlayerController(
     private var startupSelectedLocalPath: String? = null
     @Volatile
     private var startupSelectedOriginalUrl: String? = null
-    private fun eventSink(pending: PendingSource, token: Any) = NativePlayerEventSink { type, value ->
-        if (type == "stateSynchronized") {
-            val current = synchronized(lifecycleLock) {
-                !releaseRequested && pendingSource === pending && activeEventToken === token
+    private fun isCurrentEvent(pending: PendingSource, token: Any): Boolean = synchronized(lifecycleLock) {
+        !releaseRequested && pendingSource === pending && activeEventToken === token
+    }
+
+    private fun eventSink(pending: PendingSource, token: Any): NativePlayerEventSink {
+        val errorLog = MpvErrorLog()
+        return object : NativePlayerEventSink {
+            override fun onPlayerEvent(type: String, value: Double) {
+                if (type == "stateSynchronized" || type == "playbackSampleChanged") {
+                    if (isCurrentEvent(pending, token)) _manualRefreshTick.update { it + 1L }
+                    return
+                }
+                if (type == "mpvEndFileError") {
+                    if (!isCurrentEvent(pending, token)) return
+                    val logLine = errorLog.logLine()
+                    val errorMessage = mpvEndFileErrorMessage(value.toInt(), logLine)
+                    log.w {
+                        "mpv_error code=${value.toInt()} source=${pending.sourceUrl.toPlaybackLogKey()} " +
+                            "message=${errorMessage.replace('\n', ' ')}"
+                    }
+                    SwingUtilities.invokeLater {
+                        if (!isCurrentEvent(pending, token)) return@invokeLater
+                        if (!retryWithOtherUserAgent(pending, mpvHttpStatusCode(logLine))) {
+                            failStartup(pending) { errorMessage }
+                        }
+                    }
+                    return
+                }
+                SwingUtilities.invokeLater {
+                    if (isCurrentEvent(pending, token)) handlePlayerEvent(type, value, token)
+                }
             }
-            if (current) _manualRefreshTick.update { it + 1L }
-            return@NativePlayerEventSink
-        }
-        SwingUtilities.invokeLater {
-            val current = synchronized(lifecycleLock) {
-                !releaseRequested && pendingSource === pending && activeEventToken === token
+
+            override fun onPlayerLog(prefix: String, level: Int, text: String) {
+                mpvDiagnosticLogLine(prefix, level, text)?.let { line -> log.w { line } }
+                errorLog.onLog(prefix, level, text)
             }
-            if (current) handlePlayerEvent(type, value, token)
         }
     }
 
@@ -339,6 +377,8 @@ internal class NativePlayerController(
     fun attach(
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
+        // libmpv `demuxer-lavf-o` value (ClearKey keys), empty for clear streams.
+        lavfOptions: String = "",
         playWhenReady: Boolean,
         initialPositionMs: Long,
         decoderPriority: Int,
@@ -348,23 +388,86 @@ internal class NativePlayerController(
         startupSubtitleSelection: StartupSubtitleSelection? = null,
         onError: (String?) -> Unit,
     ) {
-        val headerLines = try { sourceHeaders.toHeaderLines() } catch (error: IllegalArgumentException) {
+        val requestedHeaders = DesktopPlaybackUserAgent.withDefaultUserAgent(sourceHeaders)
+        val fallbackFromHostCache = DesktopPlaybackUserAgent.usesFallbackForHost(sourceUrl, requestedHeaders)
+        val sentHeaders = if (fallbackFromHostCache) {
+            DesktopPlaybackUserAgent.withFallbackUserAgent(requestedHeaders)
+        } else {
+            requestedHeaders
+        }
+        val headerLines = try { sentHeaders.toHeaderLines() } catch (error: IllegalArgumentException) {
             onError(error.message)
             return
         }
-        val pending = PendingSource(
-            sourceUrl = sourceUrl,
-            headerLines = headerLines,
-            playWhenReady = playWhenReady,
-            initialPositionMs = initialPositionMs.coerceAtLeast(0L),
-            decoderPriority = decoderPriority,
-            nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
-            nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
-            externalSubtitles = externalSubtitles,
-            startupSubtitleSelection = startupSubtitleSelection,
-            onError = onError,
-            startupStartedAtMs = startupNowMs(),
+        fallbackUserAgentHostToRemember = null
+        attachSource(
+            PendingSource(
+                sourceUrl = sourceUrl,
+                headerLines = headerLines,
+                requestedHeaders = requestedHeaders,
+                fallbackFromHostCache = fallbackFromHostCache,
+                userAgentRetried = false,
+                lavfOptions = lavfOptions,
+                playWhenReady = playWhenReady,
+                initialPositionMs = initialPositionMs.coerceAtLeast(0L),
+                decoderPriority = decoderPriority,
+                nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
+                nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
+                externalSubtitles = externalSubtitles,
+                startupSubtitleSelection = startupSubtitleSelection,
+                onError = onError,
+                startupStartedAtMs = startupNowMs(),
+            )
         )
+    }
+
+    /** Starts the same source again with the other User-Agent after the server rejected the first one. */
+    private fun retryWithOtherUserAgent(source: PendingSource, httpStatus: Int?): Boolean {
+        val retryHeaders = DesktopPlaybackUserAgent.retryHeaders(
+            httpStatus = httpStatus,
+            sentHeaders = source.headerLines.toHeaderMap(),
+            requestedHeaders = source.requestedHeaders,
+            fallbackFromHostCache = source.fallbackFromHostCache,
+            alreadyRetried = source.userAgentRetried,
+        ) ?: return false
+        val retryHeaderLines = try { retryHeaders.toHeaderLines() } catch (_: IllegalArgumentException) {
+            return false
+        }
+        if (source.fallbackFromHostCache) {
+            DesktopPlaybackUserAgent.forgetFallbackUserAgentHost(source.sourceUrl)
+        }
+        val positionMs = handle.takeIf { it != 0L }
+            ?.let { current -> withNativeHandle(current, source) { runCatching { backend.positionMs(current) }.getOrNull() } }
+            ?.takeIf { it > 0L }
+            ?: source.initialPositionMs
+        log.w {
+            "retrying source=${source.sourceUrl.toPlaybackLogKey()} with " +
+                "${if (source.fallbackFromHostCache) "browser" else "fallback"} User-Agent after HTTP $httpStatus"
+        }
+        fallbackUserAgentHostToRemember = source.sourceUrl.takeIf { !source.fallbackFromHostCache }
+        attachSource(
+            PendingSource(
+                sourceUrl = source.sourceUrl,
+                headerLines = retryHeaderLines,
+                requestedHeaders = source.requestedHeaders,
+                fallbackFromHostCache = false,
+                userAgentRetried = true,
+                lavfOptions = source.lavfOptions,
+                playWhenReady = source.playWhenReady,
+                initialPositionMs = positionMs,
+                decoderPriority = source.decoderPriority,
+                nvidiaRtxSuperResolutionEnabled = source.nvidiaRtxSuperResolutionEnabled,
+                nvidiaRtxHdrEnabled = source.nvidiaRtxHdrEnabled,
+                externalSubtitles = source.externalSubtitles,
+                startupSubtitleSelection = source.startupSubtitleSelection,
+                onError = source.onError,
+                startupStartedAtMs = startupNowMs(),
+            )
+        )
+        return true
+    }
+
+    private fun attachSource(pending: PendingSource) {
         cancelControlsImages()
         controlsRequestedSeason = null
         startupConfiguredForSource = null
@@ -393,8 +496,9 @@ internal class NativePlayerController(
             return
         }
         log.d {
-            "attach requested source=${sourceUrl.toPlaybackLogKey()} headers=${sourceHeaders.size} " +
-                "playWhenReady=$playWhenReady initialPositionMs=$initialPositionMs decoderPriority=$decoderPriority"
+            "attach requested source=${pending.sourceUrl.toPlaybackLogKey()} headers=${pending.headerLines.size} " +
+                "playWhenReady=${pending.playWhenReady} initialPositionMs=${pending.initialPositionMs} " +
+                "decoderPriority=${pending.decoderPriority}"
         }
         host.onPeerReady = { attachPending() }
         if (isHostDisplayable()) {
@@ -570,6 +674,7 @@ internal class NativePlayerController(
                             hostViewPtr,
                             resolvedSource,
                             pending.headerLines.toTypedArray(),
+                            pending.lavfOptions,
                             pending.playWhenReady,
                             pending.initialPositionMs,
                             controlsPageUrlProvider(),
@@ -583,6 +688,7 @@ internal class NativePlayerController(
                             hostViewPtr = hostViewPtr,
                             sourceUrl = resolvedSource,
                             headerLines = pending.headerLines.toTypedArray(),
+                            lavfOptions = pending.lavfOptions,
                             playWhenReady = pending.playWhenReady,
                             initialPositionMs = pending.initialPositionMs,
                             controlsPageUrl = controlsPageUrlProvider(),
@@ -600,7 +706,7 @@ internal class NativePlayerController(
                         !releaseRequested && !pending.startupTimedOut && pendingSource === pending && activeEventToken === eventToken
                     }
                     try {
-                        if (mayConfigure) configureStartupSubtitlesSafe(created, pending)
+                        if (mayConfigure) configureStartupSubtitlesSafe(created, pending, ownsUnpublishedHandle = true)
                     } catch (error: Throwable) {
                         runCatching { nativeDispose(created) }
                             .onFailure { recordTerminalDisposeFailure(it, "startup configuration", created) }
@@ -612,6 +718,8 @@ internal class NativePlayerController(
                             handle = created
                             pending.nativeHandle = created
                             lastKnownVideoSize = IntSize.Zero
+                            videoSizeReadHandle = 0L
+                            lastSnapshotIncludedVideoSize = false
                             true
                         } else {
                             false
@@ -641,12 +749,14 @@ internal class NativePlayerController(
                                 "initialPositionMs=${pending.initialPositionMs}"
                         }
                         val currentHostViewPtr = runCatching { resolveEffectiveHostViewPtr() }.getOrNull()
-                        if (currentHostViewPtr != null && currentHostViewPtr != hostViewPtr) {
-                            backend.reparentSurface(created, currentHostViewPtr)
-                        }
-                        backend.setRemoteCommandsEnabled(created, remoteCommandsEnabled)
-                        if (miniPlayerMode) {
-                            backend.setMiniPlayerMode(created, true)
+                        withNativeHandle(created, pending) {
+                            if (currentHostViewPtr != null && currentHostViewPtr != hostViewPtr) {
+                                backend.reparentSurface(created, currentHostViewPtr)
+                            }
+                            backend.setRemoteCommandsEnabled(created, remoteCommandsEnabled)
+                            if (miniPlayerMode) {
+                                backend.setMiniPlayerMode(created, true)
+                            }
                         }
                         applyRememberedVolume()
                         updateControls(controlsState)
@@ -782,7 +892,7 @@ internal class NativePlayerController(
     fun setRemoteCommandsEnabled(enabled: Boolean) {
         remoteCommandsEnabled = enabled
         handle.takeIf { it != 0L }?.let { current ->
-            backend.setRemoteCommandsEnabled(current, enabled)
+            withNativeHandle(current) { backend.setRemoteCommandsEnabled(current, enabled) }
         }
     }
 
@@ -791,7 +901,7 @@ internal class NativePlayerController(
         if (miniPlayerMode == inMiniPlayer) return
         miniPlayerMode = inMiniPlayer
         handle.takeIf { it != 0L }?.let { current ->
-            backend.setMiniPlayerMode(current, inMiniPlayer)
+            withNativeHandle(current) { backend.setMiniPlayerMode(current, inMiniPlayer) }
         }
     }
 
@@ -837,7 +947,7 @@ internal class NativePlayerController(
             handle to (!releaseRequested && (pendingSource != null || createsInFlight.isNotEmpty()))
         }
         if (current != 0L) {
-            if (!backend.reparentSurface(current, pointer)) return false
+            if (withNativeHandle(current) { backend.reparentSurface(current, pointer) } != true) return false
             surfaceHostOverride = nextOverride
             return true
         }
@@ -850,7 +960,7 @@ internal class NativePlayerController(
 
     fun layoutNativeSubviews() {
         val current = handle.takeIf { it != 0L } ?: return
-        backend.layoutNativeSubviews(current)
+        withNativeHandle(current) { backend.layoutNativeSubviews(current) }
     }
 
     fun requestKeyboardFocus() {
@@ -858,12 +968,12 @@ internal class NativePlayerController(
             val current = handle.takeIf { it != 0L } ?: return@invokeLater
             if (DesktopPlayerPictureInPicture.isEnabled) {
                 DesktopPlayerPictureInPicture.pipWindow?.videoHolderPanel?.requestFocusInWindow()
-                backend.requestFocus(current)
+                withNativeHandle(current) { backend.requestFocus(current) }
                 return@invokeLater
             }
             if (controlsState.isInMiniPlayer || !isHostDisplayable()) return@invokeLater
             host.requestFocusInWindow()
-            backend.requestFocus(current)
+            withNativeHandle(current) { backend.requestFocus(current) }
         }
     }
 
@@ -908,13 +1018,36 @@ internal class NativePlayerController(
                     }
                 }
             }
-            if (!releaseRequested && handle != 0L) {
-                backend.setNowPlayingMetadata(
-                    handle,
-                    currentNowPlayingTitle,
-                    currentNowPlayingSubtitle,
-                    image,
-                )
+            val current = handle
+            if (!releaseRequested && current != 0L) {
+                withNativeHandle(current) {
+                    backend.setNowPlayingMetadata(
+                        current,
+                        currentNowPlayingTitle,
+                        currentNowPlayingSubtitle,
+                        image,
+                    )
+                }
+            }
+        }
+    }
+
+    fun isPausedForMediaControls(): Boolean {
+        val current = handle.takeIf { it != 0L } ?: return true
+        return withNativeHandle(current) {
+            runCatching { backend.isPaused(current) || backend.isEnded(current) }.getOrDefault(true)
+        } ?: true
+    }
+
+    fun dispatchMediaPlayback(play: Boolean?) {
+        SwingUtilities.invokeLater {
+            val current = handle
+            if (current == 0L || releaseRequested) return@invokeLater
+            val paused = withNativeHandle(current) {
+                runCatching { backend.isPaused(current) }.getOrDefault(true)
+            } ?: return@invokeLater
+            if (play == null || play == paused) {
+                handlePlayerEvent("keyboardToggle", 0.0)
             }
         }
     }
@@ -937,15 +1070,17 @@ internal class NativePlayerController(
     private fun applyResizeMode() {
         val mode = desktopEffectiveResizeMode(rememberedResizeMode, pictureInPictureActive)
         handle.takeIf { it != 0L }?.let { current ->
-            backend.setResizeMode(
-                handle = current,
-                mode = when (mode) {
-                    PlayerResizeMode.Fit -> 0
-                    PlayerResizeMode.Fill -> 1
-                    PlayerResizeMode.Zoom -> 2
-                    PlayerResizeMode.Stretch -> 3
-                },
-            )
+            withNativeHandle(current) {
+                backend.setResizeMode(
+                    handle = current,
+                    mode = when (mode) {
+                        PlayerResizeMode.Fit -> 0
+                        PlayerResizeMode.Fill -> 1
+                        PlayerResizeMode.Zoom -> 2
+                        PlayerResizeMode.Stretch -> 3
+                    },
+                )
+            }
         }
     }
 
@@ -966,6 +1101,13 @@ internal class NativePlayerController(
             return
         }
         when (type) {
+            "subtitleSelectionConfirmed" -> {
+                if (value.toLong() == subtitleSelectionRequest.get()) {
+                    confirmedSubtitleSelection.set(value.toLong())
+                    _manualRefreshTick.update { it + 1L }
+                    onEvent("tracksChanged", 0.0)
+                }
+            }
             "episodeSeason" -> {
                 controlsRequestedSeason = value.toInt()
                 updateControls(controlsState)
@@ -1037,7 +1179,7 @@ internal class NativePlayerController(
                     ensureFallbackHideTimer().onControlsHidden()
                 }
             }
-            "stateSynchronized" -> _manualRefreshTick.update { it + 1L }
+            "stateSynchronized", "playbackSampleChanged" -> _manualRefreshTick.update { it + 1L }
             "scrubChange" -> {
                 val handled = onScrubChange(value.toLong())
                 log.d { "scrubChange positionMs=${value.toLong()} handled=$handled handle=$handle" }
@@ -1134,10 +1276,12 @@ internal class NativePlayerController(
         pendingSource?.startupWantsToPlay = play
         val current = handle
         if (current == 0L) return
-        if (play && NativePlayerBridge.isEnded(current)) {
-            NativePlayerBridge.seekTo(current, 0L)
+        withNativeHandle(current) {
+            if (play && backend.isEnded(current)) {
+                nativeSeekTo(current, 0L)
+            }
+            backend.setPaused(current, !play)
         }
-        NativePlayerBridge.setPaused(current, !play)
     }
 
     @Synchronized
@@ -1153,13 +1297,15 @@ internal class NativePlayerController(
             PlayerControlsAction.KeyboardTogglePlayback -> {
                 val current = handle
                 if (current == 0L) return
-                val isEnded = backend.isEnded(current)
-                val isPaused = backend.isPaused(current)
-                if (isEnded) {
-                    nativeSeekTo(current, 0L)
-                    backend.setPaused(current, false)
-                } else {
-                    backend.setPaused(current, !isPaused)
+                withNativeHandle(current) {
+                    val isEnded = backend.isEnded(current)
+                    val isPaused = backend.isPaused(current)
+                    if (isEnded) {
+                        nativeSeekTo(current, 0L)
+                        backend.setPaused(current, false)
+                    } else {
+                        backend.setPaused(current, !isPaused)
+                    }
                 }
             }
             PlayerControlsAction.SeekBack,
@@ -1205,7 +1351,7 @@ internal class NativePlayerController(
             rememberedVolumeLevel = nextLevel
             currentVolumeLevel = nextLevel
             DesktopPlayerVolumeStorage.saveVolumeLevel(nextLevel)
-            backend.setVolume(current, nextLevel)
+            withNativeHandle(current) { backend.setVolume(current, nextLevel) }
             controlsState = controlsState.copy(volumeLevel = nextLevel)
             updateControls(controlsState)
         }
@@ -1217,7 +1363,7 @@ internal class NativePlayerController(
         if (current != 0L) {
             val nextLevel = level.coerceDesktopPlayerVolumeLevel()
             currentVolumeLevel = nextLevel
-            backend.setVolume(current, nextLevel)
+            withNativeHandle(current) { backend.setVolume(current, nextLevel) }
             controlsState = controlsState.copy(volumeLevel = nextLevel)
             updateControls(controlsState)
         }
@@ -1237,7 +1383,7 @@ internal class NativePlayerController(
             rememberedLevel = rememberedVolumeLevel,
             fraction = fraction,
         )
-        NativePlayerBridge.setVolume(current, scaled)
+        withNativeHandle(current) { backend.setVolume(current, scaled) }
     }
 
     @Synchronized
@@ -1246,7 +1392,7 @@ internal class NativePlayerController(
         if (current == 0L) return
         val level = rememberedVolumeLevel.coerceDesktopPlayerVolumeLevel()
         currentVolumeLevel = level
-        backend.setVolume(current, level)
+        withNativeHandle(current) { backend.setVolume(current, level) }
         controlsState = controlsState.copy(volumeLevel = level)
         log.d { "applied remembered volume level=$level handle=$current" }
     }
@@ -1254,7 +1400,7 @@ internal class NativePlayerController(
     private fun fallbackSeekBy(offsetMs: Long) {
         val current = handle
         if (current != 0L) {
-            backend.seekBy(current, offsetMs)
+            withNativeHandle(current) { backend.seekBy(current, offsetMs) }
             _manualRefreshTick.update { it + 1L }
         }
     }
@@ -1263,9 +1409,11 @@ internal class NativePlayerController(
         val current = handle
         if (current == 0L) return
         val speeds = listOf(1f, 1.25f, 1.5f, 2f)
-        val currentSpeed = backend.speed(current)
-        val next = speeds.firstOrNull { it > currentSpeed + 0.01f } ?: speeds.first()
-        backend.setSpeed(current, next)
+        withNativeHandle(current) {
+            val currentSpeed = backend.speed(current)
+            val next = speeds.firstOrNull { it > currentSpeed + 0.01f } ?: speeds.first()
+            backend.setSpeed(current, next)
+        }
     }
 
     private fun <T> withNativeHandle(target: Long, owner: Any? = pendingSource, action: () -> T): T? {
@@ -1306,9 +1454,16 @@ internal class NativePlayerController(
         }
     }
 
-    private fun refreshVideoSize(current: Long) {
+    private fun refreshVideoSize(current: Long, includeVideoSize: Boolean) {
         synchronized(lifecycleLock) {
             if (releaseRequested || handle != current || videoSizeRead != null) return
+            val returningToFullPlayer = includeVideoSize && !lastSnapshotIncludedVideoSize
+            lastSnapshotIncludedVideoSize = includeVideoSize
+            if (!includeVideoSize && lastKnownVideoSize != IntSize.Zero) return
+            val now = System.nanoTime()
+            if (!returningToFullPlayer && videoSizeReadHandle == current && now - lastVideoSizeReadNs < 2_000_000_000L) return
+            videoSizeReadHandle = current
+            lastVideoSizeReadNs = now
             val read = VideoSizeRead(current)
             videoSizeRead = read
             ControlsWorkers.executor.execute {
@@ -1344,43 +1499,64 @@ internal class NativePlayerController(
         awaitRead(done)
     }
 
-    private fun checkStartup(snapshot: PlayerPlaybackSnapshot) {
+    private fun checkStartup(snapshot: PlayerPlaybackSnapshot, owner: PendingSource?) {
         val now = startupNowMs()
         val offline = startupIsOffline()
         val expired = synchronized(lifecycleLock) {
             val pending = pendingSource ?: return
+            if (pending !== owner) return
             if (releaseRequested || pending.startupCompleted || pending.startupTimedOut) return
             if (!snapshot.isLoading) { pending.startupCompleted = true; return }
             val elapsed = pending.startupClock.read(now, held = !pending.startupWantsToPlay || offline)
             if (elapsed < startupTimeoutMs) return
             pending
         }
-        handle.takeIf { it != 0L }?.let { backend.setPaused(it, true) }
+        handle.takeIf { it != 0L }?.let { current ->
+            withNativeHandle(current, expired) { backend.setPaused(current, true) }
+        }
         failStartup(expired) { org.jetbrains.compose.resources.getString(Res.string.player_error_video_startup_timeout) }
     }
 
     fun snapshot(includeVideoSize: Boolean = true): PlayerPlaybackSnapshot {
+        val sampledAtMs = com.nuvio.app.features.player.playerSampleTimeMs()
+        val owner = pendingSource
         val current = handle
-        val sourceOwnsHandle = pendingSource?.let { it.nativeHandle == current } ?: true
-        val snapshot = if (current == 0L || releaseRequested || !sourceOwnsHandle) PlayerPlaybackSnapshot(isLoading = true) else runCatching {
-            val isLoading = backend.isLoading(current)
-            val isEnded = backend.isEnded(current)
-            if (includeVideoSize || lastKnownVideoSize == IntSize.Zero) refreshVideoSize(current)
-            val videoSize = lastKnownVideoSize
-            PlayerPlaybackSnapshot(
-                isLoading = isLoading,
-                isPlaying = !backend.isPaused(current) && !isLoading && !isEnded,
-                isEnded = isEnded,
-                durationMs = backend.durationMs(current),
-                positionMs = backend.positionMs(current),
-                bufferedPositionMs = backend.bufferedPositionMs(current),
-                playbackSpeed = backend.speed(current),
-                videoWidth = videoSize.width,
-                videoHeight = videoSize.height,
-            )
-        }.getOrDefault(PlayerPlaybackSnapshot(isLoading = true))
-        checkStartup(snapshot)
-        return snapshot
+        val snapshot = runCatching {
+            withNativeHandle(current, owner) {
+                if (owner != null && owner.nativeHandle != current) return@withNativeHandle PlayerPlaybackSnapshot()
+                val isLoading = backend.isLoading(current)
+                refreshVideoSize(current, includeVideoSize)
+                val videoSize = lastKnownVideoSize
+                val sample = backend.positionSample(current)
+                val isEnded = sample.getOrNull(4)?.let { it != 0L } ?: backend.isEnded(current)
+                fallbackUserAgentHostToRemember?.let { url ->
+                    if (!isLoading && videoSize.width > 0) {
+                        fallbackUserAgentHostToRemember = null
+                        DesktopPlaybackUserAgent.rememberFallbackUserAgentHost(url)
+                    }
+                }
+                PlayerPlaybackSnapshot(
+                    isLoading = isLoading,
+                    isPlaying = !backend.isPaused(current) && !isLoading && !isEnded,
+                    isEnded = isEnded,
+                    durationMs = backend.durationMs(current),
+                    positionMs = sample.getOrElse(0) { 0L },
+                    bufferedPositionMs = backend.bufferedPositionMs(current),
+                    playbackSpeed = backend.speed(current),
+                    videoWidth = videoSize.width,
+                    videoHeight = videoSize.height,
+                    seekSerial = sample.getOrElse(1) { 0L },
+                    completedReplaySeekId = sample.getOrElse(2) { 0L },
+                    cancelledReplaySeekId = sample.getOrElse(3) { 0L },
+                    sampledAtMs = sampledAtMs,
+                )
+            }
+        }.getOrNull() ?: PlayerPlaybackSnapshot(isLoading = true)
+        checkStartup(snapshot, owner)
+        return synchronized(lifecycleLock) {
+            if (!releaseRequested && handle == current && pendingSource === owner) snapshot
+            else PlayerPlaybackSnapshot(isLoading = true)
+        }
     }
 
     fun releaseBeforeNavigation(onReleased: () -> Unit) {
@@ -1688,34 +1864,46 @@ internal class NativePlayerController(
     override fun play() {
         pendingSource?.startupWantsToPlay = true
         log.d { "play handle=$handle" }
-        handle.takeIf { it != 0L }?.let { backend.setPaused(it, false) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setPaused(current, false) } }
         _manualRefreshTick.update { it + 1L }
     }
 
     override fun pause() {
         pendingSource?.startupWantsToPlay = false
         log.d { "pause handle=$handle" }
-        handle.takeIf { it != 0L }?.let { backend.setPaused(it, true) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setPaused(current, true) } }
         _manualRefreshTick.update { it + 1L }
     }
 
     override fun seekTo(positionMs: Long) {
         log.d { "seekTo positionMs=$positionMs handle=$handle" }
-        handle.takeIf { it != 0L }?.let { nativeSeekTo(it, positionMs) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { nativeSeekTo(current, positionMs) } }
         _manualRefreshTick.update { it + 1L }
     }
 
     override fun trySeekTo(positionMs: Long): Boolean {
         val current = handle.takeIf { it != 0L } ?: return false
         log.d { "trySeekTo positionMs=$positionMs handle=$current" }
-        nativeSeekTo(current, positionMs)
-        _manualRefreshTick.update { it + 1L }
-        return true
+        val accepted = withNativeHandle(current) { nativeSeekTo(current, positionMs); true } ?: false
+        if (accepted) _manualRefreshTick.update { it + 1L }
+        return accepted
     }
 
     override fun seekBy(offsetMs: Long) {
         log.d { "seekBy offsetMs=$offsetMs handle=$handle" }
-        handle.takeIf { it != 0L }?.let { backend.seekBy(it, offsetMs) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.seekBy(current, offsetMs) } }
+        _manualRefreshTick.update { it + 1L }
+    }
+
+    override val confirmsCaptionReplaySeeks: Boolean get() = backend.supportsCaptionReplay
+
+    override fun seekToForCaptionReplay(positionMs: Long, requestId: Long) {
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.seekToForCaptionReplay(current, positionMs, requestId) } }
+        _manualRefreshTick.update { it + 1L }
+    }
+
+    override fun seekByForCaptionReplay(offsetMs: Long, requestId: Long) {
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.seekByForCaptionReplay(current, offsetMs, requestId) } }
         _manualRefreshTick.update { it + 1L }
     }
 
@@ -1723,7 +1911,8 @@ internal class NativePlayerController(
         val pending = pendingSource ?: return
         attach(
             sourceUrl = pending.sourceUrl,
-            sourceHeaders = pending.headerLines.toHeaderMap(),
+            sourceHeaders = pending.requestedHeaders,
+            lavfOptions = pending.lavfOptions,
             playWhenReady = pending.playWhenReady,
             initialPositionMs = pending.initialPositionMs,
             decoderPriority = pending.decoderPriority,
@@ -1737,7 +1926,7 @@ internal class NativePlayerController(
 
     override fun setPlaybackSpeed(speed: Float) {
         log.d { "setPlaybackSpeed speed=$speed handle=$handle" }
-        handle.takeIf { it != 0L }?.let { backend.setSpeed(it, speed) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setSpeed(current, speed) } }
         _manualRefreshTick.update { it + 1L }
     }
 
@@ -1772,12 +1961,13 @@ internal class NativePlayerController(
         } ?: PlayerMediaInfo()
     }
 
-    override fun getSubtitleTracks(): List<SubtitleTrack> =
-        decodeTracks { backend.subtitleTracksJson(it) }.map { track ->
+    override fun getSubtitleTracks(): List<SubtitleTrack> {
+        val externalTrackIds = externalSubtitleTrackIds()
+        return decodeTracks { backend.subtitleTracksJson(it) }.map { track ->
             SubtitleTrack(
                 index = track.index,
                 id = track.id,
-                label = track.label,
+                label = track.label.takeUnless { it.equals(track.language, ignoreCase = true) }.orEmpty(),
                 language = track.language.takeUnless(String::isBlank),
                 isSelected = track.selected,
                 isForced = track.forced || inferForcedSubtitleTrack(
@@ -1785,8 +1975,33 @@ internal class NativePlayerController(
                     language = track.language,
                     trackId = track.id,
                 ),
+                formatBadge = subtitleFormatBadgeForCodec(track.codec),
+                isExternal = track.externalFilename.isNotBlank() || track.id in externalTrackIds,
             )
         }
+    }
+
+    /**
+     * The macOS track list already names each external file. Other platforms do not, so mpv is asked
+     * which subtitle tracks are external. The tracks stay in the list, marked external, because caption
+     * replay and startup subtitles look them up there.
+     */
+    private fun externalSubtitleTrackIds(): Set<String> {
+        if (DesktopHostOs.current == DesktopHostOs.MACOS) return emptySet()
+        val current = handle.takeIf { it != 0L } ?: return emptySet()
+        return withNativeHandle(current) {
+            runCatching {
+                val count = backend.stringProperty(current, "track-list/count").toIntOrNull() ?: return@runCatching emptySet()
+                (0 until count)
+                    .filter { index ->
+                        backend.stringProperty(current, "track-list/$index/type") == "sub" &&
+                            backend.stringProperty(current, "track-list/$index/external") == "yes"
+                    }
+                    .map { index -> backend.stringProperty(current, "track-list/$index/id") }
+                    .toSet()
+            }.getOrDefault(emptySet())
+        } ?: emptySet()
+    }
 
     override fun applyAudioLanguagePreferences(languages: List<String>) {
         handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setAudioLanguages(current, languages.joinToString(",")) } }
@@ -1811,10 +2026,16 @@ internal class NativePlayerController(
 
     override fun selectSubtitleTrack(index: Int) {
         cancelInFlightSubtitleLoad()
+        selectSubtitleTrack(index, confirmSelection = false)
+    }
+
+    override fun selectSubtitleTrackForCaptionReplay(index: Int) = selectSubtitleTrack(index, confirmSelection = true)
+
+    private fun selectSubtitleTrack(index: Int, confirmSelection: Boolean) {
         val current = handle.takeIf { it != 0L } ?: return
         if (index < 0) {
             log.d { "selectSubtitleTrack off handle=$current" }
-            withNativeHandle(current) { subtitleOps.selectSubtitleTrack(current, -1) }
+            withNativeHandle(current) { selectSubtitleTrackAndConfirm(current, -1, confirmSelection) }
             return
         }
         val tracks = decodeTracks { subtitleOps.subtitleTracksJson(it) }
@@ -1823,12 +2044,33 @@ internal class NativePlayerController(
             return
         }
         log.d { "selectSubtitleTrack index=$index trackId=$trackId count=${tracks.size} handle=$current" }
-        withNativeHandle(current) { subtitleOps.selectSubtitleTrack(current, trackId) }
-        applyPendingSubtitleSettings()
+        withNativeHandle(current) { selectSubtitleTrackAndConfirm(current, trackId, confirmSelection) }
+        applyPendingSubtitleSettings(current)
+    }
+
+    override val captionReplaySubtitleSelectionConfirmed: Boolean
+        get() = !backend.confirmsSubtitleSelections || confirmedSubtitleSelection.get() == subtitleSelectionRequest.get()
+
+    private fun selectSubtitleTrackAndConfirm(current: Long, trackId: Int, confirmSelection: Boolean) {
+        val requestId = if (confirmSelection) subtitleSelectionRequest.incrementAndGet() else null
+        subtitleOps.selectSubtitleTrack(current, trackId)
+        if (requestId != null && backend.confirmsSubtitleSelections) backend.confirmSubtitleSelection(current, requestId)
+    }
+
+    override fun externalSubtitleAttachment(): PlayerSubtitleAttachment? {
+        val url = activeSubtitleUrl ?: startupSelectedOriginalUrl ?: return null
+        val originalUrl = startupSelectedOriginalUrl
+        val path = if (originalUrl == url) startupSelectedLocalPath else null
+        val loadedIndex = if (path == null) -1 else {
+            decodeTracks { subtitleOps.subtitleTracksJson(it) }.firstOrNull { it.externalFilename == path }?.index ?: -1
+        }
+        return PlayerSubtitleAttachment(url, loadedIndex)
     }
 
     override fun setSubtitleUri(url: String) {
         val currentHandle = handle.takeIf { it != 0L } ?: return
+        if (activeSubtitleUrl == url && activeSubtitleJob?.isActive == true) return
+        activeSubtitleUrl = url
         val generation = subtitleRequestGeneration.incrementAndGet()
         activeSubtitleJob?.cancel()
         val owner = pendingSource
@@ -1843,7 +2085,7 @@ internal class NativePlayerController(
                 val trackId = resolveTrackId(matchingIndex, existingTracks)
                 if (trackId != null) {
                     withNativeHandle(currentHandle, owner) { subtitleOps.selectSubtitleTrack(currentHandle, trackId) }
-                    applyPendingSubtitleSettings()
+                    applyPendingSubtitleSettings(currentHandle)
                     return
                 }
             }
@@ -1888,6 +2130,14 @@ internal class NativePlayerController(
         }
     }
 
+    override fun restoreSubtitleUriAfterCaptionReplay(url: String) {
+        // The add command may be queued even after its worker finishes. Track publication will
+        // select that exact attachment; an old cache must not start a second download.
+        if (activeSubtitleUrl == url && (activeSubtitleJob?.isActive == true ||
+                (startupSelectedOriginalUrl == url && startupSelectedLocalPath != null))) return
+        setSubtitleUri(url)
+    }
+
     override fun clearExternalSubtitle() {
         cancelInFlightSubtitleLoad()
         startupSelectedLocalPath = null
@@ -1912,7 +2162,7 @@ internal class NativePlayerController(
         }
         log.d { "clearExternalSubtitleAndSelect trackIndex=$trackIndex trackId=$trackId handle=$current" }
         withNativeHandle(current) { subtitleOps.clearExternalSubtitlesAndSelect(current, trackId) }
-        applyPendingSubtitleSettings()
+        applyPendingSubtitleSettings(current)
     }
 
     internal fun applyStartupSubtitlesIfNeeded(
@@ -1942,9 +2192,15 @@ internal class NativePlayerController(
         subtitleRequestGeneration.incrementAndGet()
         activeSubtitleJob?.cancel()
         activeSubtitleJob = null
+        activeSubtitleUrl = null
     }
 
-    private fun configureStartupSubtitlesSafe(nativeHandle: Long, pending: PendingSource, clearExisting: Boolean = false) {
+    private fun configureStartupSubtitlesSafe(
+        nativeHandle: Long,
+        pending: PendingSource,
+        clearExisting: Boolean = false,
+        ownsUnpublishedHandle: Boolean = false,
+    ) {
         val subtitles = pending.startupSubtitles
         if (SwingUtilities.isEventDispatchThread()) {
             subtitleScope.launch {
@@ -1961,11 +2217,18 @@ internal class NativePlayerController(
                 }
             }
         } else {
-            // Initial creation owns the handle until this worker finishes.
             val entries = resolveStartupSubtitleEntries(subtitles.externalSubtitles)
             if (pending.startupSubtitles !== subtitles) return
-            if (clearExisting) subtitleOps.clearExternalSubtitles(nativeHandle)
-            applyStartupSubtitleEntries(nativeHandle, pending, entries)
+            val apply = {
+                if (clearExisting) subtitleOps.clearExternalSubtitles(nativeHandle)
+                applyStartupSubtitleEntries(nativeHandle, pending, entries)
+            }
+            if (ownsUnpublishedHandle) {
+                // Only creation owns an unpublished handle until its worker finishes.
+                apply()
+            } else {
+                withNativeHandle(nativeHandle, pending, apply)
+            }
         }
     }
 
@@ -2030,32 +2293,37 @@ internal class NativePlayerController(
     )
 
     override fun setSubtitleVisible(visible: Boolean) {
-        handle.takeIf { it != 0L }?.let { backend.setSubtitleVisible(it, visible) }
+        handle.takeIf { it != 0L }?.let { current -> withNativeHandle(current) { backend.setSubtitleVisible(current, visible) } }
     }
 
     override fun setSubtitleDelayMs(delayMs: Int) {
         val clamped = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
         pendingSubtitleDelayMs = clamped
         handle.takeIf { it != 0L }?.let { current ->
-            backend.setSubtitleDelayMs(current, clamped)
+            withNativeHandle(current) { backend.setSubtitleDelayMs(current, clamped) }
         }
     }
+
+    override val supportsAssStyleCustomization = true
+
+    override val rendersAssNatively = true
 
     override fun applySubtitleStyle(style: SubtitleStyleState, useLibass: Boolean) {
         pendingSubtitleStyle = style
-        pendingUseLibass = useLibass
+        pendingUseLibass = !style.appearance.customizeAss
         handle.takeIf { it != 0L }?.let { current ->
-            applySubtitleStyle(current, style, useLibass)
+            withNativeHandle(current) { applySubtitleStyle(current, style, !style.appearance.customizeAss) }
         }
     }
 
-    private fun applyPendingSubtitleSettings() {
-        val current = handle.takeIf { it != 0L } ?: return
-        pendingSubtitleDelayMs?.let { delayMs ->
-            backend.setSubtitleDelayMs(current, delayMs)
-        }
-        pendingSubtitleStyle?.let { style ->
-            applySubtitleStyle(current, style, pendingUseLibass)
+    private fun applyPendingSubtitleSettings(current: Long = handle) {
+        withNativeHandle(current) {
+            pendingSubtitleDelayMs?.let { delayMs ->
+                backend.setSubtitleDelayMs(current, delayMs)
+            }
+            pendingSubtitleStyle?.let { style ->
+                applySubtitleStyle(current, style, pendingUseLibass)
+            }
         }
     }
 
@@ -2129,6 +2397,7 @@ private data class NativeMpvTrack(
     val id: String = "",
     val label: String = "",
     val language: String = "",
+    val codec: String = "",
     val selected: Boolean = false,
     val forced: Boolean = false,
     val externalFilename: String = "",
@@ -2196,7 +2465,7 @@ private fun SubtitleStyleState.toMpvSubtitleShadow(): MpvSubtitleShadow {
 }
 
 private fun SubtitleStyleState.toMpvSubtitleFontSize(): Float =
-    (fontSizeSp * 3f).coerceIn(18f, 96f)
+    (fontSizeSp * 3f).coerceIn(18f, 120f)
 
 private fun Int.toHexByte(): String {
     val digits = "0123456789ABCDEF"
@@ -2220,6 +2489,10 @@ private class StartupSubtitles(
 private class PendingSource(
     val sourceUrl: String,
     val headerLines: List<String>,
+    val requestedHeaders: Map<String, String>,
+    val fallbackFromHostCache: Boolean,
+    val userAgentRetried: Boolean,
+    val lavfOptions: String,
     val playWhenReady: Boolean,
     val initialPositionMs: Long,
     val decoderPriority: Int,
@@ -2274,6 +2547,7 @@ private fun String.toPlayerControlsAction(): PlayerControlsAction? =
         "toggle" -> PlayerControlsAction.TogglePlayback
         "keyboardToggle" -> PlayerControlsAction.KeyboardTogglePlayback
         "seekBack" -> PlayerControlsAction.SeekBack
+        "replayWithCaptions" -> PlayerControlsAction.ReplayWithCaptions
         "keyboardSeekBack" -> PlayerControlsAction.KeyboardSeekBack
         "seekForward" -> PlayerControlsAction.SeekForward
         "keyboardSeekForward" -> PlayerControlsAction.KeyboardSeekForward
@@ -2340,6 +2614,16 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("subtitlesLabel", subtitlesLabel)
         append(',')
+        appendJsonField("seekBackLabel", seekBackLabel)
+        append(',')
+        appendJsonField("replayCaptionsLabel", replayCaptionsLabel)
+        append(',')
+        appendJsonField("canReplayCaptions", canReplayCaptions)
+        append(',')
+        appendJsonField("subtitlesVisible", subtitlesVisible)
+        append(',')
+        appendJsonField("subtitleMenuReadyToken", subtitleMenuReadyToken)
+        append(',')
         appendJsonField("audioLabel", audioLabel)
         append(',')
         appendJsonField("sourcesLabel", sourcesLabel)
@@ -2361,6 +2645,14 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         appendJsonField("isInMiniPlayer", isInMiniPlayer)
         append(',')
         appendJsonField("mutedLabel", mutedLabel)
+        append(',')
+        appendJsonField("muteLabel", muteLabel)
+        append(',')
+        appendJsonField("unmuteLabel", unmuteLabel)
+        append(',')
+        appendJsonField("showRemainingTimeLabel", showRemainingTimeLabel)
+        append(',')
+        appendJsonField("showElapsedTimeLabel", showElapsedTimeLabel)
         append(',')
         appendJsonField("volumeLevelLabelFormat", volumeLevelLabelFormat)
         append(',')
@@ -2438,11 +2730,13 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("subtitleStyleTabLabel", subtitleStyleTabLabel)
         append(',')
+        appendJsonField("customSubtitleStyleLabel", customSubtitleStyleLabel)
+        append(',')
         appendJsonField("forcedLabel", forcedLabel)
         append(',')
         appendJsonField("noneLabel", noneLabel)
         append(',')
-        appendJsonField("fetchSubtitlesLabel", fetchSubtitlesLabel)
+        appendJsonField("noSubtitlesLabel", noSubtitlesLabel)
         append(',')
         appendJsonField("subtitleDelayLabel", subtitleDelayLabel)
         append(',')
@@ -2510,47 +2804,47 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("offLabel", offLabel)
         append(',')
-        appendJsonField("themeAccentColor", themeAccentColor)
+        appendJsonField("themeAccentColor", theme.themeAccentColor)
         append(',')
-        appendJsonArrayField("themeAccentGradientColors", themeAccentGradientColors) { append(it.toJsonString()) }
+        appendJsonArrayField("themeAccentGradientColors", theme.themeAccentGradientColors) { append(it.toJsonString()) }
         append(',')
-        appendJsonField("themeAccentStrongColor", themeAccentStrongColor)
+        appendJsonField("themeAccentStrongColor", theme.themeAccentStrongColor)
         append(',')
-        appendJsonField("themeOnAccentColor", themeOnAccentColor)
+        appendJsonField("themeOnAccentColor", theme.themeOnAccentColor)
         append(',')
-        appendJsonField("themeFocusColor", themeFocusColor)
+        appendJsonField("themeFocusColor", theme.themeFocusColor)
         append(',')
-        appendJsonField("themeSelectedSurfaceColor", themeSelectedSurfaceColor)
+        appendJsonField("themeSelectedSurfaceColor", theme.themeSelectedSurfaceColor)
         append(',')
-        appendJsonField("themeSelectedSurfaceHoverColor", themeSelectedSurfaceHoverColor)
+        appendJsonField("themeSelectedSurfaceHoverColor", theme.themeSelectedSurfaceHoverColor)
         append(',')
-        appendJsonField("themeSelectedRingColor", themeSelectedRingColor)
+        appendJsonField("themeSelectedRingColor", theme.themeSelectedRingColor)
         append(',')
-        appendJsonField("themeTimelineFillColor", themeTimelineFillColor)
+        appendJsonField("themeTimelineFillColor", theme.themeTimelineFillColor)
         append(',')
-        appendJsonField("themeTimelineTrackColor", themeTimelineTrackColor)
+        appendJsonField("themeTimelineTrackColor", theme.themeTimelineTrackColor)
         append(',')
-        appendJsonField("themeBufferingColor", themeBufferingColor)
+        appendJsonField("themeBufferingColor", theme.themeBufferingColor)
         append(',')
-        appendJsonField("themeBufferingTrackColor", themeBufferingTrackColor)
+        appendJsonField("themeBufferingTrackColor", theme.themeBufferingTrackColor)
         append(',')
-        appendJsonField("themeControlForegroundColor", themeControlForegroundColor)
+        appendJsonField("themeControlForegroundColor", theme.themeControlForegroundColor)
         append(',')
-        appendJsonField("themeSurfaceElevatedColor", themeSurfaceElevatedColor)
+        appendJsonField("themeSurfaceElevatedColor", theme.themeSurfaceElevatedColor)
         append(',')
-        appendJsonField("themeSurfaceCardColor", themeSurfaceCardColor)
+        appendJsonField("themeSurfaceCardColor", theme.themeSurfaceCardColor)
         append(',')
-        appendJsonField("themeSurfacePopoverColor", themeSurfacePopoverColor)
+        appendJsonField("themeSurfacePopoverColor", theme.themeSurfacePopoverColor)
         append(',')
-        appendJsonField("themeTextPrimaryColor", themeTextPrimaryColor)
+        appendJsonField("themeTextPrimaryColor", theme.themeTextPrimaryColor)
         append(',')
-        appendJsonField("themeTextSecondaryColor", themeTextSecondaryColor)
+        appendJsonField("themeTextSecondaryColor", theme.themeTextSecondaryColor)
         append(',')
-        appendJsonField("themeTextMutedColor", themeTextMutedColor)
+        appendJsonField("themeTextMutedColor", theme.themeTextMutedColor)
         append(',')
-        appendJsonField("themeBorderDefaultColor", themeBorderDefaultColor)
+        appendJsonField("themeBorderDefaultColor", theme.themeBorderDefaultColor)
         append(',')
-        appendJsonField("themeDangerColor", themeDangerColor)
+        appendJsonField("themeDangerColor", theme.themeDangerColor)
         append(',')
         appendJsonField("isPlaying", isPlaying)
         append(',')
@@ -2623,6 +2917,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("nextEpisodePlayable", nextEpisodePlayable)
         append(',')
+        appendJsonField("nextEpisodeExitLabel", nextEpisodeExitLabel)
+        append(',')
         appendJsonField("showSubmitIntro", showSubmitIntro)
         append(',')
         appendJsonField("showVideoSettings", showVideoSettings)
@@ -2693,6 +2989,10 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("useCustomSubtitles", useCustomSubtitles)
         append(',')
+        appendJsonField("showCustomSubtitleStyleToggle", showCustomSubtitleStyleToggle)
+        append(',')
+        appendJsonField("customSubtitleStylingEnabled", customSubtitleStylingEnabled)
+        append(',')
         appendJsonField("subtitleDelayMs", subtitleDelayMs)
         append(',')
         appendJsonField("hasSelectedAddonSubtitle", hasSelectedAddonSubtitle)
@@ -2748,6 +3048,12 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         append(',')
         appendJsonField("autoSyncedLabel", autoSyncedLabel)
         append(',')
+        appendJsonField("subtitleSyncState", subtitleSyncState)
+        append(',')
+        appendJsonField("subtitleSyncStateLabel", subtitleSyncStateLabel)
+        append(',')
+        appendJsonField("subtitleSyncStatusTitle", subtitleSyncStatusTitle)
+        append(',')
         appendJsonField("streamInfoLabel", streamInfoLabel)
         append(',')
         appendJsonField("shortcutsLabel", shortcutsLabel)
@@ -2757,8 +3063,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, isInPip: B
         appendJsonField("shortcutsGroupNavigationLabel", shortcutsGroupNavigationLabel)
         append(',')
         val resolvedShortcutItems = shortcutsItems.ifEmpty {
-            defaultDesktopPlayerShortcuts().toControlShortcutItems()
-        }
+            defaultDesktopPlayerShortcuts(canReplayCaptions).toControlShortcutItems()
+        }.filter { it.keys != "R" || canReplayCaptions }
         appendJsonArrayField("shortcutsItems", resolvedShortcutItems) { shortcut ->
             append("{\"keys\":").append(shortcut.keys.toJsonString())
             append(",\"label\":").append(shortcut.label.toJsonString())
@@ -3017,6 +3323,8 @@ private fun StringBuilder.appendSubtitleOptionItemJson(item: PlayerControlSubtit
     appendJsonField("title", item.title)
     append(',')
     appendJsonField("metadata", item.metadata)
+    append(',')
+    appendJsonField("formatBadge", item.formatBadge)
     append(',')
     appendJsonField("isSelected", item.isSelected)
     append(',')

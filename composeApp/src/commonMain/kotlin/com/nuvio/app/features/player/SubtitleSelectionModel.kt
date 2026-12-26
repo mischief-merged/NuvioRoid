@@ -11,7 +11,7 @@ internal data class SubtitleLanguageItem(
 internal enum class SubtitleOptionsRailEmptyContent {
     NONE,
     LOADING,
-    FETCH,
+    NO_SUBTITLES,
 }
 
 internal sealed interface SubtitleSelectionOption {
@@ -64,8 +64,7 @@ internal fun addonSubtitlesStructureKey(subtitles: List<AddonSubtitle>): String 
 internal fun buildSubtitleLanguageItems(
     subtitleTracks: List<SubtitleTrack>,
     addonSubtitles: List<AddonSubtitle>,
-    preferredLanguage: String,
-    secondaryPreferredLanguage: String?,
+    preferredLanguages: List<String>,
     showOnlyPreferredLanguages: Boolean,
     selectedLanguageKey: String,
 ): List<SubtitleLanguageItem> {
@@ -79,13 +78,14 @@ internal fun buildSubtitleLanguageItems(
         counts[key] = (counts[key] ?: 0) + 1
     }
 
-    val preferredOrder = listOfNotNull(
-        preferredLanguage.toPreferredSubtitleKey(),
-        secondaryPreferredLanguage.toPreferredSubtitleKey(),
-    ).distinct()
+    val preferredOrder = preferredLanguages.mapNotNull { it.toPreferredSubtitleKey() }.distinct()
     val preferredKeys = preferredOrder.toSet()
     val visibleEntries = counts.entries.filter { entry ->
-        !showOnlyPreferredLanguages || entry.key in preferredKeys || entry.key == selectedLanguageKey
+        !showOnlyPreferredLanguages ||
+            preferredKeys.isEmpty() ||
+            entry.key in preferredKeys ||
+            entry.key == selectedLanguageKey ||
+            entry.key == SubtitleUnknownLanguageKey
     }
     val sortedEntries = visibleEntries.sortedWith(
         compareBy<Map.Entry<String, Int>>(
@@ -96,6 +96,29 @@ internal fun buildSubtitleLanguageItems(
 
     return listOf(SubtitleLanguageItem(SubtitleOffLanguageKey, 0)) +
         sortedEntries.map { SubtitleLanguageItem(it.key, it.value) }
+}
+
+/**
+ * The first subtitle V would turn on when nothing is selected. Language order matches the
+ * controls list, and a track that the list filtered out still falls back to the first embedded track.
+ */
+internal fun firstSubtitleToggleSelection(
+    tracks: List<SubtitleTrack>,
+    addons: List<AddonSubtitle>,
+    preferredLanguages: List<String>,
+    showOnlyPreferredLanguages: Boolean,
+): SubtitleSelectionOption? {
+    val languages = buildSubtitleLanguageItems(
+        subtitleTracks = tracks,
+        addonSubtitles = addons,
+        preferredLanguages = preferredLanguages,
+        showOnlyPreferredLanguages = showOnlyPreferredLanguages,
+        selectedLanguageKey = SubtitleOffLanguageKey,
+    )
+    languages.firstNotNullOfOrNull { language ->
+        buildSubtitleSelectionOptions(language.key, tracks, addons).firstOrNull()
+    }?.let { return it }
+    return tracks.firstOrNull()?.let(SubtitleSelectionOption::BuiltIn)
 }
 
 internal fun buildSubtitleSelectionOptions(
@@ -128,7 +151,7 @@ internal fun subtitleOptionsRailEmptyContent(
     return if (isLoadingAddonSubtitles) {
         SubtitleOptionsRailEmptyContent.LOADING
     } else {
-        SubtitleOptionsRailEmptyContent.FETCH
+        SubtitleOptionsRailEmptyContent.NO_SUBTITLES
     }
 }
 
@@ -136,12 +159,13 @@ internal fun selectedSubtitleLanguageKey(
     subtitleTracks: List<SubtitleTrack>,
     selectedSubtitleIndex: Int,
     selectedAddonSubtitle: AddonSubtitle?,
+    selectionOwnedByApp: Boolean = false,
 ): String {
     selectedAddonSubtitle?.let { return subtitleLanguageKey(it.language) }
     return subtitleTracks
         .firstOrNull { it.index == selectedSubtitleIndex }
         ?.subtitleLanguageKey()
-        ?: subtitleTracks.firstOrNull { it.isSelected }?.subtitleLanguageKey()
+        ?: subtitleTracks.firstOrNull { !selectionOwnedByApp && it.isSelected }?.subtitleLanguageKey()
         ?: SubtitleOffLanguageKey
 }
 
@@ -149,6 +173,7 @@ internal fun selectedSubtitleOptionId(
     subtitleTracks: List<SubtitleTrack>,
     selectedSubtitleIndex: Int,
     selectedAddonSubtitle: AddonSubtitle?,
+    selectionOwnedByApp: Boolean = false,
 ): String? {
     selectedAddonSubtitle?.let { subtitle -> return SubtitleSelectionOption.Addon(subtitle).id }
     return subtitleTracks
@@ -156,7 +181,7 @@ internal fun selectedSubtitleOptionId(
         ?.let { SubtitleSelectionOption.BuiltIn(it) }
         ?.id
         ?: subtitleTracks
-            .firstOrNull { it.isSelected }
+            .firstOrNull { !selectionOwnedByApp && it.isSelected }
             ?.let { SubtitleSelectionOption.BuiltIn(it) }
             ?.id
 }
@@ -164,6 +189,7 @@ internal fun selectedSubtitleOptionId(
 internal fun subtitleLanguageKey(language: String?): String {
     val normalized = normalizeLanguageCode(language) ?: return SubtitleUnknownLanguageKey
     return when (normalized) {
+        "und", "unk", "unknown" -> SubtitleUnknownLanguageKey
         "pt-br", "es-419" -> normalized
         else -> normalized.substringBefore('-').ifBlank { SubtitleUnknownLanguageKey }
     }

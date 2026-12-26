@@ -101,7 +101,7 @@ class NativePlayerControllerSubtitlesTest {
             val latch = CountDownLatch(1).also { bridgeOps.startupLatch.set(it) }
             val controller = NativePlayerController(
                 host = NativePlayerHost(),
-                nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> 99L },
+                nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> 99L },
                 nativeDispose = {},
                 isHostDisplayable = { false },
                 resolveHostView = { 1234L },
@@ -154,7 +154,7 @@ class NativePlayerControllerSubtitlesTest {
             val gate = CompletableDeferred<Unit>()
             val controller = NativePlayerController(
                 host = NativePlayerHost(),
-                nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> 77L },
+                nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> 77L },
                 nativeDispose = {},
                 resolvePlayableLocalSubtitle = { url, _, _ ->
                     gate.await()
@@ -325,7 +325,7 @@ class NativePlayerControllerSubtitlesTest {
             if (local) bridgeOps.startupLatch.set(loaded) else bridgeOps.addLatch.set(loaded)
             controller = NativePlayerController(
                 host = NativePlayerHost(),
-                nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> 99L },
+                nativeCreate = { _, _, _, _, _, _, _, _, _, _, _ -> 99L },
                 nativeDispose = {},
                 isHostDisplayable = { false },
                 resolveHostView = { 1234L },
@@ -384,7 +384,7 @@ class NativePlayerControllerSubtitlesTest {
         val bridgeOps = RecordingSubtitleBridgeOps()
         val controller = NativePlayerController(
             host = NativePlayerHost(),
-            nativeCreate = { _, _, _, _, _, _, _, _, _, eventSink ->
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _, eventSink ->
                 sink.set(eventSink)
                 created.countDown()
                 41L

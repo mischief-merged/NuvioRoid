@@ -224,6 +224,10 @@ fun main(args: Array<String>) {
                 mainWindow?.let { it.isVisible = true; it.toFront(); it.requestFocus() }
             }
         }
+        val notificationShowWindow by rememberUpdatedState(showWindow)
+        LaunchedEffect(isMac) {
+            if (isMac) com.nuvio.app.features.downloads.DesktopDownloadNotifications.run { notificationShowWindow() }
+        }
         val sleepReason = stringResource(Res.string.downloads_sleep_reason)
         val sleepGuard = remember(isMac, sleepReason) {
             if (isMac) runCatching { MacDownloadPowerNative.guard(sleepReason) }
@@ -328,6 +332,10 @@ fun main(args: Array<String>) {
             MacosAppMenuBar(
                 onCloseRequest = requestClose,
                 onMinimizeRequest = { windowState.isMinimized = true },
+                onZoomRequest = {
+                    window.extendedState = com.nuvio.app.features.player.desktop.toggledZoomExtendedState(window.extendedState)
+                },
+                fullscreen = windowState.placement == WindowPlacement.Fullscreen,
             )
             SideEffect {
                 mainWindow = window
@@ -339,10 +347,12 @@ fun main(args: Array<String>) {
             LaunchedEffect(window, appIconState.selected) {
                 val backgroundSuffix = "-transparent"
                 val iconPath = "icons/app-icon-${appIconState.selected.key}$backgroundSuffix.png"
-                Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)?.use { stream ->
-                    ImageIO.read(stream)?.let { image ->
-                        window.iconImages = listOf(image)
+                runCatching {
+                    Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)?.use { stream ->
+                        ImageIO.read(stream)
                     }
+                }.getOrNull()?.let { image ->
+                    window.iconImages = listOf(image)
                 }
             }
 
@@ -359,6 +369,7 @@ fun main(args: Array<String>) {
                 // green-button fullscreen toggle), not just our own shortcuts.
                 snapshotFlow { windowState.placement }
                     .collect { placement ->
+                        com.nuvio.app.features.downloads.DownloadNotificationVisibility.windowFullscreen.value = placement == WindowPlacement.Fullscreen
                         if (DesktopHostOs.current != DesktopHostOs.WINDOWS) {
                             DesktopWindowModeStorage.saveWasFullscreen(placement == WindowPlacement.Fullscreen)
                         }
@@ -377,7 +388,7 @@ fun main(args: Array<String>) {
                         } else {
                             null
                         }
-                        val isWindowed = placement == WindowPlacement.Floating && !isFullscreen
+                        val isWindowed = placement == WindowPlacement.Floating && !isFullscreen && !windowState.isMinimized
                         val geometry = if (isWindowed && position.isSpecified) {
                             DesktopWindowGeometry(
                                 x = position.x.value,
@@ -507,6 +518,7 @@ fun main(args: Array<String>) {
             }
         }
     }
+    com.nuvio.app.features.downloads.DesktopDownloadNotifications.shutdownAndAwait()
     NativePlayerLifecycleCoordinator.Default.shutdownAllAndAwait()
 }
 
@@ -518,12 +530,14 @@ internal fun performDesktopQuit(
         SentryInitializer.close()
     },
     timeoutMs: Long = 5_000L,
+    shutdownNotifications: () -> Unit = { com.nuvio.app.features.downloads.DesktopDownloadNotifications.shutdownAndAwait() },
     exitApplication: () -> Unit,
 ) {
     val completed = AtomicBoolean(false)
     ActivePlayerSessionRegistry.closeActiveSessionBeforeQuit {
         Thread(
             {
+                shutdownNotifications()
                 coordinator.shutdownAllAndAwait(timeoutMs)
                 if (!completed.compareAndSet(false, true)) return@Thread
                 val finish = {

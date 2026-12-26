@@ -21,7 +21,7 @@ class NativePlayerMetadataTest {
         val resolutions = AtomicInteger()
         val backend = object : NativePlayerBackend by RealNativePlayerBackend {}
         val controller = NativePlayerController(NativePlayerHost(), backend = backend,
-            nativeCreate = { _, source, headers, play, position, _, _, _, _, sink ->
+            nativeCreate = { _, source, headers, _, play, position, _, _, _, _, sink ->
                 NativePlayerBridge.createHeadlessMacosForTest(source, headers, play, position, true, sink)
             },
             nativeDispose = { RealNativePlayerBackend.dispose(it); disposed.countDown() },
@@ -35,7 +35,7 @@ class NativePlayerMetadataTest {
         }
         try {
             PlayerSettingsRepository.setAndroidExoChaptersEnabled(true)
-            controller.attach(media.toURI().toString(), emptyMap(), false, 0L, 2, false) { if (it != null) error(it) }
+            controller.attach(media.toURI().toString(), emptyMap(), "", false, 0L, 2, false) { if (it != null) error(it) }
             awaitState { !controller.snapshot().isLoading }
             val info = controller.getMediaInfo()
             assertEquals(32, info.videoWidth)

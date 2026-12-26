@@ -58,6 +58,7 @@ import nuvio.composeapp.generated.resources.settings_tmdb_section_localization
 import nuvio.composeapp.generated.resources.settings_tmdb_section_modules
 import nuvio.composeapp.generated.resources.settings_tmdb_section_title
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 internal fun LazyListScope.tmdbSettingsContent(
     isTablet: Boolean,
@@ -297,7 +298,7 @@ private fun TmdbLanguageRow(
                 draft = it
             },
             enabled = enabled,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().nuvioFocusBorder(OutlinedTextFieldDefaults.shape),
             singleLine = true,
             label = { Text(stringResource(Res.string.settings_tmdb_language_code_label)) },
             colors = OutlinedTextFieldDefaults.colors(

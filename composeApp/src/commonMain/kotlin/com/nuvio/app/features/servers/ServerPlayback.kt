@@ -33,12 +33,16 @@ internal object ServerPlayback {
         val (provider, playback, session) = ServerRepository.call(target.item.connectionId) { provider, session ->
             Triple(provider, provider.preparePlayback(session, ServerPlaybackRequest(target, capabilities())), session)
         }
-        val orphans = synchronized(lock) {
-            val unstarted = active.filterValues { !it.started }.keys.toList()
-            active[playback.url] = ActivePlayback(provider, session, playback)
-            unstarted.mapNotNull(active::remove)
+        val retired = synchronized(lock) {
+            // Retire sessions that never started before adding the new one. Doing it the other way
+            // round removes the new session too whenever it shares its address with an orphan.
+            val orphans = active.filterValues { !it.started }.keys.toList().mapNotNull(active::remove)
+            // A started session at the same address is being replaced: stop it, or its report
+            // worker keeps running and the server never hears that playback ended.
+            val replaced = active.put(playback.url, ActivePlayback(provider, session, playback))
+            orphans + listOfNotNull(replaced)
         }
-        orphans.forEach { it.stop() }
+        retired.forEach { it.stop() }
         return stream.copy(
             url = playback.url,
             externalSubtitles = playback.subtitles + stream.externalSubtitles,
@@ -113,7 +117,7 @@ internal object ServerPlayback {
     ) {
         val playback = url?.let { synchronized(lock) { active[it] } } ?: return
         if (isEnded) {
-            playback.lastPositionMs = positionMs
+            playback.onEnded(positionMs)
             stop(url)
             return
         }
@@ -123,6 +127,12 @@ internal object ServerPlayback {
     fun stop(url: String?) {
         val playback = url?.let { synchronized(lock) { active.remove(it) } } ?: return
         playback.stop()
+    }
+
+    /** Sessions live for the process, so a test that fails part-way must not leave one for the next test. */
+    internal fun stopAllForTest() {
+        val remaining = synchronized(lock) { active.values.toList().also { active.clear() } }
+        remaining.forEach { it.stop() }
     }
 
     private suspend fun restart(
@@ -175,7 +185,7 @@ internal object ServerPlayback {
         )
         var started = false
             private set
-        var lastPositionMs = 0L
+        private var lastPositionMs = 0L
         private var paused = false
         private var lastReportPositionMs = 0L
         private var lastReportAtMs = 0L
@@ -215,7 +225,9 @@ internal object ServerPlayback {
         }
 
         fun onSnapshot(positionMs: Long, isPlaying: Boolean, isLoading: Boolean) = synchronized(lock) {
-            lastPositionMs = positionMs
+            // A loading sample carries no playhead (it reads zero), so it must not replace the
+            // last real position: the stop report would then tell the server to resume from zero.
+            if (!isLoading) lastPositionMs = positionMs
             if (!started) {
                 if (isPlaying && !isLoading) {
                     started = true
@@ -239,8 +251,15 @@ internal object ServerPlayback {
             }
         }
 
+        /** The end of the file can arrive with the clock already reset; never move the stop point back. */
+        fun onEnded(positionMs: Long) = synchronized(lock) {
+            if (positionMs > lastPositionMs) lastPositionMs = positionMs
+        }
+
         fun stop() = synchronized(lock) {
-            send(ServerPlaybackEventType.STOP, lastPositionMs, isPaused = true)
+            // A session that never played and has no position must not report a stop at zero:
+            // the server would take it as the new resume point.
+            send(ServerPlaybackEventType.STOP, lastPositionMs, isPaused = true, played = started || lastPositionMs > 0L)
             controlEvents.close()
             while (progressEvents.tryReceive().isSuccess) {
                 // Drop pending progress reports; the session is over.
@@ -248,10 +267,10 @@ internal object ServerPlayback {
             progressEvents.close()
         }
 
-        private fun send(type: ServerPlaybackEventType, positionMs: Long, isPaused: Boolean) {
+        private fun send(type: ServerPlaybackEventType, positionMs: Long, isPaused: Boolean, played: Boolean = true) {
             lastReportAtMs = nowMs()
             lastReportPositionMs = positionMs
-            val queued = QueuedEvent(sequence++, ServerPlaybackEvent(type, positionMs, isPaused))
+            val queued = QueuedEvent(sequence++, ServerPlaybackEvent(type, positionMs, isPaused, played))
             if (type == ServerPlaybackEventType.PROGRESS) {
                 progressEvents.trySend(queued)
             } else {

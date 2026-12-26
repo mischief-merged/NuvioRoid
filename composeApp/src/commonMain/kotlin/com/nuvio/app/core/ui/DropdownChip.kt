@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -49,6 +51,9 @@ import com.nuvio.app.isDesktop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Focus group of filter chips that sit at the top of a page. */
+const val TopOfPageFilterFocusGroup = "discover_filters"
+
 data class NuvioDropdownOption(
     val key: String,
     val label: String,
@@ -66,6 +71,11 @@ fun NuvioDropdownChip(
     modifier: Modifier = Modifier,
     focusId: String? = null,
     fillWidth: Boolean = false,
+    /**
+     * The focus group of the chip. The default group belongs to filters at the top of a page:
+     * focusing one scrolls the page back to its top. A chip further down a page needs its own.
+     */
+    focusGroupKey: String = TopOfPageFilterFocusGroup,
 ) {
     val tokens = MaterialTheme.nuvio
     var isSheetVisible by remember { mutableStateOf(false) }
@@ -80,11 +90,12 @@ fun NuvioDropdownChip(
                 .then(
                     if (enabled) {
                         Modifier
+                            .nuvioFocusBorder(tokens.shapes.compactCard)
                             .clickable { isSheetVisible = true }
                             .controllerFocusable(
                                 id = focusId ?: "dropdown_chip_$title",
                                 zone = ControllerFocusZone.Content,
-                                groupKey = "discover_filters",
+                                groupKey = focusGroupKey,
                                 enabled = enabled,
                                 selectLabel = label,
                                 onSelect = { isSheetVisible = true },
@@ -135,7 +146,7 @@ fun NuvioDropdownChip(
                     ) {
                         options.forEachIndexed { index, option ->
                             DropdownMenuItem(
-                                modifier = Modifier.controllerFocusable(
+                                modifier = Modifier.nuvioFocusBorder(MaterialTheme.shapes.small).controllerFocusable(
                                     id = "dropdown_item_$index",
                                     zone = ControllerFocusZone.Overlay,
                                     groupKey = "dropdown_items",
@@ -252,10 +263,13 @@ private fun NuvioDropdownOptionsSheet(
                 color = tokens.colors.textPrimary,
             )
             NuvioBottomSheetDivider()
+            val listState = rememberLazyListState()
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = tokens.breakpoints.largePhone),
+                    .heightIn(max = tokens.breakpoints.largePhone)
+                    .nuvioDesktopDragScroll(listState, Orientation.Vertical),
             ) {
                 items(options) { option ->
                     NuvioBottomSheetActionRow(

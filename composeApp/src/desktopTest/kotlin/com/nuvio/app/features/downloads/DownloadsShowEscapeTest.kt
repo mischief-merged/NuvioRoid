@@ -104,6 +104,7 @@ class DownloadsShowEscapeTest {
         compose.waitForIdle()
 
         // Open the show page from the downloads list.
+        compose.showLibraryAsList()
         compose.onNodeWithText("Pantheon").performClick()
         compose.waitForIdle()
         compose.onNodeWithText(text(Res.string.episodes_season, 2)).assertIsDisplayed()
@@ -150,6 +151,7 @@ class DownloadsShowEscapeTest {
         }
         compose.waitForIdle()
 
+        compose.showLibraryAsList()
         compose.onNodeWithText("Pantheon").performClick()
         compose.waitForIdle()
         compose.onNodeWithText(text(Res.string.episodes_season, 2)).assertIsDisplayed()
@@ -188,6 +190,7 @@ class DownloadsShowEscapeTest {
         compose.waitForIdle()
 
         // Open the show page and open the Delete confirmation dialog.
+        compose.showLibraryAsList()
         compose.onNodeWithText("Pantheon").performClick()
         compose.waitForIdle()
         compose.onNodeWithText(text(Res.string.episodes_season, 2)).assertIsDisplayed()

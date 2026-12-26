@@ -25,8 +25,8 @@ internal fun PlayerScreenRuntime.rememberPlayerBadges(): List<StreamBadge> {
     }.collectAsStateWithLifecycle()
     if (!settings.showInPlayer) return emptyList()
     val controller = playerController
-    LaunchedEffect(controller, activeSourceUrl, selectedAudioIndex, controlsVisible, playbackSnapshot.isLoading) {
-        if (controller != null && (controlsVisible || isDesktop) && !playbackSnapshot.isLoading) {
+    LaunchedEffect(controller, activeSourceUrl, selectedAudioIndex, controlsVisible, playbackChromeSnapshot.isLoading) {
+        if (controller != null && (controlsVisible || isDesktop) && !playbackChromeSnapshot.isLoading) {
             streamMediaInfo = controller.getMediaInfo()
         }
     }

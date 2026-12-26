@@ -417,6 +417,12 @@ object DownloadsRepository {
         _hasUnseenCompleted.value = false
     }
 
+    internal suspend fun resetForTest() {
+        val job = synchronized(stateLock) { progressJob }
+        clearLocalState()
+        job?.join()
+    }
+
     fun clearLocalState(): Unit = synchronized(stateLock) {
         val transfers = activeTransfers.values.toList()
         activeTransfers.clear()
@@ -856,7 +862,8 @@ object DownloadsRepository {
             ?.takeIf { it.isNotBlank() }
             ?: return DownloadEnqueueResult.MissingUrl
 
-        if (!sourceUrl.isSupportedDownloadUrl()) {
+        // A ClearKey file would be stored encrypted, with no keys to play it back.
+        if (!sourceUrl.isSupportedDownloadUrl() || stream.behaviorHints.clearKeys != null) {
             return DownloadEnqueueResult.UnsupportedFormat
         }
         // Nobody looks at the address of a download that starts by itself, so it may only go to a
@@ -1803,7 +1810,7 @@ object DownloadsRepository {
                         localUriNormalized
                     }
 
-                _uiState.value = DownloadsUiState(items = normalized, storeProblem = storeProblem)
+                _uiState.value = DownloadsUiState(items = normalized, storeProblem = storeProblem, profileId = profileId)
                 scheduleOfflineIndexRefresh(normalized, force = true)
                 notifyLiveStatusPlatform()
                 // Set once the list is the one just read, and before a hold or a resumed transfer looks at it.

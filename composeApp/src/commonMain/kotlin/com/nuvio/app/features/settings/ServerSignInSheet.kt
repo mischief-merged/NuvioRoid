@@ -57,6 +57,7 @@ import nuvio.composeapp.generated.resources.servers_error_address
 import nuvio.composeapp.generated.resources.servers_error_auth
 import nuvio.composeapp.generated.resources.servers_error_failed
 import nuvio.composeapp.generated.resources.servers_error_forbidden
+import nuvio.composeapp.generated.resources.servers_error_redirected
 import nuvio.composeapp.generated.resources.servers_error_unreachable
 import nuvio.composeapp.generated.resources.servers_error_unsupported
 import nuvio.composeapp.generated.resources.servers_failure_remote_playback
@@ -65,6 +66,7 @@ import nuvio.composeapp.generated.resources.servers_sign_in_subtitle
 import nuvio.composeapp.generated.resources.servers_sign_in_title
 import nuvio.composeapp.generated.resources.servers_username
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 internal data class ServerSignInRequest(
     val provider: ServerProvider,
@@ -98,12 +100,14 @@ internal fun ServerSignInSheet(
     var password by remember { mutableStateOf("") }
     var connecting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<ServerFailure?>(null) }
+    var redirectedTo by remember { mutableStateOf<String?>(null) }
     val canConnect = !connecting && address.isNotBlank() && username.isNotBlank()
 
     fun connect() {
         if (!canConnect) return
         connecting = true
         error = null
+        redirectedTo = null
         scope.launch {
             try {
                 val connection = ServerRepository.connect(request.provider, address, username.trim(), password)
@@ -112,6 +116,7 @@ internal fun ServerSignInSheet(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ServerException) {
+                redirectedTo = failure.redirectedTo
                 error = failure.failure
             } catch (_: Exception) {
                 error = ServerFailure.FAILED
@@ -147,7 +152,7 @@ internal fun ServerSignInSheet(
                         address = it
                         error = null
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().nuvioFocusBorder(tokens.shapes.button),
                     enabled = !connecting,
                     singleLine = true,
                     label = { Text(stringResource(Res.string.servers_address)) },
@@ -167,7 +172,7 @@ internal fun ServerSignInSheet(
                         username = it
                         error = null
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().nuvioFocusBorder(tokens.shapes.button),
                     enabled = !connecting,
                     singleLine = true,
                     label = { Text(stringResource(Res.string.servers_username)) },
@@ -197,7 +202,8 @@ internal fun ServerSignInSheet(
             error?.let { failure ->
                 Spacer(modifier = Modifier.height(NuvioTokens.Space.s10))
                 Text(
-                    text = failure.signInMessage(request.provider),
+                    text = redirectedTo?.let { stringResource(Res.string.servers_error_redirected, it) }
+                        ?: failure.signInMessage(request.provider),
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.colors.danger,
                 )

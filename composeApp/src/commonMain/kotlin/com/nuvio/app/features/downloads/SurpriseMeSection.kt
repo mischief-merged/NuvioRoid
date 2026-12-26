@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.NuvioSectionLabel
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioTokens
@@ -93,7 +95,7 @@ internal fun SurpriseMeSection(
             )
             if (enabled) {
                 TextButton(
-                    modifier = Modifier.semantics { contentDescription = checkNowText },
+                    modifier = Modifier.semantics { contentDescription = checkNowText }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = {
                         controller.checkNow()
                         NuvioToastController.show(checkingToastText)
@@ -140,7 +142,7 @@ internal fun SurpriseMeSection(
                 style = MaterialTheme.typography.bodyMedium,
                 color = tokens.colors.textPrimary,
             )
-            TextButton(onClick = { countPickerProfileId = profileId }) {
+            TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { countPickerProfileId = profileId }) {
                 Text(
                     text = stringResource(Res.string.downloads_surprise_change_count),
                     style = MaterialTheme.typography.labelLarge,
@@ -193,13 +195,13 @@ internal fun SurpriseMeSection(
                             horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TextButton(onClick = { offerDialogProfileId = profileId to currentOffer }) {
+                            TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { offerDialogProfileId = profileId to currentOffer }) {
                                 Text(
                                     text = stringResource(Res.string.downloads_surprise_offer_auto_action),
                                     style = MaterialTheme.typography.labelLarge,
                                 )
                             }
-                            TextButton(onClick = { controller.dismissAutoDownloadOffer(profileId) }) {
+                            TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { controller.dismissAutoDownloadOffer(profileId) }) {
                                 Text(
                                     text = stringResource(Res.string.downloads_surprise_offer_dismiss),
                                     style = MaterialTheme.typography.labelLarge,
@@ -324,13 +326,13 @@ private fun SurprisePickCard(
             }
             if (pick.status == SurprisePickStatus.PendingSkip) {
                 TextButton(
-                    modifier = Modifier.semantics { contentDescription = undoDescription },
+                    modifier = Modifier.semantics { contentDescription = undoDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = onUndoSkip,
                 ) {
                     Text(text = stringResource(Res.string.downloads_undo), style = MaterialTheme.typography.labelLarge)
                 }
                 if (item != null && item.status == DownloadStatus.Completed) {
-                    TextButton(onClick = onDeleteNow) {
+                    TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = onDeleteNow) {
                         Text(
                             text = stringResource(Res.string.downloads_auto_delete_now),
                             style = MaterialTheme.typography.labelLarge,
@@ -340,7 +342,7 @@ private fun SurprisePickCard(
             } else {
                 TextButton(
                     enabled = item?.isPlayable == true,
-                    modifier = Modifier.semantics { contentDescription = watchDescription },
+                    modifier = Modifier.semantics { contentDescription = watchDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = onWatch,
                 ) {
                     Text(
@@ -349,7 +351,7 @@ private fun SurprisePickCard(
                     )
                 }
                 TextButton(
-                    modifier = Modifier.semantics { contentDescription = skipDescription },
+                    modifier = Modifier.semantics { contentDescription = skipDescription }.nuvioFocusBorder(ButtonDefaults.textShape),
                     onClick = onSkip,
                 ) {
                     Text(

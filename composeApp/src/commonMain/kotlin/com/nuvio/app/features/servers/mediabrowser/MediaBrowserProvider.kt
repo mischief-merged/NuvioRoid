@@ -100,6 +100,11 @@ internal abstract class MediaBrowserProvider(
                 ?.let { normalizeServerAddress(it, apiPath) }
                 ?.takeIf { it != baseUrl }
                 ?: throw ServerException(ServerFailure.FAILED)
+            // Whatever answers at the new address would receive the password next. Only the same
+            // server is followed without asking; anything else is shown to the person instead.
+            if (!redirectStaysOnServer(baseUrl, redirected)) {
+                throw ServerException(ServerFailure.FAILED, "Redirected to another address", redirectedTo = redirected)
+            }
             val retried = client.execute(HttpMethod.Get, redirected + apiPath, path, token = null)
             return redirected to client.json.decodeFromString(PublicInfo.serializer(), retried.body)
         }
@@ -513,6 +518,21 @@ internal abstract class MediaBrowserProvider(
         playback: ServerPlaybackSession,
         event: ServerPlaybackEvent,
     ) {
+        if (event.type == ServerPlaybackEventType.STOP && !event.played) {
+            // A stop report at zero clears the saved resume point even when nothing played.
+            // Only a server conversion needs ending, and it has its own request.
+            val playSessionId = playback.playSessionId
+            if (playback.playMethod != ServerPlayMethod.DIRECT_PLAY && !playSessionId.isNullOrBlank()) {
+                client.execute(
+                    method = HttpMethod.Delete,
+                    baseUrl = session.apiRoot,
+                    path = "/Videos/ActiveEncodings",
+                    token = session.token,
+                    query = mapOf("deviceId" to client.deviceId, "playSessionId" to playSessionId),
+                )
+            }
+            return
+        }
         val path = when (event.type) {
             ServerPlaybackEventType.START -> "/Sessions/Playing"
             ServerPlaybackEventType.STOP -> "/Sessions/Playing/Stopped"

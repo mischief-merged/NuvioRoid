@@ -36,6 +36,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 internal fun LazyListScope.downloadSettingsContent(isTablet: Boolean) {
     item {
@@ -80,6 +82,7 @@ internal fun DownloadSettingsContent(profileId: Int, isTablet: Boolean) {
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        DownloadNotificationSetting(isTablet)
         SettingsGroup(isTablet = isTablet) {
             SettingsSwitchRow(
                 title = stringResource(Res.string.download_profile_ask),
@@ -192,7 +195,7 @@ private fun DownloadProfileEditor(
         if (profile.id.isBlank()) Res.string.download_profile_create else Res.string.download_profile_edit,
     )) {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(name, { name = it.take(80) }, label = { Text(stringResource(Res.string.download_profile_name)) }, singleLine = true, enabled = !busy)
+            OutlinedTextField(modifier = Modifier.nuvioFocusBorder(OutlinedTextFieldDefaults.shape), value = name, onValueChange = { name = it.take(80) }, label = { Text(stringResource(Res.string.download_profile_name)) }, singleLine = true, enabled = !busy)
             DownloadPreferenceEditor(choices.quality, choices.maxBitrateMbps, choices.audioLanguage,
                 onQualityChange = {
                     if (it != choices.quality) choices = choices.copy(quality = it,
@@ -201,10 +204,10 @@ private fun DownloadProfileEditor(
                 onMaxBitrateChange = { choices = choices.copy(maxBitrateMbps = it) },
                 onAudioLanguageChange = { choices = choices.copy(audioLanguage = it) }, enabled = !busy)
             Text(stringResource(Res.string.download_profile_range_help), style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(filmMin, { filmMin = it }, label = { Text(stringResource(Res.string.download_profile_film_min)) }, singleLine = true, enabled = !busy)
-            OutlinedTextField(filmMax, { filmMax = it }, label = { Text(stringResource(Res.string.download_profile_film_max)) }, singleLine = true, enabled = !busy)
-            OutlinedTextField(episodeMin, { episodeMin = it }, label = { Text(stringResource(Res.string.download_profile_episode_min)) }, singleLine = true, enabled = !busy)
-            OutlinedTextField(episodeMax, { episodeMax = it }, label = { Text(stringResource(Res.string.download_profile_episode_max)) }, singleLine = true, enabled = !busy)
+            OutlinedTextField(modifier = Modifier.nuvioFocusBorder(OutlinedTextFieldDefaults.shape), value = filmMin, onValueChange = { filmMin = it }, label = { Text(stringResource(Res.string.download_profile_film_min)) }, singleLine = true, enabled = !busy)
+            OutlinedTextField(modifier = Modifier.nuvioFocusBorder(OutlinedTextFieldDefaults.shape), value = filmMax, onValueChange = { filmMax = it }, label = { Text(stringResource(Res.string.download_profile_film_max)) }, singleLine = true, enabled = !busy)
+            OutlinedTextField(modifier = Modifier.nuvioFocusBorder(OutlinedTextFieldDefaults.shape), value = episodeMin, onValueChange = { episodeMin = it }, label = { Text(stringResource(Res.string.download_profile_episode_min)) }, singleLine = true, enabled = !busy)
+            OutlinedTextField(modifier = Modifier.nuvioFocusBorder(OutlinedTextFieldDefaults.shape), value = episodeMax, onValueChange = { episodeMax = it }, label = { Text(stringResource(Res.string.download_profile_episode_max)) }, singleLine = true, enabled = !busy)
             DialogOption(stringResource(Res.string.download_profile_efficient), selected = efficient,
                 onClick = { efficient = !efficient }, enabled = !busy, role = androidx.compose.ui.semantics.Role.Checkbox)
             DialogOption(stringResource(Res.string.download_profile_largest), selected = largest,

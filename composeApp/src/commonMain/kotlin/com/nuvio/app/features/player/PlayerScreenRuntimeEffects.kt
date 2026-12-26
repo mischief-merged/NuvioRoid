@@ -51,6 +51,7 @@ import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.hasLikelyExpiringPlaybackCredentials
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
+import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
@@ -286,13 +287,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
 
     LaunchedEffect(playerController) {
         val controller = playerController ?: return@LaunchedEffect
-        controller.setOnExternalSubtitleLoadFailed { _ ->
-            selectedAddonSubtitleId = null
-            selectedSubtitleIndex = -1
-            useCustomSubtitles = false
-            isUserExplicitSubtitleSelection = false
-            refreshTracks()
-        }
+        configureExternalSubtitleFailureListener(controller)
     }
 
     LaunchedEffect(
@@ -318,13 +313,22 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
 
     BindAudioDelayEffects()
     BindAudioAmplificationEffects()
+    BindNightModeEffects()
 
     LaunchedEffect(selectedAddonSubtitleId, useCustomSubtitles, activeSourceUrl) {
         subtitleAutoSyncState = SubtitleAutoSyncUiState()
     }
 
+    val isAssActive = isAssSubtitleStyleActive
     val activeStyle = activeSubtitleStyle
-    LaunchedEffect(playerController, activeStyle, playerSettingsUiState.useLibass) {
+    LaunchedEffect(
+        playerController,
+        activeStyle,
+        isAssActive,
+        selectedSubtitleIndex,
+        selectedAddonSubtitleId,
+        playerSettingsUiState.useLibass,
+    ) {
         playerController?.applySubtitleStyle(activeStyle, playerSettingsUiState.useLibass)
     }
 
@@ -414,26 +418,26 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         applyPreferredServerAudioTrack()
     }
 
-    LaunchedEffect(playbackSnapshot.isLoading, playerController, preferredAudioLanguageTargets) {
-        if (!playbackSnapshot.isLoading && playerController != null) {
+    LaunchedEffect(playbackChromeSnapshot.isLoading, playerController, preferredAudioLanguageTargets) {
+        if (!playbackChromeSnapshot.isLoading && playerController != null) {
             refreshTracks()
         }
     }
 
-    LaunchedEffect(playbackSnapshot.isLoading, playerController, playerControllerSourceUrl, activeSourceUrl) {
-        if (!playbackSnapshot.isLoading) loadChaptersIfNeeded()
+    LaunchedEffect(playbackChromeSnapshot.isLoading, playerController, playerControllerSourceUrl, activeSourceUrl) {
+        if (!playbackChromeSnapshot.isLoading) loadChaptersIfNeeded()
     }
 
     LaunchedEffect(
         playerController,
-        playbackSnapshot.isLoading,
+        playbackChromeSnapshot.isLoading,
         preferredAudioSelectionApplied,
         preferredSubtitleSelectionApplied,
         trackPreferenceRestoreApplied,
         addonSubtitles,
         isLoadingAddonSubtitles,
     ) {
-        if (playerController == null || playbackSnapshot.isLoading) {
+        if (playerController == null || playbackChromeSnapshot.isLoading) {
             return@LaunchedEffect
         }
         if (trackPreferenceRestoreApplied && preferredAudioSelectionApplied && preferredSubtitleSelectionApplied) {
@@ -470,15 +474,15 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     LaunchedEffect(
         playerController,
         playerControllerSourceUrl,
-        playbackSnapshot.isLoading,
-        playbackSnapshot.durationMs,
+        playbackChromeSnapshot.isLoading,
+        playbackChromeSnapshot.durationMs,
         activeInitialPositionMs,
         activeInitialProgressFraction,
         initialSeekApplied,
     ) {
         val controller = playerController ?: return@LaunchedEffect
         if (playerControllerSourceUrl != activeSourceUrl) return@LaunchedEffect
-        if (initialSeekApplied || playbackSnapshot.isLoading) return@LaunchedEffect
+        if (initialSeekApplied || playbackChromeSnapshot.isLoading) return@LaunchedEffect
         if (isPartySynced && PartyRepository.playback.value != null) {
             initialSeekApplied = true
             return@LaunchedEffect
@@ -489,8 +493,8 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
             ?.coerceIn(0f, 1f)
         val targetPositionMs = when {
             activeInitialPositionMs > 0L -> activeInitialPositionMs
-            progressFraction != null && playbackSnapshot.durationMs > 0L -> {
-                (playbackSnapshot.durationMs.toDouble() * progressFraction.toDouble()).toLong()
+            progressFraction != null && playbackChromeSnapshot.durationMs > 0L -> {
+                (playbackChromeSnapshot.durationMs.toDouble() * progressFraction.toDouble()).toLong()
             }
             progressFraction != null -> return@LaunchedEffect
             else -> 0L
@@ -514,7 +518,11 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
 
     DisposableEffect(activeSourceUrl) {
         val effectSourceUrl = activeSourceUrl
-        onDispose { ServerPlayback.stop(effectSourceUrl) }
+        onDispose {
+            ServerPlayback.stop(effectSourceUrl)
+            // Only the session that still plays this URL is closed; a newer one keeps playing.
+            UsenetPlayback.release(effectSourceUrl)
+        }
     }
 
     BindPlayerQuitAndDisposeEffects()
@@ -538,6 +546,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         PlayerStreamsRepository.setPlaybackInFocus(playbackInFocus)
         PlayerStreamsRepository.pauseSearchForPlayback()
         onDispose {
+            endCaptionReplay(restore = true)
             emitAddonPlayerProgressEvent()
             args.launchId?.let { launchId ->
                 PlayerLaunchStore.update(launchId) { currentLaunch(it) }
@@ -679,9 +688,12 @@ internal fun PlayerScreenRuntime.BindPlayerUiVisibilityEffects() {
         snapshotSignals.isLoading,
         snapshotSignals.durationMs,
         errorMessage,
+        stillWatchingCountdown != null,
     ) {
         pausedOverlayVisible = false
-        if (!playerSettingsUiState.pauseOverlayEnabled || playbackSnapshot.isPlaying || playbackSnapshot.isLoading || playbackSnapshot.durationMs <= 0L || errorMessage != null) {
+        if (!playerSettingsUiState.pauseOverlayEnabled || playbackSnapshot.isPlaying || playbackSnapshot.isLoading || playbackSnapshot.durationMs <= 0L || errorMessage != null ||
+            stillWatchingCountdown != null
+        ) {
             return@LaunchedEffect
         }
         delay(5000)
@@ -1085,7 +1097,11 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
                 videoId = info.videoId,
             )
         } == true
-        onNextEpisodeThresholdChanged(canPlayNext = canPlayNextOffline)
+        onNextEpisodeThresholdChanged(canPlayNextOffline)
+    }
+
+    LaunchedEffect(stillWatchingCountdown != null, playbackSnapshot.isPlaying) {
+        onStillWatchingPlaybackChanged(playbackSnapshot.isPlaying)
     }
 }
 
@@ -1177,6 +1193,7 @@ internal fun PlayerScreenRuntime.tryRefreshExpiredLinkAfterError(message: String
         try {
             PlayerStreamsRepository.loadSources(
                 type = type,
+                parentMetaId = parentMetaId,
                 videoId = currentVideoId,
                 season = season,
                 episode = episode,
@@ -1274,6 +1291,7 @@ private fun PlayerScreenRuntime.retryServerSourceAfterError(message: String?): B
             controlsVisible = !playerControlsLocked
             return@launch
         }
+        endCaptionReplay(restore = true)
         startupSubtitleSelection = null
         externalSubtitles = playback.subtitles
         activeSourceUrl = playback.url
@@ -1324,3 +1342,16 @@ internal fun findCredentialRefreshCandidate(
 
 private const val CREDENTIAL_REFRESH_POLL_COUNT = 30
 private const val CREDENTIAL_REFRESH_POLL_INTERVAL_MS = 500L
+
+internal fun PlayerScreenRuntime.configureExternalSubtitleFailureListener(controller: PlayerEngineController) {
+    controller.setOnExternalSubtitleLoadFailed { _ ->
+        if (playerController !== controller) return@setOnExternalSubtitleLoadFailed
+        endCaptionReplayForSubtitleResult()
+        controller.selectSubtitleTrack(-1)
+        selectedAddonSubtitleId = null
+        selectedSubtitleIndex = -1
+        useCustomSubtitles = false
+        isUserExplicitSubtitleSelection = false
+        refreshTracks()
+    }
+}

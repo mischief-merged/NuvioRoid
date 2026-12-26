@@ -127,6 +127,12 @@ object DeviceLinkAuthRepository {
         _state.value = DeviceLinkAuthState.Idle
     }
 
+    internal suspend fun cancelAndWait() {
+        val job = activeJob
+        cancel()
+        job?.join()
+    }
+
     private fun isCurrentAttempt(myAttemptId: Long, configuration: ServerConfiguration): Boolean =
         attemptCounter.value == myAttemptId &&
             ServerConfigurationRepository.active.value.backendUrl == configuration.backendUrl

@@ -22,7 +22,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <clocale>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -60,6 +62,7 @@ struct Player {
     std::atomic<bool> ended{false};
     jobject eventSink = nullptr;    // global ref, JS control events dispatch here
     jmethodID eventMethod = nullptr; // onPlayerEvent(String, double)
+    jmethodID logMethod = nullptr;
     // Phase 2: WebKitGTK controls overlay, all touched only on the GTK thread
     GtkWidget *gtkWindow = nullptr;
     WebKitWebView *webview = nullptr;
@@ -115,6 +118,16 @@ struct Player {
     // delivered): Kotlin dedups by structure and may never resend, so this is
     // also what restores the page after a web-process crash/reload.
     std::string pendingControlsJson;
+    std::mutex subtitleStyleMutex;
+    bool hasAppliedSubtitleStyle = false;
+    bool subtitleUseLibass = true;
+    bool subtitleBold = false;
+    double subtitleFontSize = 54.0;
+    int64_t subtitleRawPosition = 90;
+    std::string appliedSubtitleAssOverride;
+    std::string appliedSubtitleAssStyleOverride;
+    double appliedSubtitleScale = 1.0;
+    int64_t appliedSubtitlePosition = 90;
     std::atomic<bool> firstFrameShown{false};  // gates the loading-screen composite
     // Keyboard shortcuts render a small feedback toast in the page without
     // revealing the chrome, so they open the composite gate for a bounded
@@ -126,6 +139,7 @@ struct Player {
     // state JSON so the gate stays open while either is on screen.
     bool skipPromptShown = false;
     bool nextEpisodeShown = false;
+    bool openingShown = false;
     // X input focus owner before the overlay grabbed it (teardown restores it;
     // 0 = nothing saved). The overlay holds real X focus while the player is
     // attached — WKWebView/WebView2 parity — so the page's own keydown
@@ -287,6 +301,15 @@ std::string jstringToUtf8(JNIEnv *env, jstring value) {
 
 jstring utf8ToJstring(JNIEnv *env, const std::string &value) {
     return env->NewStringUTF(value.c_str());
+}
+
+jstring utf8ToJstringChecked(JNIEnv *env, const char *value) {
+    glong length = 0;
+    gunichar2 *utf16 = g_utf8_to_utf16(value ? value : "", -1, nullptr, &length, nullptr);
+    if (!utf16) return nullptr;
+    jstring result = env->NewString(reinterpret_cast<const jchar *>(utf16), (jsize)length);
+    g_free(utf16);
+    return result;
 }
 
 double mpvGetDouble(mpv_handle *mpv, const char *name) {
@@ -762,7 +785,7 @@ void compositeOverlay(Player *player) {
     // hidden (always visible on macOS/Windows, whose webviews are real layers).
     bool active = loading || paused || player->overlayActive || player->fadeTicks > 0 ||
                   player->toastTicks > 0 || player->skipPromptShown ||
-                  player->nextEpisodeShown;
+                  player->nextEpisodeShown || player->openingShown;
     // Track the host (video) size BEFORE the activity gate: on resize/fullscreen
     // the host canvas changes size but the overlay does not, so the controls +
     // their click hit-area drift out of alignment. This must also run while the
@@ -925,7 +948,7 @@ std::string mpvGetStr(mpv_handle *mpv, const std::string &name) {
 
 // Build the formatted track list both the controls webview and the Kotlin
 // NativeMpvTrack decoder expect (macOS parity — mirrors tracksJsonForType):
-// [{"index":N,"id":"..","label":"..","language":"..","selected":bool,"forced":bool}]
+// [{"index":N,"id":"..","label":"..","language":"..","codec":"..","selected":bool,"forced":bool}]
 // (raw mpv track-list JSON does NOT match: id is an int, no index/label, lang!=language.)
 std::string buildTracksJson(mpv_handle *mpv, const char *wantedType) {
     if (!mpv) return "[]";
@@ -973,7 +996,7 @@ std::string buildTracksJson(mpv_handle *mpv, const char *wantedType) {
             extra += d;
         };
         if (isAudio) appendDetail(channels);
-        appendDetail(codec);
+        if (!isSub) appendDetail(codec);
         std::string label = extra.empty() ? base : base + " (" + extra + ")";
 
         if (!first) out += ",";
@@ -982,6 +1005,7 @@ std::string buildTracksJson(mpv_handle *mpv, const char *wantedType) {
              + ",\"id\":\"" + std::to_string(id) + "\""
              + ",\"label\":\"" + jsonEscape(label) + "\""
              + ",\"language\":\"" + jsonEscape(lang) + "\""
+             + ",\"codec\":\"" + jsonEscape(codec) + "\""
              + ",\"selected\":" + (selected ? "true" : "false")
              + ",\"forced\":" + (forced ? "true" : "false")
              + "}";
@@ -990,6 +1014,8 @@ std::string buildTracksJson(mpv_handle *mpv, const char *wantedType) {
     out += "]";
     return out;
 }
+
+static void syncLinuxSubtitleTrackOverride(Player *p, bool force);
 
 gboolean pushPlayerUpdate(gpointer data) {
     auto *player = static_cast<Player *>(data);
@@ -1025,6 +1051,7 @@ gboolean pushPlayerUpdate(gpointer data) {
     volumeLevel = std::max(0.0, std::min(kMaxVolumePercent / 100.0, volumeLevel));
     bool paused = mpvGetFlag(player->mpv, "pause");
     bool loading = playerLoading(player);
+    syncLinuxSubtitleTrackOverride(player, false);
     std::string audioTracks = buildTracksJson(player->mpv, "audio");
     std::string subtitleTracks = buildTracksJson(player->mpv, "sub");
     char head[224];
@@ -1463,6 +1490,11 @@ gboolean applyControlsOnGtk(gpointer data) {
         u->player->skipPromptShown = jsonFlag(u->json, "skipPromptVisible", false) &&
                                      !jsonFlag(u->json, "skipPromptDismissed", false);
         u->player->nextEpisodeShown = jsonFlag(u->json, "nextEpisodeVisible", false);
+        bool openingShown = jsonFlag(u->json, "showOpeningOverlay", false) &&
+                            jsonFlag(u->json, "isLoading", false);
+        if (u->player->openingShown && !openingShown)
+            u->player->fadeTicks = std::max(u->player->fadeTicks, 18);
+        u->player->openingShown = openingShown;
         u->player->pendingControlsJson = std::move(u->json);
         flushControlsJson(u->player);
     }
@@ -1633,8 +1665,30 @@ gboolean warmupOnGtk(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+void sendPlayerLog(JNIEnv *env, Player *player, const mpv_event_log_message *msg) {
+    if (!env || !player->eventSink || !player->logMethod || !msg->text) return;
+    jstring prefix = utf8ToJstringChecked(env, msg->prefix);
+    jstring text = utf8ToJstringChecked(env, msg->text);
+    if (prefix && text) {
+        env->CallVoidMethod(player->eventSink, player->logMethod, prefix, (jint)msg->log_level, text);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (prefix) env->DeleteLocalRef(prefix);
+    if (text) env->DeleteLocalRef(text);
+}
+
+void sendPlayerEvent(JNIEnv *env, Player *player, const char *type, double value) {
+    if (!env || !player->eventSink || !player->eventMethod) return;
+    jstring jtype = env->NewStringUTF(type);
+    env->CallVoidMethod(player->eventSink, player->eventMethod, jtype, (jdouble)value);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (jtype) env->DeleteLocalRef(jtype);
+}
+
 // Drains the mpv event queue so the core keeps running and tracks EOF.
 void runEventLoop(Player *player) {
+    JNIEnv *env = nullptr;
+    if (gVm && gVm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) != JNI_OK) env = nullptr;
     while (player->running.load()) {
         mpv_event *event = mpv_wait_event(player->mpv, 0.05);
         if (!event || event->event_id == MPV_EVENT_NONE) continue;
@@ -1650,13 +1704,19 @@ void runEventLoop(Player *player) {
                 break;
             case MPV_EVENT_LOG_MESSAGE: {
                 auto *msg = static_cast<mpv_event_log_message *>(event->data);
-                if (msg) NUVIO_LOG("mpv[%s] %s: %s", msg->level, msg->prefix, msg->text);
+                if (msg) {
+                    NUVIO_LOG("mpv[%s] %s: %s", msg->level, msg->prefix, msg->text);
+                    sendPlayerLog(env, player, msg);
+                }
                 break;
             }
             case MPV_EVENT_END_FILE: {
                 auto *end = static_cast<mpv_event_end_file *>(event->data);
                 if (end && end->reason == MPV_END_FILE_REASON_EOF) {
                     player->ended.store(true);
+                }
+                if (end && end->reason == MPV_END_FILE_REASON_ERROR) {
+                    sendPlayerEvent(env, player, "mpvEndFileError", end->error);
                 }
                 break;
             }
@@ -1674,6 +1734,57 @@ void runEventLoop(Player *player) {
                 break;
         }
     }
+    if (env) gVm->DetachCurrentThread();
+}
+
+static void syncLinuxSubtitleTrackOverride(Player *p, bool force) {
+    if (!p || !p->mpv) return;
+    std::lock_guard<std::mutex> lock(p->subtitleStyleMutex);
+    if (!p->hasAppliedSubtitleStyle) return;
+    std::string codec = mpvGetStr(p->mpv, "current-tracks/sub/codec");
+    for (char &ch : codec) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    bool isAss = codec == "ass" || codec == "ssa";
+    double assScale = p->subtitleFontSize / 54.0;
+    std::string assOverride = !isAss
+        ? "no"
+        : (!p->subtitleUseLibass ? "force" : (std::abs(assScale - 1.0) <= 0.001 ? "no" : "scale"));
+    double effectiveScale = assOverride == "scale" ? assScale : 1.0;
+    int64_t effectivePosition = assOverride == "scale" ? 100 : p->subtitleRawPosition;
+    std::string styleOverride = assOverride == "force"
+        ? (p->subtitleBold ? "Bold=1" : "Bold=0")
+        : "";
+
+    bool overrideChanged = force || p->appliedSubtitleAssOverride != assOverride;
+    bool styleOverrideChanged = force || overrideChanged || p->appliedSubtitleAssStyleOverride != styleOverride;
+    bool scaleChanged = force || p->appliedSubtitleScale != effectiveScale;
+    bool positionChanged = force || p->appliedSubtitlePosition != effectivePosition;
+
+    if (overrideChanged) {
+        mpv_set_property_string(p->mpv, "sub-ass-override", assOverride.c_str());
+    }
+    if (styleOverrideChanged) {
+        const char *styleOverridesCommand[] = {
+            "change-list",
+            "sub-ass-style-overrides",
+            styleOverride.empty() ? "clr" : "set",
+            styleOverride.empty() ? "" : styleOverride.c_str(),
+            nullptr
+        };
+        mpv_command(p->mpv, styleOverridesCommand);
+    }
+    if (scaleChanged) {
+        mpvSetDouble(p->mpv, "sub-scale", effectiveScale);
+    }
+    if (positionChanged) {
+        std::string pos = std::to_string(effectivePosition);
+        mpv_set_property_string(p->mpv, "sub-pos", pos.c_str());
+    }
+    p->appliedSubtitleAssOverride = assOverride;
+    p->appliedSubtitleAssStyleOverride = styleOverride;
+    p->appliedSubtitleScale = effectiveScale;
+    p->appliedSubtitlePosition = effectivePosition;
 }
 
 } // namespace
@@ -1722,7 +1833,7 @@ JNIEXPORT jboolean JNICALL NP(initGtkEarly)(JNIEnv *, jobject) {
 
 JNIEXPORT jlong JNICALL NP(create)(
     JNIEnv *env, jobject /*thiz*/, jlong hostViewPtr, jstring sourceUrl,
-    jobjectArray headerLines, jboolean playWhenReady, jlong initialPositionMs,
+    jobjectArray headerLines, jstring lavfOptions, jboolean playWhenReady, jlong initialPositionMs,
     jstring controlsPageUrl, jint decoderPriority,
     jboolean /*nvidiaRtxSuperResolutionEnabled*/, jboolean /*nvidiaRtxHdrEnabled*/, jobject eventSink) {
 
@@ -1761,10 +1872,12 @@ JNIEXPORT jlong JNICALL NP(create)(
         }
         if (!headers.empty()) headerFields = joinHeaderFields(headers);
     }
+    // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions). Never logged.
+    const std::string lavf = lavfOptions ? jstringToUtf8(env, lavfOptions) : std::string();
 
     auto configure = [&](mpv_handle *m, const char *gpuCtx, const char *hwdec) {
         // Surface mpv's own diagnostics (drained by the event thread).
-        mpv_request_log_messages(m, nuvioDebug() ? "v" : "no");
+        mpv_request_log_messages(m, nuvioDebug() ? "v" : "info");
         // Embed into the host AWT Canvas's X11 window.
         if (!wid.empty()) mpv_set_option_string(m, "wid", wid.c_str());
 
@@ -1776,6 +1889,7 @@ JNIEXPORT jlong JNICALL NP(create)(
         mpv_set_option_string(m, "input-cursor", "no");
         mpv_set_option_string(m, "cursor-autohide", "no");
         mpv_set_option_string(m, "keep-open", "yes");
+        mpv_set_option_string(m, "sub-ass-override", "no");
         mpv_set_option_string(m, "volume-max", "200");
         mpv_set_option_string(m, "idle", "yes");
         mpv_set_option_string(m, "vo", "gpu");
@@ -1821,6 +1935,9 @@ JNIEXPORT jlong JNICALL NP(create)(
 
         if (!headerFields.empty()) {
             mpv_set_option_string(m, "http-header-fields", headerFields.c_str());
+        }
+        if (!lavf.empty()) {
+            mpv_set_option_string(m, "demuxer-lavf-o", lavf.c_str());
         }
         if (initialPositionMs > 0) {
             std::string start = std::to_string(initialPositionMs / 1000.0);
@@ -1888,6 +2005,11 @@ JNIEXPORT jlong JNICALL NP(create)(
         player->eventSink = env->NewGlobalRef(eventSink);
         jclass sinkClass = env->GetObjectClass(eventSink);
         player->eventMethod = env->GetMethodID(sinkClass, "onPlayerEvent", "(Ljava/lang/String;D)V");
+        player->logMethod = env->GetMethodID(sinkClass, "onPlayerLog", "(Ljava/lang/String;ILjava/lang/String;)V");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            player->logMethod = nullptr;
+        }
         env->DeleteLocalRef(sinkClass);
     }
 
@@ -2150,7 +2272,17 @@ JNIEXPORT void JNICALL NP(applySubtitleStyle)(
     jboolean useLibass, jboolean stripSdh) {
     Player *p = asPlayer(handle);
     if (!p) return;
-    mpv_set_property_string(p->mpv, "sub-ass-override", "no");
+    double size = std::max(18.0, std::min(120.0, static_cast<double>(fontSize)));
+    int64_t position = std::max(0, std::min(150, static_cast<int>(subPos)));
+    {
+        std::lock_guard<std::mutex> lock(p->subtitleStyleMutex);
+        p->hasAppliedSubtitleStyle = true;
+        p->subtitleUseLibass = useLibass == JNI_TRUE;
+        p->subtitleBold = bold == JNI_TRUE;
+        p->subtitleFontSize = size;
+        p->subtitleRawPosition = position;
+    }
+    syncLinuxSubtitleTrackOverride(p, true);
     mpv_set_property_string(p->mpv, "sub-color", jstringToUtf8(env, textColor).c_str());
     mpv_set_property_string(p->mpv, "sub-border-color", jstringToUtf8(env, outlineColor).c_str());
     std::string background = jstringToUtf8(env, backgroundColor);
@@ -2161,10 +2293,7 @@ JNIEXPORT void JNICALL NP(applySubtitleStyle)(
     std::string border = std::to_string(outlineSize);
     mpv_set_property_string(p->mpv, "sub-border-size", border.c_str());
     mpv_set_property_string(p->mpv, "sub-bold", bold == JNI_TRUE ? "yes" : "no");
-    std::string size = std::to_string(fontSize);
-    mpv_set_property_string(p->mpv, "sub-font-size", size.c_str());
-    std::string pos = std::to_string(subPos);
-    mpv_set_property_string(p->mpv, "sub-pos", pos.c_str());
+    mpvSetDouble(p->mpv, "sub-font-size", size);
     // Strip captions written for deaf and hard-of-hearing viewers.
     mpv_set_property_string(p->mpv, "sub-filter-sdh", stripSdh == JNI_TRUE ? "yes" : "no");
     mpv_set_property_string(p->mpv, "sub-filter-sdh-harder", stripSdh == JNI_TRUE ? "yes" : "no");

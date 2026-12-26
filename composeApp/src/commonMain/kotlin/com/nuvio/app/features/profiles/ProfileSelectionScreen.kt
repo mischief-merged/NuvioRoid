@@ -1,11 +1,8 @@
 package com.nuvio.app.features.profiles
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,8 +47,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +90,7 @@ fun ProfileSelectionScreen(
     onBack: (() -> Unit)? = null,
     interactionEnabled: Boolean = true,
     activeProfileIndex: Int? = null,
-    contentVisible: Boolean = true,
+    onHoverColorChange: (Color?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
@@ -131,7 +128,6 @@ fun ProfileSelectionScreen(
     }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val backgroundProfile = profileState.activeProfile ?: profileState.profiles.firstOrNull()
     val hoveredProfileColor = remember(profileState.profiles, hoveredProfileIndex) {
         if (!isDesktop) {
             null
@@ -141,6 +137,14 @@ fun ProfileSelectionScreen(
                 ?.avatarColorHex
                 ?.let(::parseHexColor)
         }
+    }
+
+    val currentOnHoverColorChange = rememberUpdatedState(onHoverColorChange)
+    LaunchedEffect(hoveredProfileColor) {
+        currentOnHoverColorChange.value(hoveredProfileColor)
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnHoverColorChange.value(null) }
     }
 
     LaunchedEffect(profileState.profiles) {
@@ -162,65 +166,52 @@ fun ProfileSelectionScreen(
             .fillMaxSize(),
     ) {
         val isTabletLayout = maxWidth >= 768.dp
-        ProfileBackgroundBackdrop(
-            profile = backgroundProfile,
-            colorOverride = hoveredProfileColor,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        AnimatedVisibility(
-            visible = contentVisible,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(180)),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = statusBarTop)
-                    .then(
-                        if (isTabletLayout) {
-                            Modifier
-                        } else {
-                            Modifier.verticalScroll(rememberScrollState())
-                        },
-                    )
-                    .padding(horizontal = 24.dp),
-                verticalArrangement = if (isTabletLayout) Arrangement.Center else Arrangement.Top,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Spacer(modifier = Modifier.height(if (isTabletLayout) 0.dp else 60.dp))
-
-                MemberBrandWordmark(
-                    height = if (isTabletLayout) 42.dp else 34.dp,
-                    modifier = Modifier.graphicsLayer {
-                        alpha = titleAlpha.value
-                        translationY = titleOffset.value
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = statusBarTop)
+                .then(
+                    if (isTabletLayout) {
+                        Modifier
+                    } else {
+                        Modifier.verticalScroll(rememberScrollState())
                     },
                 )
+                .padding(horizontal = 24.dp),
+            verticalArrangement = if (isTabletLayout) Arrangement.Center else Arrangement.Top,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(modifier = Modifier.height(if (isTabletLayout) 0.dp else 60.dp))
 
-                Spacer(modifier = Modifier.height(if (isTabletLayout) 22.dp else 18.dp))
+            MemberBrandWordmark(
+                height = if (isTabletLayout) 42.dp else 34.dp,
+                modifier = Modifier.graphicsLayer {
+                    alpha = titleAlpha.value
+                    translationY = titleOffset.value
+                },
+            )
 
-                ProfilePickerBody(
-                    profiles = profileState.profiles,
-                    isLoaded = profileState.isLoaded,
-                    isTabletLayout = isTabletLayout,
-                    interactionEnabled = interactionEnabled,
-                    isEditMode = isEditMode,
-                    onEditModeChange = { isEditMode = it },
-                    titleAlpha = { titleAlpha.value },
-                    titleOffset = { titleOffset.value },
-                    manageAlpha = { manageAlpha.value },
-                    onProfileClick = onProfileClick,
-                    onAddProfile = onAddProfile,
-                    onHoverChange = ::updateHoveredProfile,
-                )
+            Spacer(modifier = Modifier.height(if (isTabletLayout) 22.dp else 18.dp))
 
-                Spacer(modifier = Modifier.height(if (isTabletLayout) 0.dp else 32.dp))
-            }
+            ProfilePickerBody(
+                profiles = profileState.profiles,
+                isLoaded = profileState.isLoaded,
+                isTabletLayout = isTabletLayout,
+                interactionEnabled = interactionEnabled,
+                isEditMode = isEditMode,
+                onEditModeChange = { isEditMode = it },
+                titleAlpha = { titleAlpha.value },
+                titleOffset = { titleOffset.value },
+                manageAlpha = { manageAlpha.value },
+                onProfileClick = onProfileClick,
+                onAddProfile = onAddProfile,
+                onHoverChange = ::updateHoveredProfile,
+            )
+
+            Spacer(modifier = Modifier.height(if (isTabletLayout) 0.dp else 32.dp))
         }
 
-        if (onBack != null && interactionEnabled && contentVisible) {
+        if (onBack != null && interactionEnabled) {
             NuvioBackButton(
                 onClick = onBack,
                 modifier = Modifier
@@ -451,6 +442,7 @@ private fun ProfileAvatarCard(
     }
 
     val profileShape = RoundedCornerShape(20.dp)
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -612,6 +604,7 @@ private fun AddProfileCard(
     val addLabel = stringResource(Res.string.compose_profile_add_profile)
 
     val addProfileShape = RoundedCornerShape(20.dp)
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier

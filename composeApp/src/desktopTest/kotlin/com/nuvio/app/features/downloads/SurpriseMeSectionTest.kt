@@ -26,6 +26,9 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class SurpriseMeSectionTest {
+    @org.junit.After
+    fun resetKeyboardFocus() { com.nuvio.app.controller.ControllerManager.forceDeactivateController() }
+
     @get:Rule
     val compose = createComposeRule()
 
@@ -164,31 +167,31 @@ class SurpriseMeSectionTest {
         assertTrue(surprise.enabled.value)
 
         // Change count to 3 picks.
-        compose.onNodeWithText(getString(Res.string.downloads_surprise_change_count)).performClick()
+        compose.onNodeWithText(getString(Res.string.downloads_surprise_change_count)).activateWithDownloadsRing()
         val threeLabel = getPluralString(Res.plurals.downloads_surprise_count_option, 3, 3)
-        compose.onNode(hasAnyAncestor(isDialog()) and hasText(threeLabel)).performClick()
+        compose.onNode(hasAnyAncestor(isDialog()) and hasText(threeLabel)).activateWithDownloadsRing()
         assertEquals(3, surprise.targetCount.value)
 
         // Pick displays title, reason, and Watch + Skip actions.
         compose.onNodeWithText("Arrival").assertIsDisplayed()
         compose.onNodeWithText(getString(Res.string.downloads_surprise_reason_trakt)).assertIsDisplayed()
 
-        compose.onNodeWithContentDescription(getString(Res.string.downloads_surprise_watch_description, "Arrival")).performClick()
+        compose.onNodeWithContentDescription(getString(Res.string.downloads_surprise_watch_description, "Arrival")).activateWithDownloadsRing()
         assertEquals(listOf("movie|tt100"), surprise.watchedKeys)
         assertEquals(listOf("dl-m1"), opened)
 
-        compose.onNodeWithContentDescription(getString(Res.string.downloads_surprise_skip_description, "Arrival")).performClick()
+        compose.onNodeWithContentDescription(getString(Res.string.downloads_surprise_skip_description, "Arrival")).activateWithDownloadsRing()
         assertEquals(listOf("movie|tt100"), surprise.skippedKeys)
         compose.onNodeWithText(getString(Res.string.downloads_surprise_pick_removing_soon)).assertIsDisplayed()
 
-        compose.onNodeWithContentDescription(getString(Res.string.downloads_surprise_undo_description, "Arrival")).performClick()
+        compose.onNodeWithContentDescription(getString(Res.string.downloads_surprise_undo_description, "Arrival")).activateWithDownloadsRing()
         assertEquals(listOf("movie|tt100"), surprise.undoneKeys)
 
         // Auto-download offer opens AutoDownloadDialog and saves rule.
         compose.onNodeWithText(getString(Res.string.downloads_surprise_offer_auto_title, "Severance")).assertIsDisplayed()
-        compose.onNodeWithText(getString(Res.string.downloads_surprise_offer_auto_action)).performClick()
+        compose.onNodeWithText(getString(Res.string.downloads_surprise_offer_auto_action)).activateWithDownloadsRing()
         compose.onNodeWithText(getString(Res.string.downloads_auto_dialog_title, "Severance")).assertIsDisplayed()
-        compose.onNodeWithText(getString(Res.string.downloads_auto_turn_on)).performClick()
+        compose.onNodeWithText(getString(Res.string.downloads_auto_turn_on)).activateWithDownloadsRing()
         assertEquals(listOf("tt200"), auto.savedRules)
     }
 }

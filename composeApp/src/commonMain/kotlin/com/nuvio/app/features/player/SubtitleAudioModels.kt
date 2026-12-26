@@ -26,6 +26,7 @@ data class SubtitleTrack(
     val isSelected: Boolean = false,
     val isForced: Boolean = false,
     val formatBadge: SubtitleFormatBadge? = null,
+    val isExternal: Boolean = false,
 )
 
 enum class SubtitleFormatBadge(val label: String) {
@@ -97,6 +98,19 @@ enum class AudioOutputChannels(
 
         fun fromSettingValue(value: String?): AudioOutputChannels =
             entries.firstOrNull { it.settingValue == value } ?: default
+    }
+}
+
+/** Night mode level: how far dialogue and quiet sounds are lifted, from off to strong. */
+enum class NightMode(val settingValue: String) {
+    OFF("off"),
+    LIGHT("light"),
+    MEDIUM("medium"),
+    STRONG("strong");
+
+    companion object {
+        fun fromSettingValue(value: String?): NightMode =
+            entries.firstOrNull { it.settingValue == value } ?: OFF
     }
 }
 

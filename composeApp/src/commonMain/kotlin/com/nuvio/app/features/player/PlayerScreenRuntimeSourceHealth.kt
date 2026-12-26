@@ -223,18 +223,31 @@ internal fun PlayerScreenRuntime.noteSeekRequested(targetMs: Long?) {
 /** Seeks [controller] to [targetMs] and records the request. */
 internal fun PlayerScreenRuntime.seekWithNote(controller: PlayerEngineController?, targetMs: Long) {
     noteSeekRequested(targetMs)
-    controller?.seekTo(targetMs)
+    val replayId = captionReplay.dispatchingSeekId
+    if (replayId != null) controller?.seekToForCaptionReplay(targetMs, replayId)
+    else {
+        noteUserSeekEndsCaptionReplay()
+        controller?.seekTo(targetMs)
+    }
 }
 
 /** Like [PlayerEngineController.trySeekTo] and records the request when it is accepted. */
 internal fun PlayerScreenRuntime.trySeekWithNote(controller: PlayerEngineController, targetMs: Long): Boolean {
     val accepted = controller.trySeekTo(targetMs)
-    if (accepted) noteSeekRequested(targetMs)
+    if (accepted) {
+        noteUserSeekEndsCaptionReplay()
+        noteSeekRequested(targetMs)
+    }
     return accepted
 }
 
 /** Seeks [controller] by [offsetMs] and records the request; the target is unknown. */
 internal fun PlayerScreenRuntime.seekByWithNote(controller: PlayerEngineController?, offsetMs: Long) {
     noteSeekRequested(null)
-    controller?.seekBy(offsetMs)
+    val replayId = captionReplay.dispatchingSeekId
+    if (replayId != null) controller?.seekByForCaptionReplay(offsetMs, replayId)
+    else {
+        noteUserSeekEndsCaptionReplay()
+        controller?.seekBy(offsetMs)
+    }
 }

@@ -44,6 +44,7 @@ import com.nuvio.app.isIos
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -198,14 +199,14 @@ fun TrailerPlayerPopup(
                     }
                 }
 
-                IconButton(onClick = toggleFullscreen) {
+                IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.trailer_enter_fullscreen)), onClick = toggleFullscreen) {
                     Icon(
                         imageVector = Icons.Rounded.Fullscreen,
                         contentDescription = stringResource(Res.string.trailer_enter_fullscreen),
                         tint = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                IconButton(onClick = dismissSheet) {
+                IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.trailer_close)), onClick = dismissSheet) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(Res.string.trailer_close),

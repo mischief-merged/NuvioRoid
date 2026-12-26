@@ -15,13 +15,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.AppScreenTab
@@ -40,6 +40,7 @@ import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.userFacingErrorText
 import com.nuvio.app.core.ui.nuvioSafeBottomPadding
+import com.nuvio.app.core.ui.heroStretchOverscroll
 import com.nuvio.app.core.ui.rememberHeroStretchState
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
@@ -75,6 +76,7 @@ import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.WatchedUiState
 import com.nuvio.app.features.watched.episodePlaybackId
 import com.nuvio.app.features.watched.resolveWatchedBadgesBulk
+import com.nuvio.app.features.watched.watchedBadgeProgressKey
 import com.nuvio.app.features.watched.watchedItemKey
 import com.nuvio.app.features.watchprogress.CachedInProgressItem
 import com.nuvio.app.features.watchprogress.CachedNextUpItem
@@ -108,10 +110,13 @@ import com.nuvio.app.features.watching.domain.isReleasedBy
 import com.nuvio.app.features.collection.CollectionRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.home.components.HomeCollectionRowSection
+import com.nuvio.app.features.home.components.prefetchDesktopPosterItems
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -184,6 +189,7 @@ fun HomeScreen(
     }
     val collections by CollectionRepository.collections.collectAsStateWithLifecycle()
     val continueWatchingPreferences by ContinueWatchingPreferencesRepository.uiState.collectAsStateWithLifecycle()
+    var finishMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
     val watchedUiState by WatchedRepository.uiState.collectAsStateWithLifecycle()
     val fullyWatchedSeriesKeys by WatchedRepository.fullyWatchedSeriesKeys.collectAsStateWithLifecycle()
     val watchProgressUiState by WatchProgressRepository.uiState.collectAsStateWithLifecycle()
@@ -206,10 +212,23 @@ fun HomeScreen(
     }
 
     LaunchedEffect(homeListState, navBarScrollState) {
-        snapshotFlow {
-            (homeListState.firstVisibleItemIndex * 80f) + homeListState.firstVisibleItemScrollOffset.toFloat()
-        }.collect { calculatedOffset ->
-            navBarScrollState?.updateScrollOffset(AppScreenTab.Home, calculatedOffset)
+        val scrollState = navBarScrollState ?: return@LaunchedEffect
+        if (isDesktop) {
+            // Desktop TopBar only checks whether Home has scrolled past its 35px threshold; emit
+            // once per crossing instead of mutating Compose snapshot state on every scroll pixel.
+            snapshotFlow {
+                homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > 35
+            }
+                .distinctUntilChanged()
+                .collect { scrolledAway ->
+                    scrollState.updateScrollOffset(AppScreenTab.Home, if (scrolledAway) 100f else 0f)
+                }
+        } else {
+            snapshotFlow {
+                (homeListState.firstVisibleItemIndex * 80f) + homeListState.firstVisibleItemScrollOffset.toFloat()
+            }.collect { calculatedOffset ->
+                scrollState.updateScrollOffset(AppScreenTab.Home, calculatedOffset)
+            }
         }
     }
 
@@ -357,20 +376,6 @@ fun HomeScreen(
     val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
     val activeProfileId = profileState.activeProfile?.profileIndex ?: 1
     val cwCacheGeneration by ContinueWatchingEnrichmentCache.generation.collectAsStateWithLifecycle()
-    var hasUserScrolledContinueWatching by remember(activeProfileId) { mutableStateOf(false) }
-    var hasUserScrolledUpcoming by remember(activeProfileId) { mutableStateOf(false) }
-
-    LaunchedEffect(activeProfileId, continueWatchingListState) {
-        snapshotFlow { continueWatchingListState.isScrollInProgress }.collect { isScrolling ->
-            if (isScrolling) hasUserScrolledContinueWatching = true
-        }
-    }
-
-    LaunchedEffect(activeProfileId, upcomingListState) {
-        snapshotFlow { upcomingListState.isScrollInProgress }.collect { isScrolling ->
-            if (isScrolling) hasUserScrolledUpcoming = true
-        }
-    }
 
     var nextUpItemsBySeries by remember(activeProfileId, effectiveWatchProgressSource) {
         mutableStateOf<Map<String, Pair<Long, ContinueWatchingItem>>>(emptyMap())
@@ -588,8 +593,6 @@ fun HomeScreen(
     val hasContinueWatchingRows = continueWatchingItems.isNotEmpty() || upcomingItems.isNotEmpty()
 
     LaunchedEffect(activeProfileId) {
-        hasUserScrolledContinueWatching = false
-        hasUserScrolledUpcoming = false
         continueWatchingListState.scrollToItem(0)
         upcomingListState.scrollToItem(0)
     }
@@ -651,15 +654,17 @@ fun HomeScreen(
         if (completedSeriesCandidates.isEmpty()) {
             nextUpItemsBySeries = emptyMap()
             processedNextUpContentIds = emptySet()
-            saveContinueWatchingSnapshots(
-                profileId = activeProfileId,
-                source = effectiveWatchProgressSource,
-                cacheGeneration = cwCacheGeneration,
-                nextUpItemsBySeries = emptyMap(),
-                visibleContinueWatchingEntries = visibleContinueWatchingEntries,
-                todayIsoDate = CurrentDateProvider.todayIsoDate(),
-                seedLastWatchedMap = emptyMap(),
-            )
+            withContext(Dispatchers.Default) {
+                saveContinueWatchingSnapshots(
+                    profileId = activeProfileId,
+                    source = effectiveWatchProgressSource,
+                    cacheGeneration = cwCacheGeneration,
+                    nextUpItemsBySeries = emptyMap(),
+                    visibleContinueWatchingEntries = visibleContinueWatchingEntries,
+                    todayIsoDate = CurrentDateProvider.todayIsoDate(),
+                    seedLastWatchedMap = emptyMap(),
+                )
+            }
             return@ScreenActivityEffect
         }
 
@@ -935,21 +940,25 @@ fun HomeScreen(
         enabledHomeItems.withDuplicateSafeLazyKeys(HomeCatalogSettingsItem::key)
     }
     val resolvedBadgeInputs = remember(activeProfileId, effectiveWatchProgressSource) {
-        mutableStateOf<Triple<WatchedUiState, List<WatchProgressEntry>, String>?>(null)
+        mutableStateOf<Triple<WatchedUiState, Set<Pair<String, String>>, String>?>(null)
     }
+    val badgeProgressKey = remember(watchProgressUiState.entries) {
+        watchedBadgeProgressKey(watchProgressUiState.entries)
+    }
+    val badgeProgressEntries by rememberUpdatedState(watchProgressUiState.entries)
     ScreenActivityEffect(
         activeProfileId,
         effectiveWatchProgressSource,
         watchedUiState,
-        watchProgressUiState.entries,
+        badgeProgressKey,
     ) { active ->
         if (!active) return@ScreenActivityEffect
-        val inputs = Triple(watchedUiState, watchProgressUiState.entries, CurrentDateProvider.todayIsoDate())
+        val inputs = Triple(watchedUiState, badgeProgressKey, CurrentDateProvider.todayIsoDate())
         if (resolvedBadgeInputs.value == inputs) return@ScreenActivityEffect
         if (
             resolveWatchedBadgesBulk(
                 watchedItems = watchedUiState.items,
-                progressEntries = watchProgressUiState.entries,
+                progressEntries = badgeProgressEntries,
                 todayIsoDate = inputs.third,
             )
         ) {
@@ -985,6 +994,61 @@ fun HomeScreen(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val homeSectionPadding = homeSectionHorizontalPaddingForWidth(maxWidth.value)
         val posterCardStyle = rememberPosterCardStyleUiState()
+        if (isDesktop && sectionsMap.isNotEmpty()) {
+            val platformContext = coil3.compose.LocalPlatformContext.current
+            val isLandscapeMode = posterCardStyle.catalogLandscapeModeEnabled
+            val alwaysShowLandscapeClearlogo = posterCardStyle.alwaysShowLandscapeClearlogo
+            val animatedPrefetch = posterCardStyle.animatedArtworkMode != com.nuvio.app.core.ui.AnimatedArtworkMode.Off
+            val orderedHomeRows = remember(keyedEnabledHomeItems, sectionsMap, collectionsMap) {
+                keyedEnabledHomeItems.mapNotNull { keyedItem ->
+                    val settingsItem = keyedItem.value
+                    if (settingsItem.isCollection) {
+                        collectionsMap[settingsItem.key] ?: return@mapNotNull null
+                        keyedItem.lazyKey to null
+                    } else {
+                        val section = sectionsMap[settingsItem.key] ?: return@mapNotNull null
+                        if (section.items.isEmpty()) return@mapNotNull null
+                        keyedItem.lazyKey to section
+                    }
+                }
+            }
+            val homeRowIndexByKey = remember(orderedHomeRows) {
+                orderedHomeRows.withIndex().associate { (index, pair) -> pair.first to index }
+            }
+            LaunchedEffect(
+                homeListState,
+                orderedHomeRows,
+                isLandscapeMode,
+                alwaysShowLandscapeClearlogo,
+                animatedPrefetch,
+            ) {
+                snapshotFlow {
+                    homeListState.layoutInfo.visibleItemsInfo
+                        .lastOrNull { it.key in homeRowIndexByKey }
+                        ?.key
+                }
+                    .distinctUntilChanged()
+                    .collectLatest { lastVisibleRowKey ->
+                        if (orderedHomeRows.isEmpty()) return@collectLatest
+                        delay(80L)
+                        val lastRowIndex = lastVisibleRowKey?.let { homeRowIndexByKey[it] } ?: -1
+                        val startRow = (lastRowIndex + 1).coerceAtLeast(0)
+                        val endRow = (startRow + 2).coerceAtMost(orderedHomeRows.size)
+                        for (rowIndex in startRow until endRow) {
+                            val section = orderedHomeRows[rowIndex].second ?: continue
+                            prefetchDesktopPosterItems(
+                                platformContext = platformContext,
+                                items = section.items,
+                                startIndex = 0,
+                                endIndexExclusive = minOf(8, section.items.size),
+                                isLandscapeMode = isLandscapeMode,
+                                alwaysShowLandscapeClearlogo = alwaysShowLandscapeClearlogo,
+                                animated = animatedPrefetch,
+                            )
+                        }
+                    }
+            }
+        }
         val homeCatalogPreviewLimit = if (isDesktop) {
             homeCatalogPreviewLimitForWidth(
                 maxWidthDp = maxWidth.value,
@@ -1028,7 +1092,7 @@ fun HomeScreen(
 
         val heroStretchState = rememberHeroStretchState(homeListState)
         val heroStretchModifier = if (showHeroSlot) {
-            Modifier.nestedScroll(heroStretchState.nestedScrollConnection)
+            Modifier.heroStretchOverscroll(heroStretchState)
         } else {
             Modifier
         }
@@ -1105,6 +1169,8 @@ fun HomeScreen(
                 isInitialHomeContentLoading -> {
                     homeContinueWatchingSections(
                         preferences = continueWatchingPreferences,
+                        finishMinutes = finishMinutes,
+                        onFinishMinutesSelected = { finishMinutes = it },
                         continueWatchingItems = continueWatchingItems,
                         upcomingItems = upcomingItems,
                         dataSourceKey = effectiveWatchProgressSource,
@@ -1130,6 +1196,8 @@ fun HomeScreen(
                 !hasActiveAddons && !hasServerLibraries && !hasRenderableCollectionRows -> {
                     homeContinueWatchingSections(
                         preferences = continueWatchingPreferences,
+                        finishMinutes = finishMinutes,
+                        onFinishMinutesSelected = { finishMinutes = it },
                         continueWatchingItems = continueWatchingItems,
                         upcomingItems = upcomingItems,
                         dataSourceKey = effectiveWatchProgressSource,
@@ -1287,6 +1355,8 @@ fun HomeScreen(
                 else -> {
                     homeContinueWatchingSections(
                         preferences = continueWatchingPreferences,
+                        finishMinutes = finishMinutes,
+                        onFinishMinutesSelected = { finishMinutes = it },
                         continueWatchingItems = continueWatchingItems,
                         upcomingItems = upcomingItems,
                         dataSourceKey = effectiveWatchProgressSource,
@@ -1318,6 +1388,13 @@ fun HomeScreen(
                             val section = sectionsMap[settingsItem.key]
                             if (section != null && section.items.isNotEmpty()) {
                                 item(key = keyedSettingsItem.lazyKey, contentType = "catalog") {
+                                    val viewAllClick = remember(onCatalogClick, section, homeCatalogPreviewLimit) {
+                                        if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
+                                            onCatalogClick?.let { cb -> { cb(section) } }
+                                        } else {
+                                            null
+                                        }
+                                    }
                                     HomeCatalogRowSection(
                                         section = section,
                                         entries = if (isDesktop) {
@@ -1329,11 +1406,7 @@ fun HomeScreen(
                                         },
                                         modifier = Modifier.padding(bottom = 12.dp),
                                         sectionPadding = homeSectionPadding,
-                                        onViewAllClick = if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
-                                            onCatalogClick?.let { { it(section) } }
-                                        } else {
-                                            null
-                                        },
+                                        onViewAllClick = viewAllClick,
                                         watchedKeys = watchedUiState.watchedKeys,
                                         fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                                         onPosterClick = onPosterClick,
@@ -1341,6 +1414,14 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (homeUiState.isLoading) {
+                        item(key = "home_loading_more_catalogs", contentType = "skeleton") {
+                            HomeSkeletonRow(
+                                horizontalPadding = if (isDesktop) homeSectionPadding else 16.dp,
+                            )
                         }
                     }
                 }
@@ -1351,6 +1432,8 @@ fun HomeScreen(
 
 private fun LazyListScope.homeContinueWatchingSections(
     preferences: ContinueWatchingPreferencesUiState,
+    finishMinutes: Int?,
+    onFinishMinutesSelected: (Int?) -> Unit,
     continueWatchingItems: List<ContinueWatchingItem>,
     upcomingItems: List<ContinueWatchingItem>,
     dataSourceKey: WatchProgressSource,
@@ -1368,6 +1451,8 @@ private fun LazyListScope.homeContinueWatchingSections(
         item(key = HOME_CONTINUE_WATCHING_SECTION_KEY, contentType = "continue_watching") {
             HomeContinueWatchingSection(
                 items = continueWatchingItems,
+                finishMinutes = finishMinutes,
+                onFinishMinutesSelected = onFinishMinutesSelected,
                 dataSourceKey = dataSourceKey,
                 style = preferences.style,
                 useEpisodeThumbnails = preferences.useEpisodeThumbnails,
@@ -1387,12 +1472,15 @@ private fun LazyListScope.homeContinueWatchingSections(
         item(key = HOME_UPCOMING_SECTION_KEY, contentType = "continue_watching") {
             HomeContinueWatchingSection(
                 items = upcomingItems,
+                finishMinutes = finishMinutes,
+                onFinishMinutesSelected = onFinishMinutesSelected,
                 dataSourceKey = dataSourceKey,
                 style = preferences.style,
                 useEpisodeThumbnails = preferences.useEpisodeThumbnails,
                 blurNextUp = preferences.blurNextUp,
                 modifier = Modifier.padding(bottom = 12.dp),
                 title = stringResource(Res.string.upcoming_section_title),
+                showFinishWithin = continueWatchingItems.isEmpty(),
                 sectionPadding = sectionPadding,
                 layout = layout,
                 listState = upcomingListState,
@@ -1614,6 +1702,7 @@ private suspend fun resolveHomeNextUpCandidate(
         MetaDetailsRepository.fetch(
             type = completedEntry.content.type,
             id = contentId,
+            skipRecentFailure = true,
         )
     } catch (error: Throwable) {
         if (error is CancellationException) throw error

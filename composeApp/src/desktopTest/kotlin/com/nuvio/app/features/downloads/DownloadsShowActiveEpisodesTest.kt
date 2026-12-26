@@ -86,7 +86,9 @@ class DownloadsShowActiveEpisodesTest {
         }
         compose.waitForIdle()
 
-        // Navigate into the show page from the downloads list.
+        // Navigate into the show page from the library: with episodes still downloading the screen opens on those.
+        compose.openDownloadsSection(DownloadsSection.Library)
+        compose.showLibraryAsList()
         compose.onNodeWithText("Pantheon").performClick()
         compose.waitForIdle()
 

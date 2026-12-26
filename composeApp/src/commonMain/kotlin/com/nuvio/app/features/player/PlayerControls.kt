@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Replay10
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import androidx.compose.material3.Icon
@@ -140,6 +141,8 @@ internal fun PlayerControlsShell(
     foldLayout: Boolean = false,
     gestureController: PlayerGestureController? = null,
     onWake: () -> Unit = {},
+    onReplayWithCaptions: () -> Unit = {},
+    showCaptionReplay: Boolean = false,
 ) {
     if (foldLayout) {
         FoldControls(
@@ -162,6 +165,8 @@ internal fun PlayerControlsShell(
             onTogglePlayback = onTogglePlayback,
             onSeekBack = onSeekBack,
             onSeekForward = onSeekForward,
+            onReplayWithCaptions = onReplayWithCaptions,
+            showCaptionReplay = showCaptionReplay,
             onScrubChange = onScrubChange,
             onScrubFinished = onScrubFinished,
             onSubtitleClick = onSubtitleClick,
@@ -295,6 +300,11 @@ internal fun PlayerControlsShell(
                         onSeekBack = {
                             if (!useLegacyLayout) onInteraction()
                             onSeekBack()
+                        },
+                        showCaptionReplay = showCaptionReplay,
+                        onReplayWithCaptions = {
+                            if (!useLegacyLayout) onInteraction()
+                            onReplayWithCaptions()
                         },
                         onSeekForward = {
                             if (!useLegacyLayout) onInteraction()
@@ -613,6 +623,8 @@ private fun CenterControls(
     snapshot: PlayerPlaybackSnapshot,
     metrics: PlayerLayoutMetrics,
     onSeekBack: () -> Unit,
+    onReplayWithCaptions: () -> Unit = {},
+    showCaptionReplay: Boolean = false,
     onSeekForward: () -> Unit,
     onTogglePlayback: () -> Unit,
     modifier: Modifier = Modifier,
@@ -627,6 +639,12 @@ private fun CenterControls(
             contentDescription = stringResource(Res.string.compose_player_seek_back_10),
             metrics = metrics,
             onClick = onSeekBack,
+        )
+        if (showCaptionReplay) SideControlButton(
+            icon = Icons.Rounded.ClosedCaption,
+            contentDescription = stringResource(Res.string.player_replay_with_captions),
+            metrics = metrics,
+            onClick = onReplayWithCaptions,
         )
         PlayPauseControlButton(
             isPlaying = snapshot.isPlaying,
@@ -904,8 +922,12 @@ internal fun LockedPlayerOverlay(
     useLegacyLayout: Boolean = false,
     showRemainingTime: Boolean = false,
     modifier: Modifier = Modifier,
+    timelineSnapshot: (() -> PlayerPlaybackSnapshot)? = null,
 ) {
-    val durationMs = playbackSnapshot.durationMs.coerceAtLeast(1L)
+    val clockSnapshot = timelineSnapshot?.invoke() ?: playbackSnapshot
+    val clockPositionMs = if (timelineSnapshot != null) clockSnapshot.positionMs else displayedPositionMs
+
+    val durationMs = clockSnapshot.durationMs.coerceAtLeast(1L)
     val sliderColors = SliderDefaults.colors(
         thumbColor = Color.White,
         activeTrackColor = Color.White,
@@ -974,7 +996,7 @@ internal fun LockedPlayerOverlay(
                         .fillMaxWidth()
                         .height(metrics.sliderTouchHeight)
                         .graphicsLayer(scaleY = metrics.sliderScaleY),
-                    value = displayedPositionMs.coerceIn(0L, durationMs).toFloat(),
+                    value = clockPositionMs.coerceIn(0L, durationMs).toFloat(),
                     onValueChange = {},
                     onValueChangeFinished = {},
                     valueRange = 0f..durationMs.toFloat(),
@@ -989,19 +1011,19 @@ internal fun LockedPlayerOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TimePill(text = formatPlaybackTime(displayedPositionMs), fontSize = metrics.timeSize)
+                    TimePill(text = formatPlaybackTime(clockPositionMs), fontSize = metrics.timeSize)
                     TimePill(text = formatPlaybackTime(durationMs), fontSize = metrics.timeSize)
                 }
             } else {
                 PlayerTimeline(
-                    snapshot = playbackSnapshot,
-                    displayedPositionMs = displayedPositionMs,
+                    snapshot = clockSnapshot,
+                    displayedPositionMs = clockPositionMs,
                     onScrubChange = {},
                     onScrubFinished = {},
                     enabled = false,
                 )
                 Text(
-                    text = formatPlaybackRuntime(displayedPositionMs, playbackSnapshot.durationMs, showRemainingTime),
+                    text = formatPlaybackRuntime(clockPositionMs, clockSnapshot.durationMs, showRemainingTime),
                     style = MaterialTheme.nuvioTypeScale.bodyMd.copy(fontSize = (metrics.timeSize.value + 2).sp),
                     color = Color.White.copy(alpha = 0.9f),
                     modifier = Modifier.align(Alignment.End),

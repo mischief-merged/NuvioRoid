@@ -3,6 +3,8 @@ package com.nuvio.app.features.details
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -71,6 +73,7 @@ import com.nuvio.app.features.tmdb.TmdbMetadataService
 import com.nuvio.app.core.poster.withCustomPosterUrls
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.navigation.LocalUseNativeNavigation
+import com.nuvio.app.core.ui.nuvioTooltip
 
 private sealed interface EntityBrowseUiState {
     data object Loading : EntityBrowseUiState
@@ -170,7 +173,7 @@ fun TmdbEntityBrowseScreen(
                     modifier = Modifier
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(start = 4.dp, top = 4.dp)
-                        .align(Alignment.TopStart),
+                        .align(Alignment.TopStart).nuvioTooltip(stringResource(Res.string.action_back)),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -253,6 +256,7 @@ private fun EntityBrowseContent(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(scrollViewportModifier)
+                            .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
                             .verticalScroll(scrollState)
                             .windowInsetsPadding(WindowInsets.statusBars)
                             .padding(top = 56.dp),
@@ -344,6 +348,7 @@ private fun WideEntityBrowseContent(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(scrollViewportModifier)
+                        .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
                         .verticalScroll(scrollState)
                         .padding(start = 40.dp, bottom = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(34.dp),
@@ -383,6 +388,7 @@ private fun EntityIdentitySidebar(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
                 .verticalScroll(scrollState)
                 .padding(
                     start = 40.dp,

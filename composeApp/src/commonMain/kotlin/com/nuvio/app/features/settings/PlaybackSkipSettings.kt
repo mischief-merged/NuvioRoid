@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.features.player.PlayerSettingsUiState
+import com.nuvio.app.core.ui.nuvioFocusBorder
 
 @Composable
 internal fun PlaybackSkipSettings(
@@ -158,7 +159,7 @@ private fun AnimeSkipClientIdDialog(
                 onValueChange = { value = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp).nuvioFocusBorder(RoundedCornerShape(12.dp)),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onSurface,
                 ),

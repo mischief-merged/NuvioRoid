@@ -104,6 +104,7 @@ import nuvio.composeapp.generated.resources.updates_whats_new_dismiss
 import nuvio.composeapp.generated.resources.updates_whats_new_subtitle
 import nuvio.composeapp.generated.resources.updates_whats_new_title
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 fun AppUpdaterHost(
@@ -376,7 +377,7 @@ internal fun AppUpdateBanner(
                 IconButton(
                     onClick = onShowUpdateDetails,
                     enabled = update.notes.isNotBlank(),
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(40.dp).nuvioTooltip(stringResource(Res.string.updates_release_notes)),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Info,
@@ -405,7 +406,7 @@ internal fun AppUpdateBanner(
             if (!busy) {
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(40.dp).updateActionName(dismissLabel),
+                    modifier = Modifier.size(40.dp).updateActionName(dismissLabel).nuvioTooltip(stringResource(Res.string.action_close)),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -654,7 +655,7 @@ private fun LegacyReleaseNotesDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onDismiss) {
+            IconButton(modifier = Modifier.nuvioTooltip(stringResource(Res.string.action_close)), onClick = onDismiss) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = stringResource(Res.string.action_close),

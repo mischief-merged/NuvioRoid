@@ -73,6 +73,8 @@ const nextEpisodeHeader = document.getElementById("nextEpisodeHeader");
 const nextEpisodeTitle = document.getElementById("nextEpisodeTitle");
 const nextEpisodeStatus = document.getElementById("nextEpisodeStatus");
 const nextEpisodeAction = document.getElementById("nextEpisodeAction");
+const nextEpisodeExit = document.getElementById("nextEpisodeExit");
+const nextEpisodeExitLabel = document.getElementById("nextEpisodeExitLabel");
 const sourcesButton = document.getElementById("sourcesButton");
 const episodesButton = document.getElementById("episodesButton");
 const chaptersButton = document.getElementById("chaptersButton");
@@ -107,12 +109,16 @@ const audioPanelTitle = document.getElementById("audioPanelTitle");
 const audioTrackList = document.getElementById("audioTrackList");
 const subtitleTrackList = document.getElementById("subtitleTrackList");
 const subtitlePanelTitle = document.getElementById("subtitlePanelTitle");
+const subtitleSyncStatus = document.getElementById("subtitleSyncStatus");
 const subtitleLanguageRailTitle = document.getElementById("subtitleLanguageRailTitle");
 const subtitleOptionsRailTitle = document.getElementById("subtitleOptionsRailTitle");
 const subtitleStyleRail = document.getElementById("subtitleStyleRail");
 const subtitleStyleRailTitle = document.getElementById("subtitleStyleRailTitle");
 const addonSubtitleList = document.getElementById("addonSubtitleList");
 const subtitleStylePanel = document.getElementById("subtitleStylePanel");
+const customSubtitleStyleSection = document.getElementById("customSubtitleStyleSection");
+const customSubtitleStyleLabel = document.getElementById("customSubtitleStyleLabel");
+const customSubtitleStyleToggle = document.getElementById("customSubtitleStyleToggle");
 const subtitleDelayLabel = document.getElementById("subtitleDelayLabel");
 const subtitleDelayMinus = document.getElementById("subtitleDelayMinus");
 const subtitleDelayValue = document.getElementById("subtitleDelayValue");
@@ -240,6 +246,10 @@ let state = {
   isFullscreen: false,
   volumeLevel: null,
   subtitlesLabel: "Subs",
+  seekBackLabel: "Seek backward 10 seconds",
+  replayCaptionsLabel: "Replay with captions",
+  canReplayCaptions: false,
+  subtitlesVisible: true,
   audioLabel: "Audio",
   sourcesLabel: "Sources",
   availableOfflineLabel: "Available offline",
@@ -251,6 +261,10 @@ let state = {
   minimizeLabel: "",
   isInMiniPlayer: false,
   lockLabel: "Lock player controls",
+  muteLabel: "Mute",
+  unmuteLabel: "Unmute",
+  showRemainingTimeLabel: "Show remaining time",
+  showElapsedTimeLabel: "Show elapsed time",
   unlockLabel: "Unlock player controls",
   submitIntroLabel: "Submit Intro",
   videoSettingsLabel: "Video settings",
@@ -288,9 +302,10 @@ let state = {
   subtitleBuiltInTabLabel: "Built-in",
   subtitleAddonsTabLabel: "Addons",
   subtitleStyleTabLabel: "Style",
+  customSubtitleStyleLabel: "Customize ASS/SSA styling",
   forcedLabel: "Forced",
   noneLabel: "None",
-  fetchSubtitlesLabel: "Tap to fetch subtitles",
+  noSubtitlesLabel: "No subtitles found",
   subtitleDelayLabel: "Subtitle Delay",
   resetLabel: "Reset",
   autoSyncLabel: "Auto Sync",
@@ -357,6 +372,7 @@ let state = {
   nextEpisodeStatus: "",
   nextEpisodeActionLabel: "Play",
   nextEpisodePlayable: false,
+  nextEpisodeExitLabel: "",
   showSubmitIntro: false,
   showVideoSettings: false,
   showSources: false,
@@ -393,6 +409,8 @@ let state = {
   isLoadingAddonSubtitles: false,
   selectedAddonSubtitleId: "",
   useCustomSubtitles: false,
+  showCustomSubtitleStyleToggle: false,
+  customSubtitleStylingEnabled: false,
   subtitleDelayMs: 0,
   hasSelectedAddonSubtitle: false,
   subtitleAutoSyncCapturedPositionMs: -1,
@@ -420,6 +438,8 @@ let isScrubbing = false;
 let scrubPositionMs = 0;
 let tapTimer = 0;
 let activeModal = "";
+let pendingSubtitleMenuToken = null;
+let pendingSubtitleMenuTimer = 0;
 let activeModalFocusKey = "";
 let activeModalFocusIndex = -1;
 let pressedButton = null;
@@ -444,6 +464,13 @@ let pendingIsPlaying = null;
 let pendingPlaybackTimer = 0;
 let lastNativeIsPlaying = true;
 let suppressNextPointerToggleClick = false;
+let pendingCustomSubtitleStyling = null;
+let pendingCustomSubtitleStylingTimer = 0;
+const clearPendingCustomSubtitleStyling = () => {
+  pendingCustomSubtitleStyling = null;
+  window.clearTimeout(pendingCustomSubtitleStylingTimer);
+  pendingCustomSubtitleStylingTimer = 0;
+};
 let pendingSpeedIndex = null;
 let pendingSpeedTimer = 0;
 let submitIntroDraft = {
@@ -454,6 +481,7 @@ let submitIntroDraft = {
   status: "",
 };
 let hasReceivedPlayerControls = false;
+let hasReceivedPlayerUpdate = false;
 let lastKotlinControlsVisible = undefined;
 let parentalGuideRunId = 0;
 let parentalGuideStartedKey = "";
@@ -473,7 +501,6 @@ let chromeAutoHideActivity = 0;
 let chromeInteractionLastNotedAt = 0;
 let isChromePointerInside = false;
 let isChromePointerDown = false;
-let isChromeFocusInside = false;
 let lastSentChromeInteracting = false;
 let hiddenCursorTimer = 0;
 let hiddenCursorTemporarilyVisible = false;
@@ -502,7 +529,13 @@ const setTextContent = (element, text) => {
 
 const setAttr = (element, name, value) => {
   const text = String(value);
-  if (element.getAttribute(name) !== text) element.setAttribute(name, text);
+  if (element.getAttribute(name) !== text) {
+    element.setAttribute(name, text);
+    if (name === "aria-label" && (element.getAttribute("aria-describedby") || "").split(/\s+/).includes("playerIconTooltip")) {
+      const tooltip = document.getElementById("playerIconTooltip");
+      if (tooltip) tooltip.textContent = text;
+    }
+  }
 };
 
 const syncPipLockLabels = () => {
@@ -519,6 +552,7 @@ const syncPipLockLabels = () => {
 };
 const setPipLocked = locked => {
   isPipLocked = locked;
+  if (locked && (activeModal || pendingSubtitleMenuToken !== null)) closePlayerModal(false, false);
   if (locked && document.body.style.cursor && document.body.style.cursor.includes("resize")) {
     document.body.style.cursor = "";
   }
@@ -535,6 +569,7 @@ const setPipLocked = locked => {
     pipLockBadge.hidden = !locked;
   }
   syncPipLockLabels();
+  syncKeyboardAccess();
 };
 const prefersReducedMotion = window.matchMedia &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -658,7 +693,7 @@ const syncVolumeControl = () => {
   volumeSlider.setAttribute("title", label);
   volumeIcon.setAttribute("href", percent === 0 ? "#icon-volume-muted" : "#icon-volume");
   if (volumeButton) {
-    const btnLabel = percent === 0 ? "Unmute" : "Mute";
+    const btnLabel = percent === 0 ? (state.unmuteLabel || "Unmute") : (state.muteLabel || "Mute");
     volumeButton.setAttribute("aria-label", btnLabel);
     volumeButton.setAttribute("title", btnLabel);
   }
@@ -1101,11 +1136,7 @@ const setModalVisibility = (modal, visible, animated = true) => {
     modal.dataset.modalState = "open";
     modal.hidden = false;
     modal.classList.remove("modal-closing");
-    window.requestAnimationFrame(() => {
-      if (modal.dataset.modalState === "open") {
-        modal.classList.add("modal-visible");
-      }
-    });
+    modal.classList.add("modal-visible");
     return;
   }
 
@@ -1128,14 +1159,23 @@ const setModalVisibility = (modal, visible, animated = true) => {
   modalCloseTimers.set(modal, timer);
 };
 
+const clearPendingSubtitleMenu = () => {
+  window.clearTimeout(pendingSubtitleMenuTimer);
+  pendingSubtitleMenuTimer = 0;
+  pendingSubtitleMenuToken = null;
+};
+
 const closePlayerModal = (notifyDismiss = false, animated = true) => {
+  const wasWaitingForSubtitles = pendingSubtitleMenuToken !== null;
+  clearPendingSubtitleMenu();
   const closingModal = activeModal;
   activeModal = "";
   activeModalFocusKey = "";
   activeModalFocusIndex = -1;
-  if (closingModal) {
+  if (closingModal || wasWaitingForSubtitles) {
     send("nativeModalState", 0);
   }
+  clearPendingCustomSubtitleStyling();
   if (fontPickerOpen) setFontPickerOpen(false);
   modalElements.forEach(modal => {
     setModalVisibility(modal, false, animated);
@@ -1152,7 +1192,32 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
   }
 };
 
-const openPlayerModal = modal => {
+const finishSubtitleMenuOpen = () => {
+  if (pendingSubtitleMenuToken !== null && (playbackErrorText() || !playerAccessState().canOpenModal)) {
+    closePlayerModal(false, false);
+    return;
+  }
+  if (pendingSubtitleMenuToken === null ||
+      (Number(state.subtitleMenuReadyToken) || 0) <= pendingSubtitleMenuToken) return;
+  clearPendingSubtitleMenu();
+  openPlayerModal("subtitles", true);
+};
+
+const openPlayerModal = (modal, subtitleMenuReady = false) => {
+  if (!playerAccessState().canOpenModal) return;
+  if (modal === "subtitles" && !subtitleMenuReady) {
+    if (pendingSubtitleMenuToken !== null || playbackErrorText()) return;
+    if (fontPickerOpen) setFontPickerOpen(false);
+    if (activeModal) closePlayerModal(false, false);
+    // Wait for the restored app choice before painting any selected language.
+    pendingSubtitleMenuToken = Number(state.subtitleMenuReadyToken) || 0;
+    pendingSubtitleMenuTimer = window.setTimeout(() => closePlayerModal(false, false), 2000);
+    send("nativeModalState", 1);
+    send("subtitleMenuOpened", 0);
+    return;
+  }
+  clearPendingSubtitleMenu();
+  if (fontPickerOpen) setFontPickerOpen(false);
   const targetModal = modalByName[modal];
   if (!targetModal) {
     closePlayerModal(false);
@@ -1232,7 +1297,7 @@ const speedOptions = [
   { value: 0.25, label: "0.25x" },
   { value: 0.5, label: "0.5x" },
   { value: 0.75, label: "0.75x" },
-  { value: 1.0, label: "1x (Normal)" },
+  { value: 1.0, label: "1x" },
   { value: 1.25, label: "1.25x" },
   { value: 1.5, label: "1.5x" },
   { value: 1.75, label: "1.75x" },
@@ -1397,6 +1462,7 @@ const subtitleSelectionOptions = () => normalizeItems(state.subtitleOptionItems)
   sourceLabel: String(item.sourceLabel || ""),
   title: String(item.title || ""),
   metadata: String(item.metadata || ""),
+  formatBadge: String(item.formatBadge || ""),
   selected: Boolean(item.isSelected),
   autoSynced: Boolean(item.isAutoSynced),
   index: Number(item.index) || 0,
@@ -1421,6 +1487,7 @@ const resetSubtitleSelectionState = () => {
     ? selectedLanguageKey
     : (selected ? selected.languageKey : "__off__");
   pendingSubtitleOptionId = String(state.selectedSubtitleOptionId || (selected ? selected.id : ""));
+  clearPendingCustomSubtitleStyling();
 };
 
 const appendSubtitleLanguageRow = item => {
@@ -1433,6 +1500,7 @@ const appendSubtitleLanguageRow = item => {
     activeSubtitleLanguageKey = item.key;
     const options = subtitleSelectionOptions().filter(option => option.languageKey === item.key);
     pendingSubtitleOptionId = options.some(option => option.id === pendingSubtitleOptionId) ? pendingSubtitleOptionId : "";
+    clearPendingCustomSubtitleStyling();
     showHiddenSubtitles();
     if (item.key === "__off__") send("selectBuiltInSubtitleTrack", -1);
     renderSubtitleModal();
@@ -1468,6 +1536,7 @@ const appendSubtitleOptionRow = option => {
   row.addEventListener("click", event => {
     event.stopPropagation();
     pendingSubtitleOptionId = option.id;
+    clearPendingCustomSubtitleStyling();
     showHiddenSubtitles();
     if (option.kind === "builtIn") send("selectBuiltInSubtitleTrack", option.index);
     else send("selectAddonSubtitle", option.index);
@@ -1491,10 +1560,19 @@ const appendSubtitleOptionRow = option => {
     sourceRow.appendChild(chip);
   }
   copy.appendChild(sourceRow);
+  const titleRow = document.createElement("span");
+  titleRow.className = "subtitle-option-title-row";
   const title = document.createElement("span");
   title.className = "subtitle-option-title";
   title.textContent = option.title;
-  copy.appendChild(title);
+  titleRow.appendChild(title);
+  if (option.formatBadge) {
+    const badge = document.createElement("span");
+    badge.className = "subtitle-format-chip";
+    badge.textContent = option.formatBadge;
+    titleRow.appendChild(badge);
+  }
+  copy.appendChild(titleRow);
   if (option.metadata) {
     const metadata = document.createElement("span");
     metadata.className = "subtitle-option-metadata";
@@ -1506,25 +1584,7 @@ const appendSubtitleOptionRow = option => {
   addonSubtitleList.appendChild(row);
 };
 
-const appendSubtitleOptionsEmptyState = (label, fetch = false) => {
-  if (!fetch) {
-    appendEmptyTrackState(addonSubtitleList, label);
-    return;
-  }
-  const row = document.createElement("button");
-  row.type = "button";
-  row.className = "track-row subtitle-fetch-row";
-  row.dataset.navKey = "sub-fetch";
-  row.addEventListener("click", event => {
-    event.stopPropagation();
-    send("fetchAddonSubtitles", 0);
-  });
-  const labelElement = document.createElement("span");
-  labelElement.className = "track-label";
-  labelElement.textContent = label;
-  row.appendChild(labelElement);
-  addonSubtitleList.appendChild(row);
-};
+const appendSubtitleOptionsEmptyState = label => appendEmptyTrackState(addonSubtitleList, label);
 
 const renderSubtitleSelectionRails = () => {
   const options = subtitleSelectionOptions();
@@ -1548,12 +1608,13 @@ const renderSubtitleSelectionRails = () => {
   } else if (state.isLoadingAddonSubtitles) {
     appendSubtitleOptionsEmptyState("Loading subtitles...");
   } else {
-    appendSubtitleOptionsEmptyState(state.fetchSubtitlesLabel || "Tap to fetch subtitles", true);
+    appendSubtitleOptionsEmptyState(state.noSubtitlesLabel || "No subtitles found");
   }
   const styleVisible = activeSubtitleLanguageKey !== "__off__" && activeOptions.some(option =>
     option.id === pendingSubtitleOptionId || (!pendingSubtitleOptionId && option.selected));
   subtitleStyleRail.hidden = !styleVisible;
   subtitleStyleRail.parentElement.classList.toggle("style-visible", styleVisible);
+  if (!styleVisible && fontPickerOpen) setFontPickerOpen(false);
   if (styleVisible) renderSubtitleStylePanel();
 };
 
@@ -1643,12 +1704,30 @@ const renderAutoSyncCues = () => {
 
 const renderSubtitleStylePanel = () => {
   const style = state.subtitleStyle || {};
+  const pendingOption = pendingSubtitleOptionId && pendingSubtitleOptionId !== String(state.selectedSubtitleOptionId || "")
+    ? subtitleSelectionOptions().find(option => option.id === pendingSubtitleOptionId)
+    : null;
+  const showCustomStyleToggle = pendingOption
+    ? false
+    : state.showCustomSubtitleStyleToggle === true;
+  const storedCustomStyling = state.customSubtitleStylingEnabled === true;
+  if (!showCustomStyleToggle || (pendingCustomSubtitleStyling !== null && pendingCustomSubtitleStyling === storedCustomStyling)) {
+    clearPendingCustomSubtitleStyling();
+  }
+  const customStylingEnabled = pendingCustomSubtitleStyling ?? storedCustomStyling;
   subtitleDelayLabel.textContent = state.subtitleDelayLabel || "Subtitle Delay";
   subtitleDelayValue.textContent = formatDelay(state.subtitleDelayMs);
   subtitleDelayReset.textContent = state.resetLabel || "Reset";
   autoSyncLabel.textContent = state.autoSyncLabel || "Auto Sync";
   autoSyncReload.textContent = state.reloadSmallLabel || "Reload";
   autoSyncCapture.textContent = state.captureLineLabel || "Capture";
+  customSubtitleStyleSection.hidden = !showCustomStyleToggle;
+  customSubtitleStyleLabel.textContent = state.customSubtitleStyleLabel || "Customize ASS/SSA styling";
+  customSubtitleStyleToggle.textContent = customStylingEnabled
+    ? (state.onLabel || "On")
+    : (state.offLabel || "Off");
+  customSubtitleStyleToggle.classList.toggle("primary", customStylingEnabled);
+  customSubtitleStyleToggle.setAttribute("aria-pressed", customStylingEnabled ? "true" : "false");
   fontSizeLabel.textContent = state.fontSizeLabel || "Font Size";
   fontSizeValue.textContent = `${Number(style.fontSizeSp) || 18}sp`;
   outlineLabel.textContent = state.outlineLabel || "Outline";
@@ -1745,9 +1824,43 @@ const renderFontPicker = () => {
 };
 
 const setFontPickerOpen = open => {
+  if (open && (activeModal !== "subtitles" || !playerAccessState().canOpenModal)) return;
   fontPickerOpen = open;
   if (open) renderFontPicker();
   setModalVisibility(subtitleFontModal, open);
+  syncKeyboardAccess();
+  if (!open && activeModal === "subtitles") focusControlForKeyboard(subtitleFontRow);
+};
+
+const subtitleSyncStatusIcons = {
+  synced: "icon-check",
+  not_needed: "icon-sync-status-arrow",
+  in_progress: "icon-sync",
+  no_fit: "icon-sync-status-priority",
+  no_reference: "icon-sync-status-minus",
+  failed: "icon-sync-status-close",
+};
+
+const renderSubtitleSyncStatus = () => {
+  const syncState = state.subtitleSyncState || "";
+  subtitleSyncStatus.hidden = !syncState;
+  subtitleModal.classList.toggle("has-sync-status", Boolean(syncState));
+  subtitleSyncStatus.dataset.state = syncState;
+  subtitleSyncStatus.textContent = "";
+  if (!syncState) return;
+  const icon = document.createElement("span");
+  icon.className = "subtitle-sync-status-icon";
+  icon.innerHTML = `<svg aria-hidden="true"><use href="#${subtitleSyncStatusIcons[syncState] || "icon-sync"}"></use></svg>`;
+  const text = document.createElement("span");
+  text.className = "subtitle-sync-status-text";
+  const title = document.createElement("span");
+  title.className = "subtitle-sync-status-title";
+  title.textContent = state.subtitleSyncStatusTitle || "Auto sync status";
+  const label = document.createElement("span");
+  label.className = "subtitle-sync-status-label";
+  label.textContent = state.subtitleSyncStateLabel || "";
+  text.append(title, label);
+  subtitleSyncStatus.append(icon, text);
 };
 
 const renderSubtitleModal = () => {
@@ -1756,6 +1869,7 @@ const renderSubtitleModal = () => {
   subtitleOptionsRailTitle.textContent = state.subtitlesPanelTitle || "Subtitles";
   subtitleStyleRailTitle.textContent = state.subtitleStyleTabLabel || "Style";
   renderSubtitleSelectionRails();
+  renderSubtitleSyncStatus();
 };
 
 const filterRows = document.querySelectorAll(".filter-row");
@@ -1818,6 +1932,23 @@ filterRows.forEach(filterRow => {
 const normalizeItems = items =>
   Array.isArray(items) ? items.filter(item => item && typeof item === "object") : [];
 
+const scrollChildIntoContainer = (container, child, axis = "x", behavior = "instant", blockAlign = "start") => {
+  if (!container || !child) return;
+  if (axis === "x") {
+    const left = Math.max(0, child.offsetLeft - container.offsetLeft);
+    if (behavior === "smooth" && typeof container.scrollTo === "function") {
+      container.scrollTo({ left, behavior: "smooth" });
+    } else {
+      container.scrollLeft = left;
+    }
+    return;
+  }
+  const offset = blockAlign === "center"
+    ? child.offsetTop - container.offsetTop - (container.clientHeight / 2)
+    : child.offsetTop - container.offsetTop;
+  container.scrollTop = Math.max(0, offset);
+};
+
 const appendFilterChip = (container, label, selected, onSelect, isLoading = false, hasError = false) => {
   const chip = document.createElement("button");
   chip.type = "button";
@@ -1833,7 +1964,7 @@ const appendFilterChip = (container, label, selected, onSelect, isLoading = fals
   chip.addEventListener("click", event => {
     event.stopPropagation();
     if (!selected) {
-      chip.scrollIntoView({ behavior: "smooth", container: "nearest", inline: "start" });
+      scrollChildIntoContainer(container, chip, "x", "smooth");
       onSelect();
     }
   });
@@ -2104,8 +2235,7 @@ const renderSourceModal = (modalOpened = false) => {
 
   if (!modalOpened || !sourceVirtualSpacer) {
     window.requestAnimationFrame(() => {
-      sourceFilterList.querySelector(".filter-chip.selected")
-        ?.scrollIntoView({ behavior: "instant", container: "nearest", inline: "start" });
+      scrollChildIntoContainer(sourceFilterList, sourceFilterList.querySelector(".filter-chip.selected"), "x");
     });
   }
 
@@ -2251,8 +2381,7 @@ const renderEpisodeList = (modalOpened = false) => {
 
   if (!modalOpened) {
     window.requestAnimationFrame(() => {
-      seasonFilterList.querySelector(".filter-chip.selected")
-        ?.scrollIntoView({ behavior: "instant", container: "nearest", inline: "start" });
+      scrollChildIntoContainer(seasonFilterList, seasonFilterList.querySelector(".filter-chip.selected"), "x");
     });
   }
 
@@ -2274,7 +2403,7 @@ const renderEpisodeList = (modalOpened = false) => {
     window.requestAnimationFrame(() => {
       const selectedEpisode = episodeList.querySelector(".track-row.episode-row.selected");
       if (selectedEpisode) {
-        selectedEpisode.scrollIntoView({ behavior: "instant", container: "nearest", block: "start" });
+        scrollChildIntoContainer(episodeList, selectedEpisode, "y");
       } else {
         episodeList.scrollTop = 0;
       }
@@ -2303,8 +2432,7 @@ const renderEpisodeStreams = (modalOpened = false) => {
 
   if (!modalOpened && currentEpisodeStreamItems?.length === 0) {
     window.requestAnimationFrame(() => {
-      episodeStreamFilterList.querySelector(".filter-chip.selected")
-        ?.scrollIntoView({ behavior: "instant", container: "nearest", inline: "start" });
+      scrollChildIntoContainer(episodeStreamFilterList, episodeStreamFilterList.querySelector(".filter-chip.selected"), "x");
     });
   }
 
@@ -2541,7 +2669,7 @@ const renderChaptersModal = (modalOpened = false) => {
   });
   if (modalOpened && current >= 0) {
     const row = chapterList.children[current];
-    if (row) row.scrollIntoView({ block: "center" });
+    if (row) scrollChildIntoContainer(chapterList, row, "y", "instant", "center");
   }
 };
 
@@ -2571,12 +2699,12 @@ const renderChapterMarks = () => {
 
 const getActiveModalElement = () => {
   if (!activeModal) return null;
-  return isPartyConfirmOpen() ? partyConfirm : modalByName[activeModal];
+  return playerAccessState().overlay;
 };
 
 const getModalFocusableElements = modalEl => {
   if (!modalEl) return [];
-  return Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])'))
+  return Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), a[href], [tabindex]:not([tabindex="-1"])'))
     .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
 };
 
@@ -2764,9 +2892,7 @@ const renderOpeningOverlay = suppress => {
   setImageSource(openingLogoFill, state.openingLogo);
 
   const hasProgress = progress !== null;
-  const openingBootstrap = !hasReceivedPlayerControls;
-  const wantsOpening = Boolean(openingBootstrap || state.showOpeningOverlay);
-  const showOpening = Boolean(!suppress && wantsOpening && state.isLoading);
+  const showOpening = Boolean(!suppress && isOpeningOverlayActive());
   const titleText = String(state.openingTitle || state.title || "").trim();
   const messageText = String(state.openingMessage || "").trim();
   const showHorizontalProgress = hasProgress && !logoUrl;
@@ -2807,6 +2933,9 @@ const renderOpeningOverlay = suppress => {
 const renderPlaybackError = () => {
   const messageText = playbackErrorText();
   const showError = Boolean(messageText);
+  if (showError && (activeModal || pendingSubtitleMenuToken !== null)) {
+    closePlayerModal(false, false);
+  }
   const titleText = String(state.playbackErrorTitle || "Playback error").trim();
   const actionText = String(state.playbackErrorActionLabel || "Go back").trim();
 
@@ -2854,7 +2983,7 @@ const syncSkipPromptPlacement = showSkip => {
     skipPrompt.style.getPropertyValue("--skip-prompt-lift"),
   ) || 0);
   let targetLift = 0;
-  if (showSkip && state.controlsVisible && (title.textContent || episode.textContent)) {
+  if (showSkip && !state.isInPip && state.controlsVisible && (title.textContent || episode.textContent)) {
     const rootTop = root.getBoundingClientRect().top;
     const metadataTop = playbackMetadata.getBoundingClientRect().top - rootTop;
     const promptBottom = skipPrompt.offsetTop + skipPrompt.offsetHeight + currentLift;
@@ -2891,8 +3020,7 @@ const renderNativePlaybackPrompts = () => {
   }
   skipPromptWasDismissed = Boolean(state.skipPromptDismissed);
 
-  const shouldShowSkip = Boolean(state.skipPromptVisible && (!state.skipPromptDismissed || state.controlsVisible));
-  const showSkip = Boolean(shouldShowSkip && (!skipPromptAutoHidden || state.controlsVisible));
+  const { skipVisible: showSkip, nextVisible: showNextEpisode } = playerAccessState();
   const showSkipProgress = Boolean(showSkip && !state.controlsVisible && !skipPromptAutoHidden && !state.skipPromptDismissed);
   skipPromptLabel.textContent = state.skipPromptLabel || "Skip";
   skipPrompt.setAttribute("aria-label", state.skipPromptLabel || "Skip");
@@ -2908,7 +3036,6 @@ const renderNativePlaybackPrompts = () => {
     skipPromptAutoHideActive = false;
   }
 
-  const showNextEpisode = Boolean(state.nextEpisodeVisible);
   const nextThumbUrl = setImageSource(nextEpisodeThumb, state.nextEpisodeThumbnail);
   const blurNextThumb = Boolean(nextThumbUrl) && Boolean(state.nextEpisodeThumbnailBlurred);
   nextEpisodeHeader.textContent = state.nextEpisodeHeaderLabel || "Next episode";
@@ -2916,21 +3043,24 @@ const renderNativePlaybackPrompts = () => {
   nextEpisodeStatus.textContent = state.nextEpisodeStatus || "";
   nextEpisodeStatus.hidden = !state.nextEpisodeStatus;
   nextEpisodeAction.textContent = state.nextEpisodeActionLabel || "Play";
+  nextEpisodeExitLabel.textContent = state.nextEpisodeExitLabel || "";
+  nextEpisodeExit.hidden = !state.nextEpisodeExitLabel;
   nextEpisodeCard.setAttribute("aria-hidden", showNextEpisode ? "false" : "true");
   nextEpisodeCard.classList.toggle("visible", showNextEpisode);
   nextEpisodeCard.classList.toggle("playable", Boolean(state.nextEpisodePlayable));
   nextEpisodeCard.classList.toggle("has-thumb", Boolean(nextThumbUrl));
   nextEpisodeCard.classList.toggle("blur-thumb", blurNextThumb);
+  syncKeyboardAccess();
 };
 
 const isOpeningOverlayActive = () =>
-  Boolean((!hasReceivedPlayerControls || state.showOpeningOverlay) && state.isLoading);
+  Boolean(!state.isInPip && !state.isInMiniPlayer && (!hasReceivedPlayerControls || state.showOpeningOverlay) && state.isLoading);
 
 const isChromeInteractionTarget = target =>
   Boolean(target && target.closest && target.closest(chromeInteractionSelector));
 
 const isInteractingWithChrome = () =>
-  Boolean(isChromePointerDown || isScrubbing || isTextEntryTarget(document.activeElement) || isChromeFocusInside);
+  Boolean(isChromePointerDown || isScrubbing || isTextEntryTarget(document.activeElement));
 
 const canAutoHideChrome = showOpening => Boolean(
   state.controlsVisible &&
@@ -3053,10 +3183,10 @@ const syncChromeAutoHideTimer = showOpening => {
 };
 
 const isChromeHoldBlockingAutoHide = () =>
-  Boolean(isChromePointerDown || isScrubbing || activeModal || isTextEntryTarget(document.activeElement) || isChromeFocusInside);
+  Boolean(isChromePointerDown || isScrubbing || activeModal || isTextEntryTarget(document.activeElement));
 
 const syncNativeChromeInteraction = () => {
-  const interacting = isChromeHoldBlockingAutoHide();
+  const interacting = state.controlsVisible && isChromeHoldBlockingAutoHide();
   if (interacting === lastSentChromeInteracting) return;
   lastSentChromeInteracting = interacting;
   send("chromeInteraction", interacting ? 1 : 0);
@@ -3098,7 +3228,6 @@ const finishChromePointerInteraction = event => {
   window.setTimeout(() => {
     if (!isChromePointerDown) {
       flushStuckScrubbingIfNeeded();
-      isChromeFocusInside = isTextEntryTarget(document.activeElement);
       syncNativeChromeInteraction();
       if (state.controlsVisible) {
         noteChromeActivity(true);
@@ -3110,17 +3239,25 @@ const finishChromePointerInteraction = event => {
 };
 
 const renderChrome = () => {
+  // A missing field stays visible. Temporary shows and restores come from the player.
+  subtitlesHidden = state.subtitlesVisible === false;
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
   const positionMs = isScrubbing ? scrubPositionMs : Math.max(0, Number(state.positionMs) || 0);
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);
   const isPlaying = Boolean(state.isPlaying);
   const showError = renderPlaybackError();
+  if ((activeModal || pendingSubtitleMenuToken !== null) && !playerAccessState().canOpenModal) {
+    closePlayerModal(false, false);
+    return;
+  }
+  const timeLabelAria = timeLabelShowRemaining
+    ? (state.showElapsedTimeLabel || "Show elapsed time")
+    : (state.showRemainingTimeLabel || "Show remaining time");
   root.classList.toggle("pip-mode", Boolean(state.isInPip));
   root.classList.toggle("mini-mode", Boolean(state.isInMiniPlayer));
   if (!state.isInPip && isPipLocked) setPipLocked(false);
-  if (state.isInMiniPlayer && activeModal) {
-    closePlayerModal(false, false);
-    return;
+  if ((showError || !state.controlsVisible) && isHudControl(document.activeElement)) {
+    focusShortcutRoot();
   }
   root.classList.toggle("chrome-hidden", Boolean(showError || !state.controlsVisible));
   root.classList.toggle("modal-open", Boolean(activeModal));
@@ -3142,9 +3279,17 @@ const renderChrome = () => {
   setTextContent(audioLabel, state.audioLabel || "Audio");
   setTextContent(sourcesLabel, state.sourcesLabel || "Sources");
   setTextContent(episodesLabel, state.episodesLabel || "Episodes");
+  setAttr(timeLabel, "aria-label", timeLabelAria);
+  setAttr(timeLabel, "title", timeLabelAria);
   setActionButtonLabel("resize", state.resizeModeLabel || "Fit");
   setActionButtonLabel("speed", state.playbackSpeedLabel || "1x");
   setActionButtonLabel("subtitles", state.subtitlesLabel || "Subs");
+  setActionButtonLabel("seekBack", state.seekBackLabel || "Seek backward 10 seconds");
+  setActionButtonLabel("replayWithCaptions", state.replayCaptionsLabel || "Replay with captions");
+  document.querySelectorAll('[data-command="replayWithCaptions"]').forEach(button => {
+    button.hidden = !state.canReplayCaptions;
+    button.disabled = !state.canReplayCaptions;
+  });
   setActionButtonLabel("audio", state.audioLabel || "Audio");
   setActionButtonLabel("sources", state.sourcesLabel || "Sources");
   setActionButtonLabel("episodes", state.episodesLabel || "Episodes");
@@ -3226,6 +3371,7 @@ const renderChrome = () => {
     renderNativePlaybackPrompts();
   }
   renderPartyChrome();
+  syncKeyboardAccess();
   syncChromeAutoHideTimer(showOpening);
 };
 
@@ -3244,6 +3390,100 @@ const focusShortcutRoot = () => {
 const isTextEntryTarget = target => {
   const element = target && target.closest && target.closest("input, textarea, select, [contenteditable='true']");
   return Boolean(element && element.type !== "range");
+};
+
+const isHudControl = target => {
+  if (!target || target === root || !target.closest) return false;
+  const control = target.closest("button, input, textarea, select, a");
+  return Boolean(control && control.closest(".header-actions, .center-controls, .progress"));
+};
+
+// This is the complete access policy. Renderers change state; only this policy decides
+// which regions can receive input, including nested dialogs and sleeping controls.
+const playerAccessState = () => {
+  const canOpenModal = !playbackErrorText() && !isPipLocked && !isOpeningOverlayActive() && !state.isInMiniPlayer;
+  const modal = modalByName[activeModal] || null;
+  const promptsAllowed = !playbackErrorText() && !state.isInPip && !state.isInMiniPlayer;
+  const skipVisible = Boolean(promptsAllowed && state.skipPromptVisible &&
+    (!state.skipPromptDismissed || state.controlsVisible) && (!skipPromptAutoHidden || state.controlsVisible));
+  const nextVisible = Boolean(promptsAllowed && state.nextEpisodeVisible);
+  const party = currentParty();
+  const partyVisible = Boolean(party.active && partyMembers().length &&
+    (state.controlsVisible || party.pillPinned) && !activeModal && !state.isInPip && !state.isInMiniPlayer && !playbackErrorText());
+  const overlay = playbackErrorText() ? playbackError
+    : isPipLocked ? pipLockBadge
+    : isOpeningOverlayActive() ? openingOverlay
+    : fontPickerOpen ? subtitleFontModal
+    : isPartyConfirmOpen() ? partyConfirm : modal;
+  const blocked = new Set();
+  const block = element => { if (element) blocked.add(element); };
+  if (overlay) {
+    const blockSiblings = parent => {
+      Array.from(parent.children).forEach(child => {
+        if (child === overlay) return;
+        if (child.contains(overlay)) blockSiblings(child);
+        else if (child.matches("button, input, textarea, select, a[href], [tabindex]") ||
+          child.querySelector("button, input, textarea, select, a[href], [tabindex]")) block(child);
+      });
+    };
+    blockSiblings(root);
+  } else {
+    [openingOverlay, playbackError, pipLockBadge, subtitleFontModal, partyConfirm, ...modalElements].forEach(block);
+    if (!state.controlsVisible || state.isInMiniPlayer) {
+      root.querySelectorAll(".header-actions, .center-controls, .progress").forEach(block);
+    }
+    if (!skipVisible) block(skipPrompt);
+    if (!nextVisible) block(nextEpisodeCard);
+    if (!partyVisible) block(partyPill);
+  }
+  return { overlay, blocked, canOpenModal, skipVisible, nextVisible, partyVisible };
+};
+const keyboardManagedRegions = new Set();
+const keyboardOverlay = () => playerAccessState().overlay;
+const syncKeyboardAccess = () => {
+  const { blocked } = playerAccessState();
+  const focused = document.activeElement;
+  blocked.forEach(element => keyboardManagedRegions.add(element));
+  keyboardManagedRegions.forEach(element => { element.inert = blocked.has(element); });
+  if (focused && focused !== root && focused.closest("[inert]")) focusShortcutRoot();
+};
+const trapOverlayTab = event => {
+  if (event.key !== "Tab") return false;
+  const { overlay, canOpenModal, skipVisible, nextVisible } = playerAccessState();
+  if (!overlay) {
+    // Reveal before native traversal, so focus never visits transparent HUD controls.
+    if (canOpenModal && !state.controlsVisible && !skipVisible && !nextVisible) setChromeVisibleFromKeyboard(true);
+    return false;
+  }
+  const items = getModalFocusableElements(overlay).filter(element => {
+    for (let node = element; node && node !== root; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (node.inert || node.hidden || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  });
+  const index = items.indexOf(document.activeElement);
+  // Preserve native traversal within the boundary, including the browser's focus-visible update.
+  if (index >= 0 && (event.shiftKey ? index > 0 : index < items.length - 1)) return false;
+  event.preventDefault();
+  if (items.length === 0) {
+    overlay.tabIndex = -1;
+    overlay.focus({ preventScroll: true });
+  } else {
+    const next = index < 0 ? (event.shiftKey ? items.length - 1 : 0)
+      : (index + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+    focusControlForKeyboard(items[next]);
+  }
+  return true;
+};
+
+const focusControlForKeyboard = element => {
+  if (!element || typeof element.focus !== "function") return;
+  try {
+    element.focus({ preventScroll: true, focusVisible: true });
+  } catch (error) {
+    element.focus({ preventScroll: true });
+  }
 };
 
 const requestPlaybackState = (eventType, revealControls) => {
@@ -3288,6 +3528,8 @@ const shortcutCommandForEvent = event => {
       return "keyboardVolumeUp";
     case "ArrowDown":
       return "keyboardVolumeDown";
+    case "KeyR":
+      return isShift || !state.canReplayCaptions || pendingSubtitleMenuToken !== null ? "" : "replayWithCaptions";
     default:
       return "";
   }
@@ -3305,7 +3547,7 @@ const setFocusedActionButton = (button, { focus = true } = {}) => {
   focusedActionCommand = button.dataset.command || "";
   button.classList.add("focused");
   if (focus) {
-    button.focus({ preventScroll: true });
+    focusControlForKeyboard(button);
   }
   return true;
 };
@@ -3474,6 +3716,15 @@ const setChromeVisibleFromKeyboard = (visible, { focusAction = false } = {}) => 
   return true;
 };
 
+const revealChromeForKeyboardFocus = target => {
+  if (!isHudControl(target) || activeModal || playbackErrorText() || isOpeningOverlayActive() || isPipLocked) return;
+  if (!state.controlsVisible) {
+    setChromeVisibleFromKeyboard(true);
+  } else {
+    noteChromeActivity(true);
+  }
+};
+
 const toggleChrome = () => {
   if (playbackErrorText()) return;
   const nextControlsVisible = !state.controlsVisible;
@@ -3494,6 +3745,9 @@ const clearPressedButton = () => {
 };
 
 document.addEventListener("pointerdown", event => {
+  // A click focuses text fields with :focus-visible. Clear keyboard modality first,
+  // including the extra mouse buttons, so the ring cannot survive a dropped pointerup.
+  root.classList.remove("keyboard-focus");
   if (event.button === 3) {
     showCommandToast("seekBack");
     send("seekBack", 0);
@@ -3548,19 +3802,20 @@ document.addEventListener("pointerleave", event => {
   }
 }, true);
 document.addEventListener("focusin", event => {
-  isChromeFocusInside = isTextEntryTarget(event.target);
+  const control = isHudControl(event.target);
   syncNativeChromeInteraction();
   const actionButton = event.target.closest && event.target.closest(".action-pill .action");
   if (actionButton) {
     setFocusedActionButton(actionButton, { focus: false });
   }
-  if (isChromeFocusInside) {
+  if (control) {
+    revealChromeForKeyboardFocus(event.target);
+  } else if (isTextEntryTarget(event.target)) {
     noteChromeActivity(true);
   }
 }, true);
 document.addEventListener("focusout", () => {
   window.setTimeout(() => {
-    isChromeFocusInside = isTextEntryTarget(document.activeElement);
     syncNativeChromeInteraction();
     syncChromeAutoHideTimer(isOpeningOverlayActive());
   }, 0);
@@ -3568,7 +3823,6 @@ document.addEventListener("focusout", () => {
 const resetTransientPointerAndFocusState = () => {
   isChromePointerInside = false;
   isChromePointerDown = false;
-  isChromeFocusInside = false;
   lastPointerMoveX = null;
   lastPointerMoveY = null;
   clearPressedButton();
@@ -3577,6 +3831,7 @@ const resetTransientPointerAndFocusState = () => {
   syncChromeAutoHideTimer(isOpeningOverlayActive());
   syncHiddenCursor();
   clearSpeedBoostTimers();
+  clearNextEpisodeCardDrag();
   releaseFilterRowPointerCaptures();
   if (isHoldSpeedActive || isSpaceBoosting || isSpeedBoosting) {
     suppressNextRootClick = true;
@@ -3701,6 +3956,19 @@ autoSyncCapture.addEventListener("click", event => {
   event.stopPropagation();
   send("subtitleAutoSyncCapture", 0);
 });
+customSubtitleStyleToggle.addEventListener("click", event => {
+  event.stopPropagation();
+  if (state.showCustomSubtitleStyleToggle !== true) return;
+  const current = pendingCustomSubtitleStyling ?? (state.customSubtitleStylingEnabled === true);
+  pendingCustomSubtitleStyling = !current;
+  renderSubtitleStylePanel();
+  send("subtitleCustomStyleToggle", 0);
+  window.clearTimeout(pendingCustomSubtitleStylingTimer);
+  pendingCustomSubtitleStylingTimer = window.setTimeout(() => {
+    clearPendingCustomSubtitleStyling();
+    if (activeModal === "subtitles" && !subtitleStyleRail.hidden) renderSubtitleStylePanel();
+  }, 1500);
+});
 fontSizeMinus.addEventListener("click", event => {
   event.stopPropagation();
   send("subtitleFontSizeDelta", -2);
@@ -3785,6 +4053,7 @@ shadowSizePlus.addEventListener("click", event => {
 });
 subtitleStyleReset.addEventListener("click", event => {
   event.stopPropagation();
+  clearPendingCustomSubtitleStyling();
   send("subtitleStyleReset", 0);
 });
 
@@ -3945,12 +4214,75 @@ skipPrompt.addEventListener("click", event => {
   send("skipInterval", 0);
 });
 
-nextEpisodeCard.addEventListener("click", event => {
-  event.stopPropagation();
-  if (state.nextEpisodePlayable) {
-    send("playNextEpisode", 0);
+nextEpisodeCardStartRight =
+  Number(getComputedStyle(nextEpisodeCard).getPropertyValue("--hp").replace(/[^0-9.-]/g, ''));
+nextEpisodeCardStartX = null;
+nextEpisodeCardPointerId = null;
+nextEpisodeCardDragging = false;
+
+nextEpisodeCard.addEventListener("pointerdown", event => {
+  if (event.button == 0) nextEpisodeCardStartX = event.screenX;
+});
+
+nextEpisodeCard.addEventListener("pointermove", event => {
+  if (nextEpisodeCardStartX) {
+    const dx = event.screenX - nextEpisodeCardStartX;
+    if (dx > 8) {
+      if (!nextEpisodeCardDragging) {
+        nextEpisodeCardDragging = true;
+        nextEpisodeCard.setPointerCapture(event.pointerId);
+        nextEpisodeCardPointerId = event.pointerId;
+      }
+      if (nextEpisodeCard.hasPointerCapture(event.pointerId)) {
+        nextEpisodeCard.style.right = `${Number(nextEpisodeCardStartRight - dx)}px`;
+      }
+    }
   }
 });
+
+const checkNextEpisodeCardClickType = (event) => {
+  let dismissed = false;
+  if (nextEpisodeCardDragging) {
+    const nextEpisodeCardRight =
+      Number(getComputedStyle(nextEpisodeCard).right.replace(/[^0-9.]/g, ''));
+    if (nextEpisodeCardRight > nextEpisodeCardStartRight) {
+      dismissed = true;
+      send("dismissNextEpisode", 0);
+    }
+  } else if (event && event.button == 0 && state.nextEpisodeExitLabel && event.target.closest("#nextEpisodeExit")) {
+    send("exitStillWatching", 0);
+  } else if (event && event.button == 0 && state.nextEpisodePlayable) {
+    send("playNextEpisode", 0);
+  }
+  clearNextEpisodeCardDrag(event, dismissed);
+};
+
+const clearNextEpisodeCardDrag = (event = null, dismissed = false) => {
+  if (event || nextEpisodeCardDragging) {
+    if (nextEpisodeCard.hasPointerCapture(nextEpisodeCardPointerId)) {
+      nextEpisodeCard.releasePointerCapture(nextEpisodeCardPointerId);
+    }
+    nextEpisodeCardStartRight =
+      Number(getComputedStyle(nextEpisodeCard).getPropertyValue("--hp").replace(/[^0-9.-]/g, ''));
+    if (dismissed) {
+      nextEpisodeCard.classList.toggle("dismissed", true);
+      window.setTimeout(resetDismissedNextEpisodeCard, 320);
+    } else {
+      nextEpisodeCard.style.right = `${nextEpisodeCardStartRight}px`;
+    }
+    nextEpisodeCardStartX = null;
+    nextEpisodeCardPointerId = null;
+    nextEpisodeCardDragging = false;
+  }
+};
+
+const resetDismissedNextEpisodeCard = () => {
+  nextEpisodeCard.classList.toggle("dismissed", false);
+  nextEpisodeCard.style.right = `${nextEpisodeCardStartRight}px`;
+};
+
+nextEpisodeCard.addEventListener("pointerup", checkNextEpisodeCardClickType);
+nextEpisodeCard.addEventListener("pointercancel", checkNextEpisodeCardClickType);
 
 seek.addEventListener("input", () => {
   noteChromeActivity();
@@ -4023,6 +4355,7 @@ timeLabel.addEventListener("click", () => {
 });
 
 window.playerUpdate = update => {
+  hasReceivedPlayerUpdate = true;
   const durationMs = Math.round((Number(update.duration) || 0) * 1000);
   const positionMs = Math.round((Number(update.position) || 0) * 1000);
   const bufferedPositionMs = Math.round((Number(update.bufferedPosition) || 0) * 1000);
@@ -4056,14 +4389,15 @@ window.playerUpdate = update => {
   }
   const nextIsPlaying = pendingIsPlaying === null ? nativeIsPlaying : pendingIsPlaying;
   const nextIsLoading = Boolean(update.loading || update.isLoading);
-  const unchanged = state.durationMs === durationMs &&
-    Math.floor(state.positionMs / 1000) === Math.floor(positionMs / 1000) &&
-    Math.floor(state.bufferedPositionMs / 1000) === Math.floor(bufferedPositionMs / 1000) &&
+  const chromeUnchanged = state.durationMs === durationMs &&
     state.isPlaying === nextIsPlaying &&
     state.isLoading === nextIsLoading &&
     state.volumeLevel === volumeLevel &&
     !audioTracksChanged &&
     !subtitleTracksChanged;
+  const unchanged = chromeUnchanged &&
+    Math.floor(state.positionMs / 1000) === Math.floor(positionMs / 1000) &&
+    Math.floor(state.bufferedPositionMs / 1000) === Math.floor(bufferedPositionMs / 1000);
   state = {
     ...state,
     durationMs,
@@ -4082,17 +4416,14 @@ window.playerUpdate = update => {
   if (acceptReportedVolume && typeof volumeLevel === "number" && volumeLevel > 0) {
     preMuteVolumeLevel = volumeLevel;
   }
-  if (subtitleTracksChanged && activeModal === "subtitles") {
-    const selected = selectedSubtitleOption(subtitleSelectionOptions());
-    if (selected) {
-      activeSubtitleLanguageKey = selected.languageKey;
-      pendingSubtitleOptionId = selected.id;
-    }
-  }
   if (unchanged) return;
-  renderChrome();
+  if (chromeUnchanged) {
+    setProgress(isScrubbing ? scrubPositionMs : positionMs, durationMs, bufferedPositionMs);
+    renderChapterMarks();
+  } else {
+    renderChrome();
+  }
   if ((audioTracksChanged && activeModal === "audio") ||
-      (subtitleTracksChanged && activeModal === "subtitles") ||
       (nativeIsPlaying && activeModal === "chapters")) {
     renderActiveModal();
   }
@@ -4223,6 +4554,7 @@ const sameControlValue = (left, right) => {
 // The countdown changes every second. Rebuilding the open menus for that tick steals focus.
 const onlySleepClockChanged = (current, next) => {
   if (!next || typeof next !== "object") return false;
+  if ("isLoading" in next && !sameControlValue(current.isLoading, next.isLoading)) return false;
   const keys = Object.keys(next);
   for (let index = 0; index < keys.length; index += 1) {
     const key = keys[index];
@@ -4267,6 +4599,15 @@ window.playerControls = nextState => {
   state = {
     ...state,
     ...nextState,
+    // The player's own samples carry the playhead. This message holds whatever the app last
+    // drew, which can be minutes old, so it must not move the timeline once a sample has arrived.
+    ...(hasReceivedPlayerUpdate
+      ? {
+        positionMs: state.positionMs,
+        bufferedPositionMs: state.bufferedPositionMs,
+        durationMs: state.durationMs > 0 ? state.durationMs : nextState.durationMs,
+      }
+      : {}),
     controlsVisible: resolvedControlsVisible,
     isPlaying: currentPlaybackState,
     volumeLevel: currentVolumeLevel ?? nextState.volumeLevel,
@@ -4305,12 +4646,17 @@ window.playerControls = nextState => {
   } else if (state.episodeStreamsVisible && !previousEpisodeStreamsVisible && activeModal !== "episodes") {
     openPlayerModal("episodes");
   }
+  finishSubtitleMenuOpen();
   if (
     activeModal === "subtitles" &&
     ((state.selectedSubtitleLanguageKey || "__off__") !== previousSelectedSubtitleLanguageKey ||
       (state.selectedSubtitleOptionId || "") !== previousSelectedSubtitleOptionId)
   ) {
     resetSubtitleSelectionState();
+  }
+  if (state.showCustomSubtitleStyleToggle !== true ||
+      (pendingCustomSubtitleStyling !== null && pendingCustomSubtitleStyling === (state.customSubtitleStylingEnabled === true))) {
+    clearPendingCustomSubtitleStyling();
   }
   const preventModalAutoScrolling = activeModal === "sources" || activeModal === "episodes";
   render(preventModalAutoScrolling);
@@ -4656,7 +5002,7 @@ root.addEventListener("dblclick", event => {
 });
 
 root.addEventListener("wheel", event => {
-  if (state.isInMiniPlayer || playbackErrorText() || activeModal) return;
+  if (!playerAccessState().canOpenModal || activeModal) return;
   const isProgressTarget = Boolean(event.target.closest("#seek, .time-row, .time-pill, .scrub"));
   const delta = event.deltaY !== 0 ? Math.sign(event.deltaY) * -1 : Math.sign(event.deltaX);
   if (delta === 0) return;
@@ -4677,9 +5023,9 @@ document.addEventListener("keyup", event => {
   }
   if (event.code === "Space") {
     if (clearSpaceHoldTimerAndStopSpeedBoost()) return;
-    if (playbackErrorText()) return;
+    if (!playerAccessState().canOpenModal) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (activeModal || isTextEntryTarget(event.target)) return;
+    if (activeModal || pendingSubtitleMenuToken !== null || isTextEntryTarget(event.target)) return;
     event.preventDefault();
     focusShortcutRoot();
     noteChromeActivity();
@@ -4691,20 +5037,32 @@ const isSkipPromptShown = () =>
   Boolean(skipPrompt && skipPrompt.classList.contains("visible")) ||
   Boolean(state.skipPromptVisible && !state.skipPromptDismissed && !skipPromptAutoHidden);
 
+// Capture runs before any key handler returns early, so Tab arms the ring before focus moves.
+document.addEventListener("keydown", () => {
+  root.classList.add("keyboard-focus");
+}, true);
+
 document.addEventListener("keydown", event => {
+  if (trapOverlayTab(event)) return;
   if (state.isInMiniPlayer) return;
+  if (event.key === "Escape" && fontPickerOpen) {
+    event.preventDefault();
+    setFontPickerOpen(false);
+    return;
+  }
   if (event.key === "Escape" && isPartyConfirmOpen()) {
     event.preventDefault();
     closePartyConfirm();
     return;
   }
-  if (event.key === "Escape" && activeModal) {
+  if (event.key === "Escape" && (activeModal || pendingSubtitleMenuToken !== null)) {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();
     closePlayerModal(true);
     focusShortcutRoot();
     return;
   }
+  if (pendingSubtitleMenuToken !== null) return;
   if (event.key === "Escape") {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();
@@ -4717,7 +5075,7 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
-  if (playbackErrorText()) return;
+  if (!playerAccessState().canOpenModal) return;
   const isMacFullscreenShortcut = event.code === "KeyF" && event.metaKey && event.ctrlKey && !event.altKey;
   const isPlainKeyF = event.code === "KeyF" && !event.metaKey && !event.ctrlKey && !event.altKey;
   if (event.code === "F11" || isMacFullscreenShortcut || (isPlainKeyF && !isTextEntryTarget(event.target))) {
@@ -4811,11 +5169,11 @@ document.addEventListener("keydown", event => {
 
   if (activeModal && event.code.startsWith("Arrow") && (!document.activeElement || document.activeElement.tagName === "BODY" || document.activeElement === root)) {
     let items;
-    if (activeModal === "subtitles") {
-      items = Array.from(document.querySelectorAll('.subtitle-language-row:not([disabled]):not([hidden])'))
+    if (activeModal === "subtitles" && !fontPickerOpen) {
+      items = Array.from(getActiveModalElement().querySelectorAll('.subtitle-language-row:not([disabled]):not([hidden])'))
         .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
     } else {
-      items = Array.from(document.querySelectorAll('.track-row:not([disabled]):not([hidden])'))
+      items = Array.from(getActiveModalElement().querySelectorAll('.track-row:not([disabled]):not([hidden])'))
         .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
     }
     if (items.length) {
@@ -4834,7 +5192,7 @@ document.addEventListener("keydown", event => {
   }
 
   if (activeModal && event.code.startsWith("Arrow") && document.activeElement && document.activeElement.tagName !== "BODY" && document.activeElement !== root) {
-    const modalEl = isPartyConfirmOpen() ? partyConfirm : modalByName[activeModal];
+    const modalEl = getActiveModalElement();
     if (!modalEl) return;
     const focusable = Array.from(modalEl.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])'))
       .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0);
@@ -4941,26 +5299,7 @@ document.addEventListener("keydown", event => {
   }
   if (event.code === "KeyV") {
     event.preventDefault();
-    const isOff = !normalizeTracks(state.subtitleTracks).some(t => t.selected);
-    if (subtitlesHidden && !isOff) {
-      showHiddenSubtitles();
-    } else if (isOff) {
-      if (window.lastActiveSubtitle) {
-        if (window.lastActiveSubtitle.kind === "builtIn") send("selectBuiltInSubtitleTrack", window.lastActiveSubtitle.index);
-        else send("selectAddonSubtitle", window.lastActiveSubtitle.index);
-      } else {
-        const options = subtitleSelectionOptions();
-        if (options.length > 0) {
-          if (options[0].kind === "builtIn") send("selectBuiltInSubtitleTrack", options[0].index);
-          else send("selectAddonSubtitle", options[0].index);
-        } else if (state.subtitleTracks && state.subtitleTracks.length > 0) {
-          send("selectBuiltInSubtitleTrack", state.subtitleTracks[0].index);
-        }
-      }
-    } else {
-      subtitlesHidden = true;
-      send("subtitleVisibility", 0);
-    }
+    send("toggleSubtitles", 0);
     return;
   }
   if (event.code === "KeyG") {
@@ -5060,6 +5399,11 @@ document.addEventListener("keydown", event => {
     }, 220);
     return;
   }
+  // Let the browser adjust a focused range and emit its normal input/change events.
+  if (event.target && event.target.matches('input[type="range"]') && event.code.startsWith("Arrow")) {
+    noteChromeActivity();
+    return;
+  }
   const command = shortcutCommandForEvent(event);
   if (!command) {
     return;
@@ -5154,3 +5498,67 @@ setProgress(0, 0, 0);
 focusShortcutRoot();
 render();
 send("controlsReady", 0);
+
+// Use the existing accessible labels for icon buttons in both pointer and keyboard navigation.
+const iconTooltip = document.createElement("div");
+iconTooltip.id = "playerIconTooltip";
+iconTooltip.className = "player-icon-tooltip";
+iconTooltip.setAttribute("role", "tooltip");
+iconTooltip.hidden = true;
+document.body.appendChild(iconTooltip);
+let iconTooltipOwner = null;
+let hoveredTooltipButton = null;
+let focusedTooltipButton = null;
+const dismissIconTooltip = () => {
+  if (iconTooltipOwner) {
+    const descriptions = (iconTooltipOwner.getAttribute("aria-describedby") || "").split(/\s+/)
+      .filter(id => id && id !== iconTooltip.id);
+    if (descriptions.length) iconTooltipOwner.setAttribute("aria-describedby", descriptions.join(" "));
+    else iconTooltipOwner.removeAttribute("aria-describedby");
+  }
+  iconTooltipOwner = null;
+  iconTooltip.hidden = true;
+};
+const hideIconTooltip = () => {
+  hoveredTooltipButton = null;
+  focusedTooltipButton = null;
+  dismissIconTooltip();
+};
+const iconButtonForTooltip = target => {
+  const button = target instanceof Element ? target.closest("button[aria-label]") : null;
+  return button && !button.disabled && !button.hidden && !button.textContent.trim() &&
+    button.getAttribute("aria-label")?.trim() && button.getClientRects().length ? button : null;
+};
+const updateIconTooltip = () => {
+  const button = iconButtonForTooltip(hoveredTooltipButton) || iconButtonForTooltip(focusedTooltipButton);
+  dismissIconTooltip();
+  if (!button) return;
+  iconTooltipOwner = button;
+  iconTooltip.textContent = button.getAttribute("aria-label");
+  iconTooltip.hidden = false;
+  const bounds = button.getBoundingClientRect();
+  const width = iconTooltip.offsetWidth;
+  const height = iconTooltip.offsetHeight;
+  iconTooltip.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, bounds.x + (bounds.width - width) / 2))}px`;
+  iconTooltip.style.top = `${bounds.bottom + height + 12 < innerHeight ? bounds.bottom + 8 : Math.max(8, bounds.top - height - 8)}px`;
+  const descriptions = button.getAttribute("aria-describedby") || "";
+  button.setAttribute("aria-describedby", `${descriptions} ${iconTooltip.id}`.trim());
+};
+document.addEventListener("pointerover", event => {
+  hoveredTooltipButton = iconButtonForTooltip(event.target);
+  updateIconTooltip();
+});
+document.addEventListener("pointerout", event => {
+  if (!hoveredTooltipButton?.contains(event.relatedTarget)) hoveredTooltipButton = null;
+  updateIconTooltip();
+});
+document.addEventListener("focusin", event => {
+  focusedTooltipButton = event.target.matches(":focus-visible") ? iconButtonForTooltip(event.target) : null;
+  updateIconTooltip();
+});
+document.addEventListener("focusout", () => {
+  focusedTooltipButton = null;
+  updateIconTooltip();
+});
+window.addEventListener("resize", hideIconTooltip);
+document.addEventListener("scroll", hideIconTooltip, true);

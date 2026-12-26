@@ -52,6 +52,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.player_loading_preparing
 import org.jetbrains.compose.resources.stringResource
+import com.nuvio.app.core.ui.nuvioTooltip
 
 internal data class VerifiedLocalPlayback(
     val item: DownloadItem,
@@ -294,7 +295,7 @@ internal fun PlaybackPreparationOverlay(
                 )
                 IconButton(
                     onClick = onCancel,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(28.dp).nuvioTooltip(cancelDescription),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,

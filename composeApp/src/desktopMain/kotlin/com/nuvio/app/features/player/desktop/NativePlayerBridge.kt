@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun interface NativePlayerEventSink {
     fun onPlayerEvent(type: String, value: Double)
+    fun onPlayerLog(prefix: String, level: Int, text: String) {}
 }
 
 internal object NativePlayerBridge {
@@ -21,6 +22,10 @@ internal object NativePlayerBridge {
         "concrt140.dll",
         "WebView2Loader.dll",
     )
+    // Declared before loadFailure so the value recorded while loading is not reset by a later initializer.
+    @Volatile
+    var nativeLibraryDirectory: File? = null
+        private set
     private val preloadStarted = AtomicBoolean(false)
 
     private val log = Logger.withTag("NativePlayerBridge")
@@ -41,6 +46,8 @@ internal object NativePlayerBridge {
         )
     }
 
+    external fun updateApplicationMenu(settingsTitle: String, aboutEnabled: Boolean, settingsEnabled: Boolean)
+
     /**
      * Linux only: initialize GTK before any AWT/Compose/Skia code runs, so GDK's
      * types are registered once and canonically (prevents a GdkDisplayManager
@@ -56,7 +63,7 @@ internal object NativePlayerBridge {
     external fun retryUnverified(handle: Long, network: String): Boolean
     external fun requireVerifiedPlayback()
     external fun createMac(
-        hostViewPtr: Long, sourceUrl: String, headerLines: Array<String>, playWhenReady: Boolean,
+        hostViewPtr: Long, sourceUrl: String, headerLines: Array<String>, lavfOptions: String, playWhenReady: Boolean,
         initialPositionMs: Long, controlsPageUrl: String, decoderPriority: Int,
         nvidiaRtxSuperResolutionEnabled: Boolean, inMiniPlayer: Boolean, remoteCommandsEnabled: Boolean,
         eventSink: NativePlayerEventSink,
@@ -67,6 +74,7 @@ internal object NativePlayerBridge {
         hostViewPtr: Long,
         sourceUrl: String,
         headerLines: Array<String>,
+        lavfOptions: String,
         playWhenReady: Boolean,
         initialPositionMs: Long,
         controlsPageUrl: String,
@@ -102,6 +110,12 @@ internal object NativePlayerBridge {
     external fun activeSyncTimerIntervalSecondsForTest(handle: Long): Double
     external fun attemptedInitialFocusForTest(handle: Long): Boolean
     external fun lastNowPlayingRateForTest(handle: Long): Double
+    external fun setPositionReadFailureForTest(handle: Long, failed: Boolean)
+    external fun failedPositionPollsForTest(handle: Long): Long
+    external fun controlsSyncQueueCountsForTest(handle: Long): LongArray
+    /** Headless only: 0 reads, 1 replies, 2 starts seeking, 3 restarts playback. */
+    external fun replayLandingForTest(handle: Long, targetMs: Long, positionMs: Long, requestId: Long, phase: Int): LongArray
+    external fun shutdownForTest(handle: Long)
 
     /**
      * macOS only. Takes 32 by 32 grey pictures of the local video [path] at [fractions] of its duration
@@ -143,6 +157,8 @@ internal object NativePlayerBridge {
     external fun setPaused(handle: Long, paused: Boolean)
     external fun seekTo(handle: Long, positionMs: Long)
     external fun seekBy(handle: Long, offsetMs: Long)
+    external fun seekToForCaptionReplay(handle: Long, positionMs: Long, requestId: Long)
+    external fun seekByForCaptionReplay(handle: Long, offsetMs: Long, requestId: Long)
     external fun setSpeed(handle: Long, speed: Float)
     external fun adjustVolume(handle: Long, delta: Float)
     external fun setVolume(handle: Long, level: Float)
@@ -150,6 +166,7 @@ internal object NativePlayerBridge {
     external fun setResizeMode(handle: Long, mode: Int)
     external fun durationMs(handle: Long): Long
     external fun positionMs(handle: Long): Long
+    external fun positionSample(handle: Long): LongArray
     external fun bufferedPositionMs(handle: Long): Long
     external fun isLoading(handle: Long): Boolean
     external fun isEnded(handle: Long): Boolean
@@ -161,6 +178,7 @@ internal object NativePlayerBridge {
     external fun selectAudioTrack(handle: Long, trackId: Int)
     external fun setAudioLanguages(handle: Long, languages: String)
     external fun selectSubtitleTrack(handle: Long, trackId: Int)
+    external fun confirmSubtitleSelection(handle: Long, requestId: Long)
     external fun addSubtitleUrl(handle: Long, url: String)
     external fun addSubtitleTrack(
         handle: Long,
@@ -275,12 +293,14 @@ internal object NativePlayerBridge {
         findPackagedApplicationLibrary(platformDir, libraryName)?.let { packagedLibrary ->
             loadNativeRuntimeDependencies(platform, packagedLibrary.parentFile)
             System.load(packagedLibrary.absolutePath)
+            nativeLibraryDirectory = packagedLibrary.parentFile
             return
         }
         findLocalBuildLibrary(platformDir, libraryName)?.let { localLibrary ->
             copyLocalRuntimeResources(platformDir, localLibrary.parentFile)
             loadNativeRuntimeDependencies(platform, localLibrary.parentFile)
             System.load(localLibrary.absolutePath)
+            nativeLibraryDirectory = localLibrary.parentFile
             return
         }
 
@@ -293,6 +313,7 @@ internal object NativePlayerBridge {
         val directory = DesktopCache.installVersionedResources("native-player-bridge/$platformDir", resources).toFile()
         loadNativeRuntimeDependencies(platform, directory)
         System.load(directory.resolve(libraryName).absolutePath)
+        nativeLibraryDirectory = directory
     }
 
     private fun findPackagedApplicationLibrary(platformDir: String, libraryName: String): File? {

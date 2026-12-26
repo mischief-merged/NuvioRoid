@@ -21,10 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
@@ -43,20 +43,34 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.LocalNuvioListItemSpacing
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.activeControlContentAlpha
 import com.nuvio.app.core.ui.NuvioActionLabel
 import com.nuvio.app.core.ui.NuvioBackButton
+import com.nuvio.app.core.ui.NuvioDragHandle
 import com.nuvio.app.core.ui.NuvioSectionLabel
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioConsumePointerEvents
@@ -74,6 +88,7 @@ import nuvio.composeapp.generated.resources.settings_homescreen_reorder
 import nuvio.composeapp.generated.resources.settings_homescreen_visible
 import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.ReorderableCollectionItemScope
+import com.nuvio.app.core.ui.nuvioTooltip
 
 @Composable
 private fun SettingsCard(
@@ -107,6 +122,64 @@ internal fun SettingsGroup(
     ) {
         Column(content = content)
     }
+}
+
+@Composable
+internal fun Modifier.settingsCardSegment(
+    isFirst: Boolean,
+    isLast: Boolean,
+    isLifted: Boolean = false,
+): Modifier {
+    val tokens = MaterialTheme.nuvio
+    val gap = LocalNuvioListItemSpacing.current ?: tokens.spacing.listGap
+    val radius = NuvioTokens.Radius.card
+    val surfaceColor = tokens.colors.surface
+    val borderColor = tokens.colors.borderSubtle
+    val borderWidth = tokens.borders.hairline
+    val roundTop = isFirst || isLifted
+    val roundBottom = isLast || isLifted
+    val shape = RoundedCornerShape(
+        topStart = if (roundTop) radius else 0.dp,
+        topEnd = if (roundTop) radius else 0.dp,
+        bottomStart = if (roundBottom) radius else 0.dp,
+        bottomEnd = if (roundBottom) radius else 0.dp,
+    )
+    return this
+        .then(
+            if (isLast) {
+                Modifier
+            } else {
+                Modifier.layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, (placeable.height - gap.roundToPx()).coerceAtLeast(0)) {
+                        placeable.place(0, 0)
+                    }
+                }
+            },
+        )
+        .shadow(elevation = if (isLifted) NuvioTokens.Space.s8 else 0.dp, shape = shape, clip = false)
+        .drawBehind {
+            val cornerRadius = radius.toPx()
+            val top = if (roundTop) 0f else -2 * cornerRadius
+            val bottom = if (roundBottom) size.height else size.height + 2 * cornerRadius
+            val stroke = borderWidth.toPx()
+            clipRect {
+                drawRoundRect(
+                    color = surfaceColor,
+                    topLeft = Offset(0f, top),
+                    size = Size(size.width, bottom - top),
+                    cornerRadius = CornerRadius(cornerRadius),
+                )
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(stroke / 2, top + stroke / 2),
+                    size = Size(size.width - stroke, bottom - top - stroke),
+                    cornerRadius = CornerRadius(cornerRadius),
+                    style = Stroke(stroke),
+                )
+            }
+        }
+        .clip(shape)
 }
 
 @Composable
@@ -379,7 +452,9 @@ internal fun SettingsSwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
-            modifier = Modifier.padding(start = 4.dp),
+            modifier = Modifier
+                .padding(start = 4.dp)
+                .nuvioFocusBorder(CircleShape),
             colors = SwitchDefaults.colors(
                 checkedThumbColor = tokens.colors.onAccent,
                 checkedTrackColor = tokens.colors.accent,
@@ -445,13 +520,12 @@ internal fun HomescreenCatalogRow(
     onExpandedChange: (Boolean) -> Unit,
     onTitleChange: (String) -> Unit,
     onEnabledChange: (Boolean) -> Unit,
-    dragHandleScope: ReorderableCollectionItemScope,
+    dragHandleScope: ReorderableCollectionItemScope?,
     onPinnedDragAttempt: () -> Unit = {},
 ) {
     val tokens = MaterialTheme.nuvio
     val horizontalPadding = if (isTablet) 20.dp else 16.dp
     val verticalPadding = if (isTablet) 18.dp else 16.dp
-    val hapticFeedback = LocalHapticFeedback.current
 
     Column(
         modifier = Modifier
@@ -525,6 +599,7 @@ internal fun HomescreenCatalogRow(
                 Switch(
                     checked = item.enabled,
                     onCheckedChange = onEnabledChange,
+                    modifier = Modifier.nuvioFocusBorder(CircleShape),
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = tokens.colors.onAccent,
                         checkedTrackColor = tokens.colors.accent,
@@ -534,6 +609,7 @@ internal fun HomescreenCatalogRow(
                 )
                 if (item.isPinnedToTop) {
                     IconButton(
+                        modifier = Modifier.nuvioTooltip(stringResource(Res.string.settings_homescreen_pinned)),
                         onClick = onPinnedDragAttempt,
                     ) {
                         Icon(
@@ -542,22 +618,10 @@ internal fun HomescreenCatalogRow(
                             tint = tokens.colors.textPrimary.copy(alpha = activeControlContentAlpha()),
                         )
                     }
-                } else {
-                    IconButton(
-                        modifier = with(dragHandleScope) {
-                            Modifier.draggableHandle(
-                                onDragStarted = {
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                },
-                                onDragStopped = {
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                },
-                            )
-                        },
-                        onClick = {},
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Menu,
+                } else if (item.canReorder && dragHandleScope != null) {
+                    with(dragHandleScope) {
+                        NuvioDragHandle(
+                            modifier = Modifier.nuvioTooltip(stringResource(Res.string.settings_homescreen_reorder)),
                             contentDescription = stringResource(Res.string.settings_homescreen_reorder),
                             tint = tokens.colors.textMuted,
                         )
@@ -573,7 +637,15 @@ internal fun HomescreenCatalogRow(
                 OutlinedTextField(
                     value = item.customTitle,
                     onValueChange = onTitleChange,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nuvioFocusBorder(OutlinedTextFieldDefaults.shape)
+                        // The row's clickable treats Space as a click, so a Space key event the field leaves
+                        // unconsumed would bubble up and collapse the row while typing.
+                        .onKeyEvent { event ->
+                            event.key == Key.Spacebar &&
+                                (event.type == KeyEventType.KeyDown || event.type == KeyEventType.KeyUp)
+                        },
                     singleLine = true,
                     label = { Text(stringResource(Res.string.settings_homescreen_display_name)) },
                     placeholder = { Text(item.defaultTitle) },

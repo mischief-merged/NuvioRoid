@@ -11,9 +11,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +33,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtonStyle
 import com.nuvio.app.core.ui.DialogButtons
@@ -44,6 +47,12 @@ import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloadMix
 import com.nuvio.app.features.downloads.AutoDownloadRule
 import com.nuvio.app.features.downloads.AutoDownloadScope
+import com.nuvio.app.features.downloads.DownloadKind
+import com.nuvio.app.features.downloads.DownloadProfile
+import com.nuvio.app.features.downloads.DownloadProfilesRepository
+import com.nuvio.app.features.downloads.downloadProfileName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import com.nuvio.app.features.settings.SettingsSwitchRow
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.pluralStringResource
@@ -71,6 +80,20 @@ internal fun AutoDownloadDialog(
     var mix by remember { mutableStateOf(rule?.mix) }
     var shuffle by remember { mutableStateOf(false) }
     var deleteAfterWatching by remember { mutableStateOf(rule?.deleteAfterWatching ?: false) }
+    // The same profile the auto-download check uses: the Auto-downloads choice, or the default
+    // profile when that choice is left on "Use default profile".
+    var automaticProfile by remember(profileId) { mutableStateOf<DownloadProfile?>(null) }
+    LaunchedEffect(profileId) {
+        automaticProfile = try {
+            withContext(DownloadProfilesRepository.dispatcher) {
+                DownloadProfilesRepository.load(profileId).defaultProfile(DownloadKind.Automatic)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     DialogSurface(
         onDismissRequest = onDismiss,
@@ -126,7 +149,7 @@ internal fun AutoDownloadDialog(
                         )
                     }
                 }
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = {
                     mix = if (scope == AutoDownloadScope.NextUnwatched) AutoDownloadMix(nextUnwatched = keepCount)
                         else AutoDownloadMix(latestReleased = keepCount)
                 }) {
@@ -148,16 +171,18 @@ internal fun AutoDownloadDialog(
                     mix = currentMix.copy(randomRewatch = it)
                 }
                 if (currentMix.randomRewatch > 0) {
-                    TextButton(onClick = { shuffle = true }, enabled = !shuffle) {
+                    TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { shuffle = true }, enabled = !shuffle) {
                         Text(stringResource(if (shuffle) Res.string.downloads_auto_shuffle_saved else Res.string.downloads_auto_shuffle))
                     }
                 }
             }
-            Text(
-                text = stringResource(Res.string.downloads_auto_choices_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.colors.textMuted,
-            )
+            automaticProfile?.let { profile ->
+                Text(
+                    text = stringResource(Res.string.downloads_auto_choices_note, downloadProfileName(profile)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                )
+            }
             NuvioSectionLabel(
                 text = stringResource(Res.string.downloads_auto_delete_heading),
                 modifier = Modifier
@@ -251,12 +276,12 @@ private fun MixCount(label: String, count: Int, onChange: (Int) -> Unit) {
         val fewer = stringResource(Res.string.downloads_auto_fewer, label)
         TextButton(
             onClick = { onChange(count - 1) }, enabled = count > 0,
-            modifier = Modifier.semantics { contentDescription = fewer },
+            modifier = Modifier.semantics { contentDescription = fewer }.nuvioFocusBorder(ButtonDefaults.textShape),
         ) { Text(stringResource(Res.string.downloads_auto_minus)) }
         val more = stringResource(Res.string.downloads_auto_more, label)
         TextButton(
             onClick = { onChange(count + 1) }, enabled = count < 20,
-            modifier = Modifier.semantics { contentDescription = more },
+            modifier = Modifier.semantics { contentDescription = more }.nuvioFocusBorder(ButtonDefaults.textShape),
         ) { Text(stringResource(Res.string.downloads_auto_plus)) }
     }
 }

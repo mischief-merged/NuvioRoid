@@ -6,6 +6,49 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.1.42.1] - 2026-12-25
+
+### Added
+
+- The Downloads library shows movies and shows as covers, with a switch back to the list (#216) ([#216](https://github.com/mischief-merged/NuvioRoid/pull/216)).
+- A ten-second rewind button, and a caption replay that jumps back a few seconds and shows subtitles just for that stretch before restoring your subtitle setting (#114) ([#188](https://github.com/mischief-merged/NuvioRoid/pull/188)).
+- A Mac menu bar with standard commands, Downloads and Profiles in the main navigation, tooltips on icon buttons, and keyboard access to poster options (#78) ([#177](https://github.com/mischief-merged/NuvioRoid/pull/177)).
+- A Finish within filter (30, 60 or 120 minutes) on Downloads and Continue watching; items of unknown length are marked, not hidden (#90) ([#176](https://github.com/mischief-merged/NuvioRoid/pull/176)).
+- A notification when downloads are held and when a season or collection finishes downloading, with a switch in Settings, Media, Downloads (#86) ([#175](https://github.com/mischief-merged/NuvioRoid/pull/175)).
+
+### Changed
+
+- Downloads screen: auto-download rules as cards with covers, failed downloads in their own group, Play next episode and Go to details in a show's menu, and the Covers or List choice kept between launches (#219) ([#220](https://github.com/mischief-merged/NuvioRoid/pull/220)).
+- Downloads screen: one menu per row in place of five to seven buttons, a single style of header controls, sections named Queue and Downloaded, sizes in TB, and clearer menu labels and empty sections (#217) ([#218](https://github.com/mischief-merged/NuvioRoid/pull/218)).
+- The Downloads screen is split into sections (Downloading, Library, Auto-download, Recently deleted), with storage on one line and the less used actions in a menu (#215) ([#215](https://github.com/mischief-merged/NuvioRoid/pull/215)).
+- Brought up to date with upstream 0.1.42-alpha: built-in Usenet, ClearKey streams, the still-watching prompt, next-episode card dismiss, add-on reordering, and upstream's start-up, window and player fixes (#213) ([#213](https://github.com/mischief-merged/NuvioRoid/pull/213)).
+- Player controls no longer redraw with the playhead, and posters and episode cards load at the size they are shown (#124) ([#173](https://github.com/mischief-merged/NuvioRoid/pull/173)).
+
+### Fixed
+
+- After a placeholder clip, the working source starts at the resume point instead of the beginning (#212) ([#212](https://github.com/mischief-merged/NuvioRoid/pull/212)).
+- The seek bar no longer jumps back when going fullscreen, changing volume or season, or entering picture-in-picture (#210) ([#210](https://github.com/mischief-merged/NuvioRoid/pull/210)).
+- Native memory no longer grows while the app runs: temporary objects made by the player bridge are freed (#208) ([#208](https://github.com/mischief-merged/NuvioRoid/pull/208)).
+- Closing a Jellyfin or Emby item before it starts playing no longer clears the resume point saved on the server (#206) ([#206](https://github.com/mischief-merged/NuvioRoid/pull/206)).
+- Home no longer re-downloads the details of every watched show on each progress update (#205) ([#205](https://github.com/mischief-merged/NuvioRoid/pull/205)).
+- A download notice is no longer dropped when the permission request it was waiting on is abandoned before the prompt appears (#203) ([#203](https://github.com/mischief-merged/NuvioRoid/pull/203)).
+- The app no longer asks for the same title details over and over, which made the metadata service refuse requests (#201) ([#202](https://github.com/mischief-merged/NuvioRoid/pull/202)).
+- Moving focus to the Finish within chip on Home no longer scrolls the page back to the top (#183) ([#200](https://github.com/mischief-merged/NuvioRoid/pull/200)).
+- Finish within no longer labels an unsuitable download as Length unknown, and lengths no longer flash to unknown when the list changes (#183) ([#199](https://github.com/mischief-merged/NuvioRoid/pull/199)).
+- Choosing another source before playback starts no longer loses your resume point (#180) ([#198](https://github.com/mischief-merged/NuvioRoid/pull/198)).
+- Finish within no longer hangs when a download sits on a stalled or disconnected drive (#183) ([#197](https://github.com/mischief-merged/NuvioRoid/pull/197)).
+- Finish within counts the time left correctly for titles synced as a percentage and for watched titles (#183) ([#196](https://github.com/mischief-merged/NuvioRoid/pull/196)).
+- Two download recovery tests no longer fail now and then on a busy machine (#187) ([#195](https://github.com/mischief-merged/NuvioRoid/pull/195)).
+- First sign-in to a Jellyfin or Emby server no longer sends the password to a different address the server redirects to; the new address is shown instead (#179) ([#194](https://github.com/mischief-merged/NuvioRoid/pull/194)).
+- A quit that fails or is cancelled part-way no longer leaves a start fresh or server switch stuck, the app refusing downloads, or the screen waiting forever (#190) ([#193](https://github.com/mischief-merged/NuvioRoid/pull/193)).
+- Closing the player can no longer reset your place on a home server, restarting the same item no longer stops its new session, and player controls can no longer reach the player while it is being closed (#180) ([#192](https://github.com/mischief-merged/NuvioRoid/pull/192)).
+- The navigation selection always matches the screen shown, tab switches no longer snap back, and tooltips match their action and stay off disabled controls (#184) ([#191](https://github.com/mischief-merged/NuvioRoid/pull/191)).
+- The keyboard focus ring now always matches what Enter acts on, player controls hide again while one has focus, arrow keys adjust a focused slider, and Tab cannot reach hidden player controls (#181) ([#186](https://github.com/mischief-merged/NuvioRoid/pull/186)).
+- Download notifications no longer risk a crash at quit, are skipped safely in an unregistered copy of the app, follow the right profile, and do not announce a season as ready while an episode is still downloading (#182) ([#185](https://github.com/mischief-merged/NuvioRoid/pull/185)).
+- Keyboard users can now see which item is selected: a focus ring on cards, rows, dialogs and player controls (#79) ([#174](https://github.com/mischief-merged/NuvioRoid/pull/174)).
+- The auto-download rule dialog now names the download profile it uses and where to change it (#170) ([#172](https://github.com/mischief-merged/NuvioRoid/pull/172)).
+- The account data lifecycle tests no longer fail at random (#162) ([#171](https://github.com/mischief-merged/NuvioRoid/pull/171)).
+
 ## [1.1.39.2] - 2026-12-05
 
 ### Added
@@ -129,7 +172,8 @@ First downloadable alpha build of NuvioRoid for macOS (Apple silicon), based on 
 - Serialised download state updates across threads, saved the downloads list atomically with a fallback copy and tolerant decoding, and resumed or retried interrupted downloads on launch and reconnect ([#4](https://github.com/mischief-merged/NuvioRoid/pull/4)).
 - Showed the "Add Profile" tile and guidance on the first-run profile picker when continuing without an account, with labels and keyboard navigation ([#40](https://github.com/mischief-merged/NuvioRoid/pull/40)).
 
-[Unreleased]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.39.2...HEAD
+[Unreleased]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.42.1...HEAD
+[1.1.42.1]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.39.2...nuvioroid-1.1.42.1
 [1.1.39.2]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.39.1...nuvioroid-1.1.39.2
 [1.1.39.1]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.38.1...nuvioroid-1.1.39.1
 [1.1.38.1]: https://github.com/mischief-merged/NuvioRoid/compare/nuvioroid-1.1.36.1...nuvioroid-1.1.38.1

@@ -38,6 +38,7 @@
     <string name="servers_error_unsupported">%1$s %2$s or later is required.</string>
     <string name="servers_error_forbidden">This user does not have access.</string>
     <string name="servers_error_failed">Could not connect to the server.</string>
+    <string name="servers_error_redirected">This address forwards to %1$s. If that is your server, enter that address and sign in again.</string>
     <string name="home_empty_no_sources_title">Nothing to show yet</string>
     <string name="home_empty_no_sources_message">Add a source or connect a media server, and titles will show up here.</string>
     <string name="servers_failure_auth">Sign in to this server again in Settings.</string>

@@ -31,6 +31,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 private const val FOREGROUND_PULL_DELAY_MS = 2500L
 private const val FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS = 2 * 60_000L
@@ -334,7 +335,7 @@ object SyncManager {
     }
 
     internal fun resetForTest() {
-        cancelAccountSyncJobs()
+        runBlocking { cancelAccountSyncAndWait() }
     }
 
     private fun cancelAccountSyncJobs(): List<Job> {
