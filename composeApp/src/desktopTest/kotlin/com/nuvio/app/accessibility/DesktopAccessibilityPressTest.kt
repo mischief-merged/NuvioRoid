@@ -79,7 +79,7 @@ class DesktopAccessibilityPressTest {
         // scroll or an explicitly unfocused scene.
         compose.mainClock.advanceTimeBy(250)
         compose.waitForIdle()
-        val root = compose.onRoot().fetchSemanticsNode()
+        val root = compose.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().first()
         compose.runOnIdle {
             owner = requireNotNull(root.layoutNode.owner).semanticsOwner
             // The runner is headless. Use the production bridge and semantics owner;
@@ -479,6 +479,55 @@ class DesktopAccessibilityPressTest {
             // before the bridge has received its next semantics notification.
             assertFalse(retained.doAccessibleAction(0))
             assertEquals(0, presses)
+        }
+    }
+
+    private fun hitName(label: String): String? {
+        val target = context(label) as javax.accessibility.AccessibleComponent
+        val b = target.bounds
+        val hit = bridge.sceneAccessibleContext.getAccessibleAt(java.awt.Point(b.x + b.width / 2, b.y + b.height / 2))
+        return hit?.accessibleContext?.accessibleName ?: hit?.javaClass?.name
+    }
+
+    @Test
+    fun aPointOnAButtonFindsTheButton() {
+        show { Column { Text("Top", Modifier.height(40.dp)); Text("Open", Modifier.clickable { }) } }
+        compose.runOnIdle { assertEquals("Open", hitName("Open")) }
+    }
+
+    @Test
+    fun aPointOnAButtonFindsTheButtonWhileAPopupShows() {
+        show {
+            Column {
+                Text("Top", Modifier.height(40.dp))
+                Text("Open", Modifier.clickable { })
+                androidx.compose.ui.window.Popup(
+                    properties = androidx.compose.ui.window.PopupProperties(focusable = false),
+                ) { Text("Tip") }
+            }
+        }
+        compose.runOnIdle {
+            compose.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().forEach { root ->
+                val o = requireNotNull(root.layoutNode.owner).semanticsOwner
+                if (o !== owner) bridge.onSemanticsOwnerAppended(o)
+            }
+            assertEquals("Open", hitName("Open"))
+        }
+    }
+
+    @Test
+    fun aClickableWithoutARoleIsAButton() {
+        show { Text("Posters", Modifier.clickable { }) }
+        compose.runOnIdle {
+            assertEquals(javax.accessibility.AccessibleRole.PUSH_BUTTON, context("Posters").accessibleRole)
+        }
+    }
+
+    @Test
+    fun plainTextStaysText() {
+        show { Text("Season 1") }
+        compose.runOnIdle {
+            assertEquals(javax.accessibility.AccessibleRole.LABEL, context("Season 1", clickable = false).accessibleRole)
         }
     }
 }
