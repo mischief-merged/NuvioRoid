@@ -215,6 +215,9 @@ internal class ProgressFixture(
     }
 
     init {
+        // Start from empty progress and watched lists: earlier test classes in the same run leave theirs behind.
+        WatchProgressRepository.resetForTest()
+        WatchedRepository.resetForTest()
         WatchProgressRepository.ensureLoaded()
         WatchedRepository.ensureLoaded()
         WatchProgressRepository.syncAdapter = object : ProgressSyncAdapter by sync {
@@ -252,5 +255,7 @@ internal class ProgressFixture(
         TrackingProviderRegistry.register(auth)
         WatchProgressRepository.syncAdapter = sync
         WatchedRepository.syncAdapter = watched
+        WatchProgressRepository.resetForTest()
+        WatchedRepository.resetForTest()
     }
 }
