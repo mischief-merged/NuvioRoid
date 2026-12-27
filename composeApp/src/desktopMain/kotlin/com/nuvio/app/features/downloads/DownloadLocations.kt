@@ -446,7 +446,7 @@ internal class DownloadFolderValidator(
             if (created) {
                 // Removed only while it is still the probe just created.
                 runCatching {
-                    if (key != null && !Files.isSymbolicLink(probe) && DownloadMover.identityOf(probe) == key) Files.delete(probe)
+                    if (key != null && !Files.isSymbolicLink(probe) && DownloadMover.sameIdentity(DownloadMover.identityOf(probe), key)) Files.delete(probe)
                 }
                 return true
             }

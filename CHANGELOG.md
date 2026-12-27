@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Undo from Recently deleted, partial download resume and download moves keep working after the Mac restarts (#229) ([#230](https://github.com/mischief-merged/NuvioRoid/pull/230)).
+
 ## [1.1.45.1] - 2026-12-26
 
 ### Changed

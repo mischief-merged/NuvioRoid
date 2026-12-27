@@ -606,7 +606,7 @@ internal actual object DownloadsPlatformDownloader {
     private fun trashOwnedAppPartial(item: DownloadItem, path: Path, expectedKey: String?): Boolean {
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return true
         if (Files.isSymbolicLink(path)) return false
-        if (expectedKey == null || DownloadMover.identityOf(path) != expectedKey) return false
+        if (expectedKey == null || !DownloadMover.sameIdentity(DownloadMover.identityOf(path), expectedKey)) return false
         val records = RepositoryDownloadsHooks.allRecords() ?: return false
         val ownership = DownloadOwnership(DesktopDownloads.folders.locations, records)
         val profileId = RepositoryDownloadsHooks.profileId()
@@ -1413,7 +1413,7 @@ private fun retireKeptPartials(
             return@forEach
         }
         if (Files.isSymbolicLink(path)) return@forEach
-        if (DownloadMover.identityOf(path) != kept.partialFileKey) return@forEach
+        if (!DownloadMover.sameIdentity(DownloadMover.identityOf(path), kept.partialFileKey)) return@forEach
         if (repoLoaded && ownership == null) return@forEach
         if (ownership != null && ownership.otherOwner(activeProfileId, downloadId, path) != null) return@forEach
         if (runCatching { trashPartial(path) }.getOrDefault(false) && !Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -1653,7 +1653,7 @@ internal fun publishDurably(
 /** Removes [path] only while it is still the file with [key], which this download created. */
 private fun removeIfStill(path: java.nio.file.Path, key: String?) {
     if (key == null) return
-    runCatching { if (!Files.isSymbolicLink(path) && DownloadMover.identityOf(path) == key) Files.delete(path) }
+    runCatching { if (!Files.isSymbolicLink(path) && DownloadMover.sameIdentity(DownloadMover.identityOf(path), key)) Files.delete(path) }
 }
 
 /**
@@ -1683,7 +1683,7 @@ internal class OwnedPartial(
     private val trustExisting: Boolean = false,
 ) {
     fun proven(path: java.nio.file.Path): Boolean =
-        trustExisting || (key != null && !Files.isSymbolicLink(path) && DownloadMover.identityOf(path) == key)
+        trustExisting || (key != null && !Files.isSymbolicLink(path) && DownloadMover.sameIdentity(DownloadMover.identityOf(path), key))
 
     /** Records the identity of the partial file just created with create-new, and keeps it with the download. */
     fun created(path: java.nio.file.Path) {
@@ -1714,7 +1714,7 @@ internal fun freeDownloadName(folder: java.nio.file.Path, name: String): String 
 internal fun trashPublishedFile(path: java.nio.file.Path, key: String, moveToTrash: (java.nio.file.Path) -> Boolean): Boolean =
     runCatching {
         if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return@runCatching true
-        if (Files.isSymbolicLink(path) || DownloadMover.identityOf(path) != key) return@runCatching false
+        if (Files.isSymbolicLink(path) || !DownloadMover.sameIdentity(DownloadMover.identityOf(path), key)) return@runCatching false
         moveToTrash(path) && !Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
     }.getOrDefault(false)
 
