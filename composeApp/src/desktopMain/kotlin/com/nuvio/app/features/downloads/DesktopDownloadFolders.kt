@@ -374,7 +374,7 @@ internal class DesktopDownloadFolders(
         if (!Files.exists(partial, LinkOption.NOFOLLOW_LINKS)) return true
         if (Files.isSymbolicLink(partial)) return false
         // Only the partial file this download created, proven by the identity it recorded then.
-        if (expectedKey == null || DownloadMover.identityOf(partial) != expectedKey) return false
+        if (expectedKey == null || !DownloadMover.sameIdentity(DownloadMover.identityOf(partial), expectedKey)) return false
         if (ownershipOfPath(item, partial) != FileOwnership.Free) return false
         return runCatching { trashPath(partial) }.getOrDefault(false) && !Files.exists(partial, LinkOption.NOFOLLOW_LINKS)
     }
