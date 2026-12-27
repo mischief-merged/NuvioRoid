@@ -396,7 +396,7 @@ internal class DesktopDownloadsTrash(
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                 val sameRestoredVideo = trashed.fileKey != null &&
                     target.isRegularFileInside(root) &&
-                    DownloadMover.identityOf(target) == trashed.fileKey &&
+                    DownloadMover.sameIdentity(DownloadMover.identityOf(target), trashed.fileKey) &&
                     !Files.exists(trashedPath, LinkOption.NOFOLLOW_LINKS)
                 if (!sameRestoredVideo) {
                     return UndoRestoreOutcome(UndoTrashResult.TargetTaken)
@@ -414,7 +414,7 @@ internal class DesktopDownloadsTrash(
                 }
                 if (trashed.fileKey != null) {
                     val actualKey = DownloadMover.identityOf(trashedPath)
-                    if (actualKey != null && actualKey != trashed.fileKey) {
+                    if (actualKey != null && !DownloadMover.sameIdentity(actualKey, trashed.fileKey)) {
                         return UndoRestoreOutcome(UndoTrashResult.FileGone)
                     }
                 }
@@ -436,7 +436,7 @@ internal class DesktopDownloadsTrash(
             }
             if (trashed.fileKey != null) {
                 val actualTargetKey = DownloadMover.identityOf(target)
-                if (actualTargetKey != null && actualTargetKey != trashed.fileKey) {
+                if (actualTargetKey != null && !DownloadMover.sameIdentity(actualTargetKey, trashed.fileKey)) {
                     return UndoRestoreOutcome(UndoTrashResult.TargetTaken)
                 }
             }
@@ -670,7 +670,7 @@ internal class DesktopDownloadsTrash(
         ) return true
         // Trash can be supported but unavailable now. Hold only the same file we offered it.
         if (!Files.exists(real, LinkOption.NOFOLLOW_LINKS) || real.hasLinkedComponentBelow(root) ||
-            DownloadMover.identityOf(real) != key
+            !DownloadMover.sameIdentity(DownloadMover.identityOf(real), key)
         ) return false
         return runCatching { hold(root, real) }.isSuccess
     }

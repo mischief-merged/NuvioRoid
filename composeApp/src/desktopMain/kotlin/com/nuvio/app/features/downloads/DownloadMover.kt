@@ -578,7 +578,7 @@ internal class DownloadMover(
                 throw NoLinks()
             }
             // The final name must be the verified copy itself.
-            if (Files.isSymbolicLink(target) || fileKeyOf(target) != e.tempKey || Files.size(target) != e.size) return MoveFailureReason.CopyDidNotMatch
+            if (Files.isSymbolicLink(target) || !sameIdentity(fileKeyOf(target), e.tempKey) || Files.size(target) != e.size) return MoveFailureReason.CopyDidNotMatch
             removeOwned(temp, e.tempKey)
             checkpoint("published-unflushed")
             return finishPublishing(index, ei, destination, target)
@@ -631,7 +631,7 @@ internal class DownloadMover(
             val root = destination.resolve(rootName)
             val item = journal.items[index]
             if (item.createdDir == rootName && item.createdDirKey != null) {
-                if (Files.isSymbolicLink(root) || fileKeyOf(root) != item.createdDirKey) return MoveFailureReason.NameTaken
+                if (Files.isSymbolicLink(root) || !sameIdentity(fileKeyOf(root), item.createdDirKey)) return MoveFailureReason.NameTaken
             } else {
                 try {
                     Files.createDirectory(root)
@@ -678,7 +678,7 @@ internal class DownloadMover(
                 else -> when (val problem = sidecarLocked { records.underListLock {
                     // The last checks and the Trash call in one step under the list lock.
                     when {
-                        Files.isSymbolicLink(source) || fileKeyOf(source) != main.srcKey -> "it is not the file that was copied"
+                        Files.isSymbolicLink(source) || !sameIdentity(fileKeyOf(source), main.srcKey) -> "it is not the file that was copied"
                         records.otherOwner(item, source) != null -> "another download uses it"
                         !sendToTrash(source) -> "the Trash did not take it"
                         else -> null
@@ -701,7 +701,7 @@ internal class DownloadMover(
                 val problem = sidecarLocked { records.underListLock {
                     val now = if (root == null || Files.isSymbolicLink(folder)) null else listFiles(folder)?.associate { root.relativize(it).toString() to fileKeyOf(it) }
                     when {
-                        now == null || now != expected -> "its sidecar folder changed"
+                        now == null || now.keys != expected.keys || now.any { (rel, key) -> !sameIdentity(key, expected[rel]) } -> "its sidecar folder changed"
                         records.otherOwner(item, folder) != null -> "another download uses its sidecar folder"
                         !sendToTrash(folder) -> "the Trash did not take its sidecar folder"
                         else -> null
@@ -759,9 +759,9 @@ internal class DownloadMover(
 
     /** [path] is still the file with [key], is [size] bytes long, and its content read by name hashes to [hash]. */
     private fun readsBack(path: Path, key: String, size: Long, hash: String): Boolean = runCatching {
-        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || fileKeyOf(path) != key) return@runCatching false
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || !sameIdentity(fileKeyOf(path), key)) return@runCatching false
         val read = hashOf(path)
-        fileKeyOf(path) == key && Files.size(path) == size && read == hash
+        sameIdentity(fileKeyOf(path), key) && Files.size(path) == size && read == hash
     }.getOrDefault(false)
 
     private fun sendToTrash(path: Path): Boolean =
@@ -789,7 +789,7 @@ internal class DownloadMover(
     private fun removeOwned(path: Path, key: String?): Boolean {
         if (key == null) return false
         return runCatching {
-            if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(path) && fileKeyOf(path) == key) {
+            if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(path) && sameIdentity(fileKeyOf(path), key)) {
                 Files.delete(path)
                 true
             } else {
@@ -811,7 +811,7 @@ internal class DownloadMover(
             if (e.temp.isNotEmpty() && e.tempKey != null) {
                 val temp = root.resolve(e.temp)
                 removeOwned(temp, e.tempKey)
-                if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS) && fileKeyOf(temp) == e.tempKey) unsettled = true
+                if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS) && sameIdentity(fileKeyOf(temp), e.tempKey)) unsettled = true
             }
             if (e.state < EntryState.Publishing) return@forEach
             val target = root.resolve(e.dstRel)
@@ -836,7 +836,7 @@ internal class DownloadMover(
     /** Removes [root] and the folders inside it, bottom up, only those that are empty; never a file. Only while [root] has [key]. */
     private fun removeEmptyFolders(root: Path, key: String) {
         runCatching {
-            if (Files.isSymbolicLink(root) || fileKeyOf(root) != key) return
+            if (Files.isSymbolicLink(root) || !sameIdentity(fileKeyOf(root), key)) return
             Files.walk(root).use { it.toList() }.sortedByDescending { it.nameCount }
                 .filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(it) }
                 .forEach { folder -> runCatching { if (Files.list(folder).use { s -> !s.findAny().isPresent }) Files.delete(folder) } }
@@ -887,8 +887,8 @@ internal class DownloadMover(
 
     private fun ownedFilesPresent(item: MoveItem): Int = item.entries.sumOf { e ->
         val root = resolve(e.dstLocationId) ?: return@sumOf 0
-        val temp = if (e.temp.isNotEmpty() && Files.exists(root.resolve(e.temp), LinkOption.NOFOLLOW_LINKS) && fileKeyOf(root.resolve(e.temp)) == e.tempKey) 1 else 0
-        val direct = if (e.direct && e.finalKey != null && fileKeyOf(root.resolve(e.dstRel)) == e.finalKey && e.state == EntryState.Publishing) 1 else 0
+        val temp = if (e.temp.isNotEmpty() && Files.exists(root.resolve(e.temp), LinkOption.NOFOLLOW_LINKS) && sameIdentity(fileKeyOf(root.resolve(e.temp)), e.tempKey)) 1 else 0
+        val direct = if (e.direct && e.finalKey != null && sameIdentity(fileKeyOf(root.resolve(e.dstRel)), e.finalKey) && e.state == EntryState.Publishing) 1 else 0
         temp + direct
     }
 
@@ -1024,19 +1024,19 @@ internal class DownloadMover(
             if (Files.isSymbolicLink(extra) || !Files.isRegularFile(extra, LinkOption.NOFOLLOW_LINKS)) return LeftoverOutcome.Refused
             val keepKey = fileKeyOf(keep) ?: return LeftoverOutcome.Refused
             val extraKey = fileKeyOf(extra) ?: return LeftoverOutcome.Refused
-            if (keepKey == extraKey) return LeftoverOutcome.Refused
+            if (sameIdentity(keepKey, extraKey)) return LeftoverOutcome.Refused
             val size = Files.size(keep)
             val same = runCatching { size == Files.size(extra) && hashOf(keep) == hashOf(extra) }.getOrDefault(false)
             // The identities must not have changed while the two were read.
-            if (!same || fileKeyOf(keep) != keepKey || fileKeyOf(extra) != extraKey) return LeftoverOutcome.Refused
+            if (!same || !sameIdentity(fileKeyOf(keep), keepKey) || !sameIdentity(fileKeyOf(extra), extraKey)) return LeftoverOutcome.Refused
             proofs += Proof(keep, keepKey, extra, extraKey, size)
         }
         for (proof in proofs) {
             // Every proof again, immediately before this one removal and in one step with it under the list
             // lock; anything changed stops the rest.
-            fun unchangedNow(proof: Proof) = !Files.isSymbolicLink(proof.extra) && fileKeyOf(proof.extra) == proof.extraKey &&
+            fun unchangedNow(proof: Proof) = !Files.isSymbolicLink(proof.extra) && sameIdentity(fileKeyOf(proof.extra), proof.extraKey) &&
                 runCatching { Files.size(proof.extra) }.getOrNull() == proof.size &&
-                !Files.isSymbolicLink(proof.keep) && fileKeyOf(proof.keep) == proof.keepKey &&
+                !Files.isSymbolicLink(proof.keep) && sameIdentity(fileKeyOf(proof.keep), proof.keepKey) &&
                 runCatching { Files.size(proof.keep) }.getOrNull() == proof.size &&
                 records.otherOwner(item, proof.extra) == null && records.sideOf(item) == side
             if (!records.underListLock { unchangedNow(proof) && sendToTrash(proof.extra) }) return LeftoverOutcome.Refused
@@ -1113,6 +1113,22 @@ internal class DownloadMover(
         } catch (_: Exception) {
             false
         }
+
+        /**
+         * Whether two recorded identities name the same file. A Unix file key holds the device and
+         * file numbers; macOS can give the volume a new device number after a restart while the file
+         * number stays, so keys saved before a restart are matched on the file number alone.
+         */
+        fun sameIdentity(first: String?, second: String?): Boolean {
+            if (first == second) return true
+            if (first == null || second == null) return false
+            val firstInode = unixInodeOf(first) ?: return false
+            return firstInode == unixInodeOf(second)
+        }
+
+        private val unixFileKey = Regex("""^\(dev=[0-9a-fA-F]+,ino=(\d+)\)$""")
+
+        private fun unixInodeOf(key: String): String? = unixFileKey.matchEntire(key)?.groupValues?.get(1)
 
         /** The identity of a file: its file key where the platform has one, otherwise its creation time. */
         fun identityOf(path: Path): String? = runCatching {
