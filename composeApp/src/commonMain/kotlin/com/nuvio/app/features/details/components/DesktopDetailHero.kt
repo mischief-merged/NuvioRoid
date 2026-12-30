@@ -290,6 +290,8 @@ fun DesktopDetailHero(
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
     stretchPx: () -> Float = { 0f },
+    /** The season the strip shows. The download button beside "More actions" acts on it. */
+    selectedSeasonNumber: Int? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val space = NuvioTokens.Space
@@ -397,8 +399,12 @@ fun DesktopDetailHero(
                 )
             }
             val downloadAction = rememberMovieDownloadAction(meta)
+            val seasonDownload = seasonDownloadAction(meta, selectedSeasonNumber)
             DetailActionButtons(
-                modifier = Modifier.widthIn(max = if (streamInsteadAction != null) 640.dp else 520.dp),
+                modifier = Modifier.widthIn(
+                    max = (if (streamInsteadAction != null) 640.dp else 520.dp) +
+                        (if (seasonDownload != null) SeasonDownloadButtonSize + 12.dp else 0.dp),
+                ),
                 playLabel = if (isPrimaryPlayEnabled) playButtonLabel else stringResource(Res.string.playback_unavailable),
                 playEnabled = isPrimaryPlayEnabled,
                 // The download action is one click away, beside Play, unless shuffle holds that place.
@@ -440,6 +446,7 @@ fun DesktopDetailHero(
                 isTablet = true,
                 onPlayClick = onPlayClick,
                 onPlayLongClick = onPlayLongClick,
+                trailingAction = seasonDownload,
             )
         }
 

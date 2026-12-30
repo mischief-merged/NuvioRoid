@@ -141,6 +141,9 @@ import com.nuvio.app.features.details.components.DesktopDetailBackdrop
 import com.nuvio.app.features.details.components.DesktopDetailHero
 import com.nuvio.app.features.details.components.DetailSeriesListEpisode
 import com.nuvio.app.features.details.components.DetailSeriesListHeader
+import com.nuvio.app.features.details.components.SeasonSelection
+import com.nuvio.app.features.details.components.rememberSeasonSelection
+import com.nuvio.app.features.details.components.seasonDownloadAction
 import com.nuvio.app.features.details.components.DetailTrailersSection
 import com.nuvio.app.features.details.components.EpisodeWatchedActionSheet
 import com.nuvio.app.features.details.components.RatingSheet
@@ -815,16 +818,19 @@ fun MetaDetailsScreen(
                 val episodeFocusState = remember(meta.id, focusVideo?.id) {
                     focusVideo?.let { EpisodeFocusState(it.id, meta.episodeIndexInSeason(it) ?: 0) }
                 }
-                var selectedEpisodeListSeason by rememberSaveable(meta.id) {
-                    mutableStateOf<Int?>(null)
-                }
+                // One season choice for the page: the season strip sets it and the hero's download button follows it.
+                val seasonSelection = rememberSeasonSelection(meta.id)
                 // A tapped Next Up episode opens its own season; otherwise the season asked for or Play's.
-                val defaultEpisodeListSeason = (focusedSeason ?: preferredSeasonForDisplay)
-                    ?.takeIf { it in episodeListGroupedEpisodes }
-                    ?: episodeListSeasons.firstOrNull()
-                val currentEpisodeListSeason = selectedEpisodeListSeason
-                    ?.takeIf { it in episodeListGroupedEpisodes }
-                    ?: defaultEpisodeListSeason
+                val defaultSeasonForDisplay = focusedSeason ?: preferredSeasonForDisplay
+                val currentEpisodeListSeason = seasonSelection.resolve(episodeListSeasons, defaultSeasonForDisplay)
+                val seriesSeasons = remember(meta.videos, meta.type) {
+                    if (meta.type == "series") {
+                        meta.groupedEpisodesForDisplay().keys.sortedBy(::seasonSortKey)
+                    } else {
+                        emptyList()
+                    }
+                }
+                val selectedSeriesSeason = seasonSelection.resolve(seriesSeasons, defaultSeasonForDisplay)
                 val hasProductionSection = remember(meta) {
                     meta.productionCompanies.isNotEmpty() || meta.networks.isNotEmpty()
                 }
@@ -1627,6 +1633,7 @@ fun MetaDetailsScreen(
                                             onSaveClick = toggleSaved,
                                             onSaveLongClick = openLibraryListPicker,
                                             stretchPx = { heroStretchState.stretchPx },
+                                            selectedSeasonNumber = selectedSeriesSeason,
                                         )
                                     }
                                     configuredMetaSectionItems(
@@ -1674,7 +1681,9 @@ fun MetaDetailsScreen(
                                         episodeListGroupedEpisodes = episodeListGroupedEpisodes,
                                         episodeListSeasons = episodeListSeasons,
                                         episodeListCurrentSeason = currentEpisodeListSeason,
-                                        onEpisodeListSeasonSelect = { selectedEpisodeListSeason = it },
+                                        onEpisodeListSeasonSelect = seasonSelection::select,
+                                        seasonSelection = seasonSelection,
+                                        selectedSeriesSeason = selectedSeriesSeason,
                                         onRetryComments = {
                                             detailsScope.launch {
                                                 isCommentsLoading = true
@@ -1758,6 +1767,7 @@ fun MetaDetailsScreen(
                                                             onSaveClick = toggleSaved,
                                                             onSaveLongClick = openLibraryListPicker,
                                                             downloadAction = rememberMovieDownloadAction(meta),
+                                                            trailingAction = seasonDownloadAction(meta, selectedSeriesSeason),
                                                         )
                                                     }
                                                 } else {
@@ -1849,7 +1859,9 @@ fun MetaDetailsScreen(
                                         episodeListGroupedEpisodes = episodeListGroupedEpisodes,
                                         episodeListSeasons = episodeListSeasons,
                                         episodeListCurrentSeason = currentEpisodeListSeason,
-                                        onEpisodeListSeasonSelect = { selectedEpisodeListSeason = it },
+                                        onEpisodeListSeasonSelect = seasonSelection::select,
+                                        seasonSelection = seasonSelection,
+                                        selectedSeriesSeason = selectedSeriesSeason,
                                         onRetryComments = {
                                             detailsScope.launch {
                                                 isCommentsLoading = true
@@ -2707,6 +2719,8 @@ private fun LazyListScope.configuredMetaSectionItems(
     episodeListSeasons: List<Int>,
     episodeListCurrentSeason: Int?,
     onEpisodeListSeasonSelect: (Int) -> Unit,
+    seasonSelection: SeasonSelection,
+    selectedSeriesSeason: Int?,
     onRetryComments: () -> Unit,
     onLoadMoreComments: () -> Unit,
     onCommentClick: (TraktCommentReview) -> Unit,
@@ -2786,6 +2800,8 @@ private fun LazyListScope.configuredMetaSectionItems(
                     onCompanyClick = onCompanyClick,
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
+                    seasonSelection = seasonSelection,
+                    selectedSeriesSeason = selectedSeriesSeason,
                 )
             }
         }
@@ -2970,6 +2986,8 @@ private fun ConfiguredMetaSections(
     onCompanyClick: ((MetaCompany, String) -> Unit)?,
     sharedTransitionScope: SharedTransitionScope?,
     animatedVisibilityScope: AnimatedVisibilityScope?,
+    seasonSelection: SeasonSelection,
+    selectedSeriesSeason: Int?,
 ) {
     @Composable
     fun RenderSection(key: MetaScreenSectionKey, showHeader: Boolean = true) {
@@ -2990,6 +3008,7 @@ private fun ConfiguredMetaSections(
                     onSaveLongClick = onSaveLongClick,
                     downloadAction = rememberMovieDownloadAction(meta),
                     streamInsteadAction = primaryStreamInsteadAction,
+                    trailingAction = seasonDownloadAction(meta, selectedSeriesSeason),
                 )
             }
             MetaScreenSectionKey.OVERVIEW -> {
@@ -3062,6 +3081,7 @@ private fun ConfiguredMetaSections(
                         onEpisodeClick = onEpisodeClick,
                         onEpisodeLongPress = onEpisodeLongPress,
                         onSeasonLongPress = onSeasonLongPress,
+                        seasonSelection = seasonSelection,
                     )
                 }
             }

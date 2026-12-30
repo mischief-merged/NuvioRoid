@@ -20,6 +20,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -265,6 +267,7 @@ internal fun DownloadsScreenContent(
     val scheduledRemovals by (autoDownloads?.removals ?: NoScheduledRemovals).collectAsStateWithLifecycle()
     val recentlyDeleted by (autoDownloads?.recentlyDeleted ?: NoRecentlyDeleted).collectAsStateWithLifecycle()
     val keptDownloadIds by (autoDownloads?.keptDownloadIds ?: NoKeptDownloads).collectAsStateWithLifecycle()
+    val keptShowKeys by (autoDownloads?.keptShowKeys ?: NoKeptShows).collectAsStateWithLifecycle()
     val removalByDownload = remember(scheduledRemovals) { scheduledRemovals.associateBy { it.downloadId } }
     val activeProfileId = ProfileRepository.activeProfileId
     val anyDownloading = uiState.items.any { it.status == DownloadStatus.Downloading }
@@ -281,6 +284,8 @@ internal fun DownloadsScreenContent(
     val folderState by folders.state.collectAsStateWithLifecycle()
     val storageLimitGb by (autoDownloads?.storageLimitGb ?: NoStorageLimit).collectAsStateWithLifecycle()
     val totalStorageLimitGb by (autoDownloads?.totalStorageLimitGb ?: NoStorageLimit).collectAsStateWithLifecycle()
+    val makeRoomOn by (autoDownloads?.makeRoomAutomatically ?: NoMakeRoomOn).collectAsStateWithLifecycle()
+    val makeRoomBlocked by (autoDownloads?.makeRoomBlocked ?: NoMakeRoomBlocked).collectAsStateWithLifecycle()
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var moveRequest by remember { mutableStateOf<MoveRequest?>(null) }
@@ -328,6 +333,11 @@ internal fun DownloadsScreenContent(
     val onUndoKeep = remember(autoDownloads, activeProfileId) {
         autoDownloads?.let { controller -> { id: String -> controller.undoKeepDownload(activeProfileId, id) } }
     }
+    val onSetShowKept = remember(autoDownloads, activeProfileId) {
+        autoDownloads?.let { controller ->
+            { showKey: String, kept: Boolean -> controller.setShowKept(activeProfileId, showKey, kept) }
+        }
+    }
     val clock = remember(
         now,
         runtimeMinutes,
@@ -336,8 +346,10 @@ internal fun DownloadsScreenContent(
         holdState.reason,
         removalByDownload,
         keptDownloadIds,
+        keptShowKeys,
         onKeep,
         onUndoKeep,
+        onSetShowKept,
         searches,
         activeProfileId,
         finishEnabled,
@@ -351,8 +363,10 @@ internal fun DownloadsScreenContent(
             limitedBy = holdState.reason,
             removals = removalByDownload,
             keptDownloadIds = keptDownloadIds,
+            keptShowKeys = keptShowKeys,
             onKeep = onKeep,
             onUndoKeep = onUndoKeep,
+            onSetShowKept = onSetShowKept,
             searches = searches,
             profileId = activeProfileId,
             finishEnabled = finishEnabled,
@@ -512,6 +526,7 @@ internal fun DownloadsScreenContent(
         uiState.items,
         watchStatusOf,
         keptDownloadIds,
+        keptShowKeys,
         folderStateNow,
         nonCleanableWatchedIds,
     ) {
@@ -522,6 +537,7 @@ internal fun DownloadsScreenContent(
                 items = uiState.items,
                 watchStatusOf = watchStatusOf,
                 keptDownloadIds = keptDownloadIds,
+                keptShowKeys = keptShowKeys,
                 movingIds = folderStateNow.movingIds,
                 excludedIds = nonCleanableWatchedIds,
                 isReachable = { item ->
@@ -658,7 +674,10 @@ internal fun DownloadsScreenContent(
                     val showCleanUpWatched =
                         canCleanUpWatched && selectedShowId == null && !showingTripReady && cleanableWatched.isNotEmpty()
                     val showSelect = !showingTripReady && extras != null && uiState.completedItems.isNotEmpty() && !selecting
-                    if (showFindOnDisk || showTripReady || showCleanUpWatched || showSelect) {
+                    // The open show's own menu carries the same toggle as its row in the list.
+                    val openShowKey = if (selectedShowId != null) showGroups.firstOrNull()?.second?.firstOrNull()?.showKey else null
+                    val showKeepShow = openShowKey != null && clock.onSetShowKept != null
+                    if (showFindOnDisk || showTripReady || showCleanUpWatched || showSelect || showKeepShow) {
                         val moreActionsText = stringResource(Res.string.downloads_more_actions)
                         Box {
                             IconButton(
@@ -738,6 +757,9 @@ internal fun DownloadsScreenContent(
                                             selectedIds = emptySet()
                                         },
                                     )
+                                }
+                                if (showKeepShow && openShowKey != null) {
+                                    AlwaysKeepShowMenuItem(openShowKey, clock) { menuOpen = false }
                                 }
                             }
                         }
@@ -919,6 +941,10 @@ internal fun DownloadsScreenContent(
                                     { profile, limit -> controller.setTotalStorageLimit(profile, limit) }
                                 },
                                 showHeadline = false,
+                                // Only for this profile and while make room is on; an older answer may be stale.
+                                makeRoomBlocked = makeRoomBlocked
+                                    ?.takeIf { makeRoomOn && it.profileId == activeProfileId }
+                                    ?.reason,
                             )
                         }
                     }
@@ -1102,6 +1128,7 @@ internal fun DownloadsScreenContent(
 private const val StatusRefreshMs = 5_000L
 
 private val NoStorageLimit = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
+private val NoMakeRoomOn = kotlinx.coroutines.flow.MutableStateFlow(false)
 
 private val NoScheduledRemovals = kotlinx.coroutines.flow.MutableStateFlow(emptyList<AutoDownloadRemoval>())
 
@@ -1180,6 +1207,10 @@ internal data class RowClock(
     val keptDownloadIds: Set<String> = emptySet(),
     val onKeep: ((String) -> Unit)? = null,
     val onUndoKeep: ((String) -> Unit)? = null,
+    /** Shows that are always kept, by [DownloadItem.showKey]. */
+    val keptShowKeys: Set<String> = emptySet(),
+    /** Turns "Always keep this show" on or off. Null where automatic removal is not available. */
+    val onSetShowKept: ((showKey: String, kept: Boolean) -> Unit)? = null,
     /** The app's own searches for another source, by title. Null where the app does not search by itself. */
     val searches: Map<String, SourceSearchProgress>? = null,
     val profileId: Int,
@@ -1321,27 +1352,26 @@ private fun LazyListScope.downloadsActiveContent(
     }
     if (running.isNotEmpty()) {
         item(key = "active-heading") {
-            val hasDownloading = running.any { it.status == DownloadStatus.Downloading }
-            val hasResumablePaused = running.any {
-                it.status == DownloadStatus.Paused &&
-                    !it.pausedByFolder &&
-                    !it.pausedByConnection &&
-                    !it.pausedByFreeSpace &&
-                    it.autoDownloadStop != AutoDownloadStop.TotalStorageLimit
-            }
+            // The group's action names how many rows it takes, and takes exactly the rows whose own button
+            // is the same action: never one that waits for a rule, never one that is checking.
+            val now = clock.nowEpochMs.value
+            val queuedIds by DownloadTorrentStatsStore.queued.collectAsState()
+            val states = running.map { it to rowStatusAndState(it, clock, now, it.id in queuedIds).second }
+            val toPause = states.filter { it.second.takenByPauseAll() }.map { it.first.id }
+            val toResume = states.filter { it.second.takenByResumeAll() }.map { it.first.id }
             SectionTitle(
                 title = stringResource(Res.string.downloads_section_active),
                 actionText = when {
                     running.size < 2 -> null
-                    hasDownloading -> stringResource(Res.string.downloads_pause_all)
-                    hasResumablePaused -> stringResource(Res.string.downloads_resume_all)
+                    toPause.isNotEmpty() -> pluralStringResource(Res.plurals.downloads_pause_count, toPause.size, toPause.size)
+                    toResume.isNotEmpty() -> stringResource(Res.string.downloads_resume_paused_count, toResume.size)
                     else -> null
                 },
                 onAction = {
-                    if (hasDownloading) {
-                        DownloadsRepository.pauseActiveDownloads()
+                    if (toPause.isNotEmpty()) {
+                        DownloadsRepository.pauseDownloads(toPause)
                     } else {
-                        DownloadsRepository.resumePausedDownloads()
+                        DownloadsRepository.resumeDownloads(toResume)
                     }
                 },
             )
@@ -1547,12 +1577,13 @@ private fun LazyListScope.completedDownloadsContent(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (item.showKey in clock.keptShowKeys) ShowAlwaysKeptLabel()
                     }
                     if (extras != null && extras.selecting) {
                         Checkbox(checked = showSelected, onCheckedChange = null)
                     } else {
                         val playNext = playableNextEpisode(episodes, clock, watchStatusOf)
-                        if (playNext != null || onOpenShowPage != null || extras != null) {
+                        if (playNext != null || onOpenShowPage != null || extras != null || clock.onSetShowKept != null) {
                             val playNextDescription = stringResource(Res.string.downloads_play_next_episode_description, item.title)
                             RowMenu(description = stringResource(Res.string.downloads_row_more_description, item.title)) { close ->
                                 if (playNext != null) {
@@ -1591,6 +1622,7 @@ private fun LazyListScope.completedDownloadsContent(
                                         },
                                     )
                                 }
+                                AlwaysKeepShowMenuItem(item.showKey, clock, close)
                             }
                         }
                         Icon(
@@ -1727,6 +1759,7 @@ private fun DownloadRowEntry(
         onOpen = remember(current, onOpenDownload) { { onOpenDownload(current) } },
         onPause = remember(item.id) { { DownloadsRepository.pauseDownload(item.id) } },
         onResume = remember(item.id) { { DownloadsRepository.resumeDownload(item.id) } },
+        onDownloadNow = remember(item.id) { { DownloadsRepository.downloadNow(item.id) } },
         onRetry = remember(item.id) { { DownloadsRepository.retryDownload(item.id) } },
         onDelete = remember(item.id, onDeleteDownload) { { onDeleteDownload(item.id) } },
         episodeLinks = episodeLinks, onCheckAgain = onCheckAgain, newCopyReady = newCopyReady,
@@ -1745,6 +1778,8 @@ private fun DownloadRow(
     onOpen: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    /** Starts this download now, past the rule that holds it. */
+    onDownloadNow: () -> Unit = {},
     onRetry: () -> Unit,
     onDelete: () -> Unit,
     episodeLinks: DownloadEpisodeLinks? = null,
@@ -1762,12 +1797,8 @@ private fun DownloadRow(
     val reachable = availability == FolderAvailability.Available
     val isMoving = extras != null && item.id in extras.folderState.movingIds
     val now = if (item.status == DownloadStatus.Downloading || scheduledDeletionDueAtEpochMs != null) clock.nowEpochMs.value else 0L
-    val receivedBytesRecently = item.status == DownloadStatus.Downloading && DownloadsRepository.hasRecentTransferBytes(item.id, now)
-    val rowStatus = downloadRowStatus(
-        item, now, clock.offline, availability, isMoving,
-        addressRequired = extras != null, runtimeMinutes = clock.runtimeMinutes, limitedBy = clock.limitedBy,
-        receivedBytesRecently = receivedBytesRecently,
-    )
+    val queuedIds by DownloadTorrentStatsStore.queued.collectAsState()
+    val (rowStatus, rowState) = rowStatusAndState(item, clock, now, item.id in queuedIds)
     val searchState = clock.searches?.let { sourceSearchRowState(item, it) }
     val skipTimesNote by produceState<DownloadCompanionsNote?>(null, item.localFileUri, item.status) {
         val uri = item.localFileUri?.takeIf { item.status == DownloadStatus.Completed }
@@ -1879,7 +1910,7 @@ private fun DownloadRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = statusText(item, rowStatus),
+                        text = statusText(item, rowStatus, rowState, speedBytesPerSecond),
                         // Announced when the phase changes. The description has no sizes, so the
                         // bytes arriving do not make it speak again.
                         modifier = Modifier.semantics {
@@ -1902,16 +1933,9 @@ private fun DownloadRow(
                     DownloadSizeNotice(item, clock.profileId)
                     val activeSpeed = speedBytesPerSecond?.takeIf { it > 0L && rowStatus.phase == DownloadPhase.Downloading }
                     if (activeSpeed != null) {
-                        val speedLabel = stringResource(Res.string.downloads_speed, formatBytes(activeSpeed))
-                        val total = item.totalBytes?.takeIf { it > 0L }
-                        val speedLine = if (total != null) {
-                            val timeLeft = formatTimeLeft((total - item.downloadedBytes).coerceAtLeast(0L) * 1_000L / activeSpeed)
-                            listOf(speedLabel, timeLeft).joinToString(DownloadTextSeparator)
-                        } else {
-                            speedLabel
-                        }
+                        // The time left is on the status line; this line keeps the speed.
                         Text(
-                            text = speedLine,
+                            text = stringResource(Res.string.downloads_speed, formatBytes(activeSpeed)),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1942,8 +1966,13 @@ private fun DownloadRow(
                         )
                     }
                     resultText(rowStatus, skipTimesNote)?.let { result ->
+                        // The row shows the short word; the full sentence of what was checked stays as its tooltip.
+                        val fullResult = rowStatus.result?.let { stringResource(it.message) }
                         Text(
                             text = result,
+                            modifier = if (fullResult != null && rowStatus.result?.short != rowStatus.result?.message) {
+                                Modifier.nuvioTooltip(fullResult)
+                            } else Modifier,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1965,67 +1994,53 @@ private fun DownloadRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (scheduledDeletionDueAtEpochMs != null) {
-                        val hours = removalHoursLeft(scheduledDeletionDueAtEpochMs, now)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = if (hours < 1) {
-                                    stringResource(Res.string.downloads_row_deletes_soon)
-                                } else {
-                                    pluralStringResource(Res.plurals.downloads_row_deletes_in_hours, hours, hours)
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    // A countdown to delete-after-watching is on the status line: "Removing soon · in 16 h".
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    when (item.status) {
-                        DownloadStatus.Downloading -> {
-                            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Pause,
-                                    contentDescription = pauseDescription,
-                                )
+                    // The one button names what pressing it does. A row that waits for something a button
+                    // cannot fix offers none: its status line says what has to change.
+                    if (selectable) {
+                        Checkbox(
+                            checked = selectedHere,
+                            onCheckedChange = null,
+                        )
+                    } else when (rowState.primaryAction) {
+                        RowPrimaryAction.Pause -> IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Pause,
+                                contentDescription = pauseDescription,
+                            )
+                        }
+                        RowPrimaryAction.Resume -> IconButton(onClick = onResume, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(resumeDescription)) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = resumeDescription,
+                            )
+                        }
+                        RowPrimaryAction.DownloadNow -> {
+                            val downloadNowDescription = stringResource(Res.string.downloads_download_now_description, name)
+                            TextButton(
+                                onClick = onDownloadNow,
+                                modifier = Modifier
+                                    .nuvioFocusBorder(RoundedCornerShape(12.dp))
+                                    .testTag(DownloadsDownloadNowTag)
+                                    .semantics { contentDescription = downloadNowDescription },
+                            ) {
+                                Icon(imageVector = Icons.Rounded.Download, contentDescription = null)
+                                Text(stringResource(Res.string.downloads_download_now), style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        // One that waits for a better connection, free space, or storage limit is offered a pause, which keeps it paused when that ends.
-                        DownloadStatus.Paused -> if (item.pausedByConnection || item.pausedByFreeSpace || item.autoDownloadStop == AutoDownloadStop.TotalStorageLimit) {
-                            IconButton(onClick = onPause, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(pauseDescription)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Pause,
-                                    contentDescription = pauseDescription,
-                                )
-                            }
-                        } else {
-                            IconButton(onClick = onResume, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(resumeDescription)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = resumeDescription,
-                                )
-                            }
-                        }
-                        DownloadStatus.Failed -> if (failedPlain) {
+                        RowPrimaryAction.FailureActions -> if (failedPlain) {
                             FailureButtons(item = item, onRetry = onRetry, onChooseAnotherSource = onChooseAnotherSource)
                         }
-                        DownloadStatus.Completed -> {
-                            if (selectable) {
-                                Checkbox(
-                                    checked = selectedHere,
-                                    onCheckedChange = null,
-                                )
-                            } else {
-                                // A placeholder is not played: it is not the video.
-                                if (!item.isPlaceholder) IconButton(onClick = onOpen, enabled = reachable, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(playDescription)) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = playDescription,
-                                    )
-                                }
-                            }
+                        RowPrimaryAction.Play -> IconButton(onClick = onOpen, enabled = reachable, modifier = Modifier.nuvioFocusBorder(CircleShape).nuvioTooltip(playDescription)) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = playDescription,
+                            )
                         }
+                        RowPrimaryAction.None -> Unit
                     }
                     if (extras != null && rowStatus.phase == DownloadPhase.FileNotFound) {
                         val locateDescription = stringResource(Res.string.downloads_locate_file_description, name)
@@ -2248,38 +2263,117 @@ internal fun SectionTitle(
     }
 }
 
+/** Between the words of a row's status line: "Auto · Waiting · Travel mode · 1.2 GB of 2.6 GB". */
+internal const val DownloadStateSeparator = " · "
+
+/** The test tag of a row's "Download now" button. */
+internal const val DownloadsDownloadNowTag = "downloads-download-now"
+
+/** What a row's status line and button are worked out from, for the row and for the group's counts alike. */
+internal fun rowStatusAndState(
+    item: DownloadItem,
+    clock: RowClock,
+    nowEpochMs: Long,
+    queued: Boolean,
+): Pair<DownloadRowStatus, RowState> {
+    val extras = clock.extras
+    val availability = extras?.folderState?.location(extras.locationIdOf(item))?.availability ?: FolderAvailability.Available
+    val isMoving = extras != null && item.id in extras.folderState.movingIds
+    val receivedBytesRecently = item.status == DownloadStatus.Downloading && DownloadsRepository.hasRecentTransferBytes(item.id, nowEpochMs)
+    val status = downloadRowStatus(
+        item, nowEpochMs, clock.offline, availability, isMoving,
+        addressRequired = extras != null, runtimeMinutes = clock.runtimeMinutes, limitedBy = clock.limitedBy,
+        receivedBytesRecently = receivedBytesRecently,
+    )
+    return status to downloadRowState(item, status, nowEpochMs, queued, clock.removals[item.id]?.dueAtEpochMs)
+}
+
+/**
+ * The status line of a row: its state word first, then its reason, then the size or progress, and
+ * the time left when the speed is known. [bytesPerSecond] is the current speed, or null.
+ */
 @Composable
 internal fun statusText(
     item: DownloadItem,
     status: DownloadRowStatus,
+    state: RowState = downloadRowState(item, status),
+    bytesPerSecond: Long? = null,
 ): String {
-    val size = if (item.status == DownloadStatus.Completed) {
-        formatBytes(item.totalBytes ?: item.downloadedBytes)
-    } else if (item.totalBytes != null && item.totalBytes > 0L) {
-        "${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}"
-    } else if (item.waitingSizeBytes != null && item.waitingSizeBytes > 0L) {
-        "${formatBytes(item.downloadedBytes)} / ${formatBytes(item.waitingSizeBytes)}"
-    } else {
-        formatBytes(item.downloadedBytes)
-    }
-
-    val line = when (status.phase) {
-        // The stored sentence already says what arrived and what was chosen. "Failed:" in front of it
-        // repeats the point, and the row's next step is the size line, not a generic failure.
-        DownloadPhase.Failed -> item.errorMessage?.takeIf { item.rejectedAsTooLarge && it.isNotBlank() }
-            ?: stringResource(Res.string.downloads_status_failed_reason, failureReasonText(item))
-        DownloadPhase.NotTheRealVideo -> placeholderRowReason(item)
-        else -> if (status.phase.showsSize) {
-            stringResource(status.phase.message, size)
+    val words = mutableListOf<String>()
+    if (state.isAuto) words += stringResource(Res.string.downloads_status_auto)
+    words += stringResource(
+        when (state.kind) {
+            RowStateKind.Ready -> Res.string.downloads_state_ready
+            RowStateKind.Downloading -> Res.string.downloads_state_downloading
+            RowStateKind.Checking -> Res.string.downloads_state_checking
+            RowStateKind.Queued -> Res.string.downloads_state_queued
+            RowStateKind.Waiting -> Res.string.downloads_state_waiting
+            RowStateKind.Paused -> Res.string.downloads_state_paused
+            RowStateKind.NeedsAttention -> Res.string.downloads_state_needs_attention
+            RowStateKind.RemovingSoon -> Res.string.downloads_state_removing_soon
+        },
+    )
+    state.waiting?.let { words += stringResource(waitingReasonText(it)) }
+    if (state.reconnecting) words += stringResource(Res.string.downloads_state_reconnecting)
+    state.removalHoursLeft?.let { hours ->
+        words += if (hours < 1) {
+            stringResource(Res.string.downloads_state_removing_within_hour)
         } else {
-            stringResource(status.phase.message)
+            stringResource(Res.string.downloads_state_removing_in_hours, hours)
         }
     }
-    return if (status.isAuto) {
-        stringResource(Res.string.downloads_status_auto) + " • " + line
-    } else {
-        line
+    if (state.kind == RowStateKind.NeedsAttention) words += attentionReasonText(item, status.phase)
+    if (state.showsSize) words += sizeOrProgressText(item)
+    val total = item.totalBytes?.takeIf { it > 0L }
+    val speed = bytesPerSecond?.takeIf { it > 0L }
+    if (state.kind == RowStateKind.Downloading && !state.reconnecting && speed != null && total != null) {
+        words += formatTimeLeft((total - item.downloadedBytes).coerceAtLeast(0L) * 1_000L / speed)
     }
+    return words.joinToString(DownloadStateSeparator)
+}
+
+/** The words that follow "Waiting ·". */
+internal fun waitingReasonText(reason: WaitingReason): StringResource = when (reason) {
+    WaitingReason.TravelMode -> Res.string.downloads_waiting_travel
+    WaitingReason.Internet -> Res.string.downloads_waiting_internet
+    WaitingReason.Hotspot -> Res.string.downloads_waiting_hotspot
+    WaitingReason.LowDataMode -> Res.string.downloads_waiting_low_data
+    WaitingReason.SlowNetwork -> Res.string.downloads_waiting_slow
+    WaitingReason.NetworkBlocksDownloads -> Res.string.downloads_waiting_blocked
+    WaitingReason.CheckingNetwork -> Res.string.downloads_waiting_checking_network
+    WaitingReason.RegularConnection -> Res.string.downloads_waiting_regular_connection
+    WaitingReason.DriveNotConnected -> Res.string.downloads_waiting_drive
+    WaitingReason.FreeSpace -> Res.string.downloads_waiting_free_space
+    WaitingReason.StorageLimit -> Res.string.downloads_waiting_storage_limit
+    WaitingReason.AutoStorageLimit -> Res.string.downloads_waiting_auto_storage_limit
+    WaitingReason.Moving -> Res.string.downloads_waiting_moving
+}
+
+/** The short reason that follows "Needs attention ·". */
+@Composable
+private fun attentionReasonText(item: DownloadItem, phase: DownloadPhase): String = when (phase) {
+    // The stored sentence already says what arrived and what was chosen.
+    DownloadPhase.Failed -> item.errorMessage?.takeIf { item.rejectedAsTooLarge && it.isNotBlank() }
+        ?: failureReasonText(item)
+    DownloadPhase.NotTheRealVideo -> placeholderRowReason(item)
+    DownloadPhase.FolderNotFound -> stringResource(Res.string.downloads_attention_folder_not_found)
+    DownloadPhase.FolderNotSetUp -> stringResource(Res.string.downloads_attention_folder_not_set_up)
+    DownloadPhase.FileNotFound -> stringResource(Res.string.downloads_attention_file_not_found)
+    else -> stringResource(Res.string.downloads_status_failed)
+}
+
+/** "2.1 GB" for a finished file; "1.2 of 2.6 GB" for one on its way. */
+@Composable
+private fun sizeOrProgressText(item: DownloadItem): String {
+    if (item.status == DownloadStatus.Completed) return formatBytes(item.totalBytes ?: item.downloadedBytes)
+    val total = item.totalBytes?.takeIf { it > 0L } ?: item.waitingSizeBytes?.takeIf { it > 0L }
+        ?: return formatBytes(item.downloadedBytes)
+    val done = formatBytes(item.downloadedBytes)
+    val of = formatBytes(total)
+    // One unit is enough when both numbers share it.
+    val doneUnit = done.substringAfterLast(' ', "")
+    val shortDone = if (doneUnit.isNotEmpty() && doneUnit == of.substringAfterLast(' ', "")) done.substringBeforeLast(' ') else done
+    return stringResource(Res.string.downloads_state_progress, shortDone, of)
 }
 
 @Composable
@@ -2301,6 +2395,34 @@ class DownloadEpisodeLinks(
 
 /** The test tag of the button that opens the menu of a row of the Downloads screen. */
 internal const val DownloadsRowMenuTag = "downloads-row-menu"
+internal const val DownloadsAlwaysKeepShowTag = "downloads-always-keep-show"
+internal const val DownloadsShowAlwaysKeptTag = "downloads-show-always-kept"
+
+/** The toggle for "Always keep this show" in a show's menu. Nothing where it cannot be changed. */
+@Composable
+internal fun AlwaysKeepShowMenuItem(showKey: String, clock: RowClock, close: () -> Unit) {
+    val onSetShowKept = clock.onSetShowKept ?: return
+    val kept = showKey in clock.keptShowKeys
+    MenuItem(
+        text = stringResource(if (kept) Res.string.downloads_stop_always_keep_show else Res.string.downloads_always_keep_show),
+        modifier = Modifier.testTag(DownloadsAlwaysKeepShowTag).semantics { role = Role.Button },
+        onClick = {
+            close()
+            onSetShowKept(showKey, !kept)
+        },
+    )
+}
+
+/** Says under a show that nothing automatic removes its downloads, where a single download says Kept. */
+@Composable
+internal fun ShowAlwaysKeptLabel() {
+    Text(
+        text = stringResource(Res.string.downloads_show_always_kept),
+        modifier = Modifier.testTag(DownloadsShowAlwaysKeptTag),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
 
 /** The "more" button of a row and the menu it opens. [content] is given what closes the menu. */
 @Composable
@@ -2708,7 +2830,7 @@ private const val SkipTimesNoteLookIntervalMs = 5_000L
 @Composable
 private fun resultText(status: DownloadRowStatus, saved: DownloadCompanionsNote? = null): String? {
     val result = status.result ?: return null
-    var message = stringResource(result.message)
+    var message = stringResource(result.short)
     if (status.pictureChecked) message += " • " + stringResource(Res.string.downloads_result_picture_ok)
     if (saved != null && saved.subtitleCount > 0) {
         message += " • " + stringResource(Res.string.downloads_result_subtitles_saved, saved.subtitleCount)

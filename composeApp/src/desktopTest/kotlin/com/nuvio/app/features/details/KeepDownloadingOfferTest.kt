@@ -21,6 +21,8 @@ import com.nuvio.app.features.downloads.DownloadProfilesRepository
 import com.nuvio.app.features.downloads.DownloadKind
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.features.details.components.SeasonDownloadButton
+import com.nuvio.app.features.details.components.SeasonNewEpisodesHint
+import androidx.compose.foundation.layout.Column
 import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloadMix
 import com.nuvio.app.features.downloads.AutoDownloadRemoval
@@ -39,7 +41,8 @@ import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.downloads_auto_turn_on
-import nuvio.composeapp.generated.resources.downloads_button_auto_on
+import nuvio.composeapp.generated.resources.downloads_season_icon_name
+import nuvio.composeapp.generated.resources.downloads_season_menu_download
 import nuvio.composeapp.generated.resources.downloads_season_button
 import nuvio.composeapp.generated.resources.downloads_season_dialog_title
 import nuvio.composeapp.generated.resources.downloads_season_keep_new
@@ -82,6 +85,8 @@ class KeepDownloadingOfferTest {
     private val keepLabel get() = text(Res.string.downloads_season_keep_new)
     private val hint get() = text(Res.string.downloads_season_not_automatic)
     private val dialogTitle get() = text(Res.string.downloads_season_dialog_title, text(Res.string.episodes_season, 1))
+    private val buttonName get() = text(Res.string.downloads_season_icon_name, text(Res.string.episodes_season, 1))
+    private val downloadEntry get() = text(Res.string.downloads_season_menu_download, text(Res.string.episodes_season, 1))
 
     @Test
     fun the_offer_is_shown_for_an_airing_show_without_a_rule_and_starts_unchecked() {
@@ -115,8 +120,8 @@ class KeepDownloadingOfferTest {
     fun a_show_that_already_has_a_rule_is_not_asked() {
         autoDownloads.rules.value = listOf(AutoDownloadRule("series", "show", "Show"))
         showButton(show(status = "Returning Series"))
-        compose.onNodeWithContentDescription(text(Res.string.downloads_button_auto_on)).performClick()
-        compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.onNodeWithContentDescription(buttonName).performClick()
+        compose.onNodeWithText(downloadEntry).performClick()
 
         compose.onNodeWithText(keepLabel).assertDoesNotExist()
         assertTrue(autoDownloads.mixes.isEmpty())
@@ -238,34 +243,43 @@ class KeepDownloadingOfferTest {
         assertEquals(DownloadProfile.laptop.choices.sizePreference, requests.single().sizePreference)
         assertEquals(false, DownloadProfilesRepository.load(profileId).askEachTime)
 
-        compose.onNodeWithContentDescription(text(Res.string.downloads_season_start)).performClick()
-        compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.onNodeWithContentDescription(buttonName).performClick()
+        compose.onNodeWithText(downloadEntry).performClick()
         compose.waitUntil { requests.size == 2 }
         compose.onNodeWithText(dialogTitle).assertDoesNotExist()
         assertEquals(1, autoDownloads.declines.size)
     }
 
     private fun openDialog() {
-        compose.onNodeWithContentDescription(text(Res.string.downloads_season_start)).performClick()
-        compose.onNodeWithText(text(Res.string.downloads_season_button)).performClick()
+        compose.onNodeWithContentDescription(buttonName).performClick()
+        compose.onNodeWithText(downloadEntry).performClick()
         compose.waitUntil { compose.onAllNodes(hasText(dialogTitle)).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun showButton(meta: MetaDetails) {
         compose.setContent {
             NuvioTheme {
-                SeasonDownloadButton(
-                    meta = meta,
-                    seasonNumber = 1,
-                    profileId = profileId,
-                    startBatch = { request ->
-                        autoDownloads.events += "batch"
-                        requests += request
-                        SeasonBatchStart.Started
-                    },
-                    autoDownloads = autoDownloads,
-                    showDownloads = downloads,
-                )
+                // The button sits in the hero and the line under the Seasons strip; both are shown here.
+                Column {
+                    SeasonDownloadButton(
+                        meta = meta,
+                        seasonNumber = 1,
+                        profileId = profileId,
+                        startBatch = { request ->
+                            autoDownloads.events += "batch"
+                            requests += request
+                            SeasonBatchStart.Started
+                        },
+                        autoDownloads = autoDownloads,
+                        showDownloads = downloads,
+                    )
+                    SeasonNewEpisodesHint(
+                        meta = meta,
+                        profileId = profileId,
+                        autoDownloads = autoDownloads,
+                        showDownloads = downloads,
+                    )
+                }
             }
         }
     }

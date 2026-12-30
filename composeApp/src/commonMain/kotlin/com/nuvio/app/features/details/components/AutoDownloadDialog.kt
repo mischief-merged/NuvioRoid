@@ -16,11 +16,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -47,6 +49,7 @@ import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloadMix
 import com.nuvio.app.features.downloads.AutoDownloadRule
 import com.nuvio.app.features.downloads.AutoDownloadScope
+import com.nuvio.app.features.downloads.autoDownloadRuleKey
 import com.nuvio.app.features.downloads.DownloadKind
 import com.nuvio.app.features.downloads.DownloadProfile
 import com.nuvio.app.features.downloads.DownloadProfilesRepository
@@ -64,6 +67,8 @@ import org.jetbrains.compose.resources.stringResource
  * show's current rule, or null when automatic downloads are off for it. Nothing changes until the
  * dialog is confirmed, and then only for [profileId], the profile the dialog was opened for.
  */
+internal const val AutoDownloadShowKeptNoteTag = "auto-download-show-kept-note"
+
 @Composable
 internal fun AutoDownloadDialog(
     meta: MetaDetails,
@@ -217,6 +222,16 @@ internal fun AutoDownloadDialog(
                     isTablet = false,
                     horizontalPadding = NuvioTokens.Space.s14,
                     onCheckedChange = { deleteAfterWatching = it },
+                )
+            }
+            val keptShowKeys by controller.keptShowKeys.collectAsState()
+            // Delete after watching does nothing to a show that is always kept, so say so here.
+            if (deleteAfterWatching && autoDownloadRuleKey(meta.type, meta.id) in keptShowKeys) {
+                Text(
+                    text = stringResource(Res.string.downloads_auto_delete_show_kept_note),
+                    modifier = Modifier.testTag(AutoDownloadShowKeptNoteTag),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
                 )
             }
             if (!controller.usesSystemTrash) {

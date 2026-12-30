@@ -72,6 +72,13 @@ internal data class AutoDownloadRule(
 internal fun autoDownloadRuleKey(parentMetaType: String, parentMetaId: String): String =
     "${parentMetaType.trim().lowercase()}|${parentMetaId.trim()}"
 
+/**
+ * The show this download belongs to, in the same form as an automatic-download rule key, so a
+ * show is named the same way whether it has a rule or not. Hand-started downloads carry it too.
+ */
+internal val DownloadItem.showKey: String
+    get() = autoDownloadRuleKey(parentMetaType, parentMetaId)
+
 internal fun autoDownloadEpisodeKey(seasonNumber: Int, episodeNumber: Int): String = "$seasonNumber|$episodeNumber"
 
 /** What the last check of a rule found. Shown as text by the interface, never stored. */

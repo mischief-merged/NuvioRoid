@@ -75,12 +75,17 @@ import nuvio.composeapp.generated.resources.downloads_auto_scope_latest
 import nuvio.composeapp.generated.resources.downloads_auto_scope_next
 import nuvio.composeapp.generated.resources.downloads_auto_turn_off
 import nuvio.composeapp.generated.resources.downloads_auto_turn_on
-import nuvio.composeapp.generated.resources.downloads_button_auto_on
+import nuvio.composeapp.generated.resources.downloads_season_icon_name
+import nuvio.composeapp.generated.resources.downloads_season_menu_download
+import nuvio.composeapp.generated.resources.episodes_season
 import nuvio.composeapp.generated.resources.downloads_season_button
 import nuvio.composeapp.generated.resources.downloads_season_start
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getPluralString
 import org.jetbrains.compose.resources.getString
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
+import com.nuvio.app.features.details.components.AutoDownloadShowKeptNoteTag
 import org.junit.Rule
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -129,6 +134,8 @@ class AutoDownloadDialogTest {
         override fun setStorageLimit(profileId: Int, limitGb: Int?) = Unit
 
         override fun checkNow() = Unit
+
+        override val keptShowKeys = MutableStateFlow<Set<String>>(emptySet())
     }
 
     private val controller = FakeController()
@@ -155,6 +162,27 @@ class AutoDownloadDialogTest {
 
     @org.junit.After
     fun resetKeyboardFocus() { com.nuvio.app.controller.ControllerManager.forceDeactivateController() }
+
+    @Test
+    fun a_kept_show_with_delete_after_watching_says_it_is_never_removed_automatically() {
+        controller.keptShowKeys.value = setOf(existingRule.key)
+        compose.setContent { NuvioTheme {
+            AutoDownloadDialog(show, existingRule.copy(deleteAfterWatching = true), profile, controller, onDismiss = {})
+        } }
+        compose.onNodeWithTag(AutoDownloadShowKeptNoteTag).performScrollTo().assertIsDisplayed()
+
+        // Without delete after watching there is nothing to explain.
+        deleteSwitch().performScrollTo().performClick()
+        compose.onAllNodesWithTag(AutoDownloadShowKeptNoteTag).assertCountEquals(0)
+    }
+
+    @Test
+    fun a_show_that_is_not_kept_has_no_kept_note() {
+        compose.setContent { NuvioTheme {
+            AutoDownloadDialog(show, existingRule.copy(deleteAfterWatching = true), profile, controller, onDismiss = {})
+        } }
+        compose.onAllNodesWithTag(AutoDownloadShowKeptNoteTag).assertCountEquals(0)
+    }
 
     @Test
     fun the_mix_action_draws_the_shared_focus_ring() {
@@ -227,9 +255,9 @@ class AutoDownloadDialogTest {
     fun the_download_button_opens_a_menu_with_download_season_and_auto_download() {
         showButton()
 
-        compose.onNodeWithContentDescription(text(Res.string.downloads_season_start)).performClick()
+        compose.onNodeWithContentDescription(buttonName).performClick()
 
-        compose.onNodeWithText(text(Res.string.downloads_season_button)).assertIsDisplayed()
+        compose.onNodeWithText(text(Res.string.downloads_season_menu_download, text(Res.string.episodes_season, 1))).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_auto_button)).assertIsDisplayed()
     }
 
@@ -470,9 +498,11 @@ class AutoDownloadDialogTest {
         }
     }
 
+    private val buttonName get() = text(Res.string.downloads_season_icon_name, text(Res.string.episodes_season, 1))
+
     private fun openDialog(menuItem: StringResource) {
-        val pageButton = if (controller.rules.value.isEmpty()) Res.string.downloads_season_start else Res.string.downloads_button_auto_on
-        compose.onNodeWithContentDescription(text(pageButton)).performClick()
+        // The button keeps one name whether or not the show has a rule.
+        compose.onNodeWithContentDescription(buttonName).performClick()
         compose.onNodeWithText(text(menuItem)).performClick()
     }
 
