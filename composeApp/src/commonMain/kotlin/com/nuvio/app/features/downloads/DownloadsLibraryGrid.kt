@@ -479,6 +479,7 @@ private fun ShowCover(
             if (clock.finishEnabled) {
                 FinishTimeLabel(nextToWatch?.let { clock.remainingById[it.id] })
             }
+            if (cover.showKey in clock.keptShowKeys) ShowAlwaysKeptLabel()
         }
         Menu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             CoverMenuItem(stringResource(Res.string.downloads_cover_open_show)) {
@@ -503,6 +504,7 @@ private fun ShowCover(
                     extras.onMove(episodes.map { it.id }.toSet())
                 }
             }
+            AlwaysKeepShowMenuItem(cover.showKey, clock) { menuOpen = false }
             CoverMenuItem(stringResource(Res.string.downloads_cover_show_in_list)) {
                 menuOpen = false
                 onShowInList()

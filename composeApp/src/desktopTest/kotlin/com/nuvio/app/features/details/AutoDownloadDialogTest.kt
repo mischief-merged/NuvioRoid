@@ -83,6 +83,9 @@ import nuvio.composeapp.generated.resources.downloads_season_start
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getPluralString
 import org.jetbrains.compose.resources.getString
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
+import com.nuvio.app.features.details.components.AutoDownloadShowKeptNoteTag
 import org.junit.Rule
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -131,6 +134,8 @@ class AutoDownloadDialogTest {
         override fun setStorageLimit(profileId: Int, limitGb: Int?) = Unit
 
         override fun checkNow() = Unit
+
+        override val keptShowKeys = MutableStateFlow<Set<String>>(emptySet())
     }
 
     private val controller = FakeController()
@@ -157,6 +162,27 @@ class AutoDownloadDialogTest {
 
     @org.junit.After
     fun resetKeyboardFocus() { com.nuvio.app.controller.ControllerManager.forceDeactivateController() }
+
+    @Test
+    fun a_kept_show_with_delete_after_watching_says_it_is_never_removed_automatically() {
+        controller.keptShowKeys.value = setOf(existingRule.key)
+        compose.setContent { NuvioTheme {
+            AutoDownloadDialog(show, existingRule.copy(deleteAfterWatching = true), profile, controller, onDismiss = {})
+        } }
+        compose.onNodeWithTag(AutoDownloadShowKeptNoteTag).performScrollTo().assertIsDisplayed()
+
+        // Without delete after watching there is nothing to explain.
+        deleteSwitch().performScrollTo().performClick()
+        compose.onAllNodesWithTag(AutoDownloadShowKeptNoteTag).assertCountEquals(0)
+    }
+
+    @Test
+    fun a_show_that_is_not_kept_has_no_kept_note() {
+        compose.setContent { NuvioTheme {
+            AutoDownloadDialog(show, existingRule.copy(deleteAfterWatching = true), profile, controller, onDismiss = {})
+        } }
+        compose.onAllNodesWithTag(AutoDownloadShowKeptNoteTag).assertCountEquals(0)
+    }
 
     @Test
     fun the_mix_action_draws_the_shared_focus_ring() {

@@ -29,7 +29,13 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import com.nuvio.app.core.ui.NuvioTheme
+import com.nuvio.app.features.details.components.SeasonAlwaysKeepShowTag
 import com.nuvio.app.features.details.components.SeasonDownloadButton
+import com.nuvio.app.features.downloads.autoDownloadRuleKey
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.onNodeWithTag
+import nuvio.composeapp.generated.resources.downloads_always_keep_show
+import nuvio.composeapp.generated.resources.downloads_stop_always_keep_show
 import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloadRemoval
 import com.nuvio.app.features.downloads.AutoDownloadRule
@@ -413,6 +419,28 @@ class SeasonDownloadButtonTest {
         compose.onNode(hasContentDescription(text(Res.string.downloads_season_quality_1080)) and isRadioButton()).assertIsNotSelected()
     }
 
+    @Test
+    fun the_menu_has_always_keep_this_show_after_auto_download_and_it_toggles_for_the_profile() {
+        showButton()
+        val showKey = autoDownloadRuleKey("series", "button-test")
+
+        pageButton(buttonName).performClick()
+        val autoTop = compose.onNodeWithText(text(Res.string.downloads_auto_button)).fetchSemanticsNode().boundsInRoot.top
+        val keep = compose.onNodeWithTag(SeasonAlwaysKeepShowTag)
+        assertTrue(keep.fetchSemanticsNode().boundsInRoot.top > autoTop, "it comes after Auto-download")
+        keep.assert(isButton()).assertTextEquals(text(Res.string.downloads_always_keep_show)).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Triple(9_900_009, showKey, true)), autoDownloads.keepChanges)
+
+        pageButton(buttonName).performClick()
+        compose.onNodeWithTag(SeasonAlwaysKeepShowTag)
+            .assertTextEquals(text(Res.string.downloads_stop_always_keep_show))
+            .performClick()
+        compose.waitForIdle()
+        assertEquals(Triple(9_900_009, showKey, false), autoDownloads.keepChanges.last())
+        assertTrue(showKey !in autoDownloads.keptShowKeys.value)
+    }
+
     /** The control on the page, found by its accessible name. */
     private fun pageButton(name: String) = compose.onNodeWithContentDescription(name)
 
@@ -429,6 +457,13 @@ class SeasonDownloadButtonTest {
         override val storageLimitGb = MutableStateFlow<Int?>(50)
         override val removals = MutableStateFlow(emptyList<AutoDownloadRemoval>())
         override val usesSystemTrash = true
+        override val keptShowKeys = MutableStateFlow<Set<String>>(emptySet())
+        val keepChanges = mutableListOf<Triple<Int, String, Boolean>>()
+
+        override fun setShowKept(profileId: Int, showKey: String, kept: Boolean) {
+            keepChanges += Triple(profileId, showKey, kept)
+            keptShowKeys.value = if (kept) keptShowKeys.value + showKey else keptShowKeys.value - showKey
+        }
 
         override fun keepDownload(profileId: Int, downloadId: String) = Unit
 

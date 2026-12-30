@@ -57,6 +57,11 @@ private data class StoredAutoDownloads(
      * Absent from older saves, which load as none. A show that has a rule is not kept here.
      */
     val declinedKeepDownloading: Set<String> = emptySet(),
+    /**
+     * Shows whose downloads are never removed automatically, now or later, by show key
+     * ([DownloadItem.showKey]). Absent from older saves, which load as none.
+     */
+    val keptShowKeys: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -161,9 +166,13 @@ internal class AutoDownloadStore(
 
     private val _deleteAfterWatchingMode = MutableStateFlow(DeleteAfterWatchingMode.AutomaticOnly)
     private val _keptDownloadIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _keptShowKeys = MutableStateFlow<Set<String>>(emptySet())
 
     val deleteAfterWatchingMode: StateFlow<DeleteAfterWatchingMode> = _deleteAfterWatchingMode.asStateFlow()
     val keptDownloadIds: StateFlow<Set<String>> = _keptDownloadIds.asStateFlow()
+
+    /** Shows of the active profile that are always kept, by show key. */
+    val keptShowKeys: StateFlow<Set<String>> = _keptShowKeys.asStateFlow()
     val makeRoomAutomatically: StateFlow<Boolean> = _makeRoomAutomatically.asStateFlow()
 
     fun isMakeRoomEnabled(profileId: Int): Boolean = synchronized(lock) {
@@ -446,6 +455,70 @@ internal class AutoDownloadStore(
         ensureLoaded() == profileId && downloadId in state.keptDownloadIds
     }
 
+    /** True when [showKey] is always kept for [profileId]. False when it is not the active profile. */
+    fun isShowKept(profileId: Int, showKey: String): Boolean = synchronized(lock) {
+        ensureLoaded() == profileId && showKey.trim() in state.keptShowKeys
+    }
+
+    /**
+     * True when nothing automatic may remove [item]: it is marked Keep, a Keep is on its way, or
+     * its whole show is always kept. Every automatic removal asks this, the same way it asks for Keep.
+     */
+    fun isProtected(profileId: Int, item: DownloadItem): Boolean = synchronized(lock) {
+        ensureLoaded() == profileId && (
+            item.id in state.keptDownloadIds ||
+                item.showKey in state.keptShowKeys ||
+                hasPendingKeep(profileId, item.id)
+            )
+    }
+
+    /**
+     * Turns "Always keep this show" on or off for [showKey]. Turning it on cancels the removals
+     * already scheduled for [showDownloadIds], the show's current downloads, and records the
+     * cancellation so a removal that is already running sees it before it touches the file.
+     * Turning it off schedules nothing again: episodes watched later are handled as usual.
+     * False when [profileId] is not the active profile or the key is blank, and nothing is written.
+     */
+    fun setShowKept(
+        profileId: Int,
+        showKey: String,
+        kept: Boolean,
+        showDownloadIds: Set<String> = emptySet(),
+    ): Boolean = WatchedRemovalGuard.change {
+        val key = showKey.trim()
+        if (key.isEmpty() || ensureLoaded() != profileId) return@change false
+        if (kept) {
+            if (showDownloadIds.isNotEmpty()) {
+                val epoch = cancelEpoch.incrementAndGet()
+                showDownloadIds.forEach { id ->
+                    val cancelKey = profileId to id
+                    cancelledRemovalEpochs.remove(cancelKey)
+                    cancelledRemovalEpochs[cancelKey] = epoch
+                }
+                trimCancelledRemovalEpochs()
+            }
+            save(
+                profileId,
+                state.copy(
+                    keptShowKeys = state.keptShowKeys + key,
+                    removals = state.removals.filterNot { it.downloadId in showDownloadIds },
+                ),
+            )
+        } else {
+            save(profileId, state.copy(keptShowKeys = state.keptShowKeys - key))
+        }
+        true
+    }
+
+    private fun trimCancelledRemovalEpochs() {
+        while (cancelledRemovalEpochs.size > MaxTrackedCancelledRemovals) {
+            val iterator = cancelledRemovalEpochs.entries.iterator()
+            if (!iterator.hasNext()) break
+            iterator.next()
+            iterator.remove()
+        }
+    }
+
     fun currentCancelEpoch(): Long = cancelEpoch.value
 
     /** Retires random picks and schedules their removal together so a failed save can be retried. */
@@ -498,6 +571,8 @@ internal class AutoDownloadStore(
         val allowed = !(
             hasPendingKeep(profileId, removal.downloadId) ||
             removal.downloadId in state.keptDownloadIds ||
+            // Only playback completion knows the show; an always-kept show schedules nothing.
+            (completedItem != null && completedItem.showKey in state.keptShowKeys) ||
             !state.allowsRemoval(removal.ruleKey)
         )
         val updated = state.copy(
@@ -623,12 +698,7 @@ internal class AutoDownloadStore(
                 cancelledRemovalEpochs.remove(key)
                 cancelledRemovalEpochs[key] = epoch
             }
-            while (cancelledRemovalEpochs.size > MaxTrackedCancelledRemovals) {
-                val iterator = cancelledRemovalEpochs.entries.iterator()
-                if (!iterator.hasNext()) break
-                iterator.next()
-                iterator.remove()
-            }
+            trimCancelledRemovalEpochs()
         }
         val nextRemovals = state.removals.filterNot { it.downloadId in downloadIds }
         val nextKeptRemovals = state.keptRemovals.filterNot { it.downloadId in downloadIds }
@@ -931,6 +1001,7 @@ internal class AutoDownloadStore(
         state = updated
         _deleteAfterWatchingMode.value = updated.deleteAfterWatchingMode
         _keptDownloadIds.value = updated.keptDownloadIds
+        _keptShowKeys.value = updated.keptShowKeys
         _rules.value = updated.rules
         _storageLimitGb.value = updated.storageLimitGb
         _totalStorageLimitGb.value = updated.totalStorageLimitGb
@@ -1017,6 +1088,7 @@ internal class AutoDownloadStore(
             declinedKeepDownloading = declinedKeepDownloading.mapNotNullTo(mutableSetOf()) { raw ->
                 raw.trim().takeIf { it.isNotEmpty() && it !in ruleKeys }
             },
+            keptShowKeys = keptShowKeys.mapNotNullTo(mutableSetOf()) { raw -> raw.trim().takeIf { it.isNotEmpty() } },
             storageLimitGb = if (storageLimitGb in storageLimitOptionsGb) storageLimitGb else DefaultStorageLimitGb,
             totalStorageLimitGb = if (totalStorageLimitGb in totalStorageLimitOptionsGb) totalStorageLimitGb else null,
             // Changing the setting or a rule drops removals immediately, including before they are due.

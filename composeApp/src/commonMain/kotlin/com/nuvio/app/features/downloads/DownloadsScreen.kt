@@ -265,6 +265,7 @@ internal fun DownloadsScreenContent(
     val scheduledRemovals by (autoDownloads?.removals ?: NoScheduledRemovals).collectAsStateWithLifecycle()
     val recentlyDeleted by (autoDownloads?.recentlyDeleted ?: NoRecentlyDeleted).collectAsStateWithLifecycle()
     val keptDownloadIds by (autoDownloads?.keptDownloadIds ?: NoKeptDownloads).collectAsStateWithLifecycle()
+    val keptShowKeys by (autoDownloads?.keptShowKeys ?: NoKeptShows).collectAsStateWithLifecycle()
     val removalByDownload = remember(scheduledRemovals) { scheduledRemovals.associateBy { it.downloadId } }
     val activeProfileId = ProfileRepository.activeProfileId
     val anyDownloading = uiState.items.any { it.status == DownloadStatus.Downloading }
@@ -328,6 +329,11 @@ internal fun DownloadsScreenContent(
     val onUndoKeep = remember(autoDownloads, activeProfileId) {
         autoDownloads?.let { controller -> { id: String -> controller.undoKeepDownload(activeProfileId, id) } }
     }
+    val onSetShowKept = remember(autoDownloads, activeProfileId) {
+        autoDownloads?.let { controller ->
+            { showKey: String, kept: Boolean -> controller.setShowKept(activeProfileId, showKey, kept) }
+        }
+    }
     val clock = remember(
         now,
         runtimeMinutes,
@@ -336,8 +342,10 @@ internal fun DownloadsScreenContent(
         holdState.reason,
         removalByDownload,
         keptDownloadIds,
+        keptShowKeys,
         onKeep,
         onUndoKeep,
+        onSetShowKept,
         searches,
         activeProfileId,
         finishEnabled,
@@ -351,8 +359,10 @@ internal fun DownloadsScreenContent(
             limitedBy = holdState.reason,
             removals = removalByDownload,
             keptDownloadIds = keptDownloadIds,
+            keptShowKeys = keptShowKeys,
             onKeep = onKeep,
             onUndoKeep = onUndoKeep,
+            onSetShowKept = onSetShowKept,
             searches = searches,
             profileId = activeProfileId,
             finishEnabled = finishEnabled,
@@ -512,6 +522,7 @@ internal fun DownloadsScreenContent(
         uiState.items,
         watchStatusOf,
         keptDownloadIds,
+        keptShowKeys,
         folderStateNow,
         nonCleanableWatchedIds,
     ) {
@@ -522,6 +533,7 @@ internal fun DownloadsScreenContent(
                 items = uiState.items,
                 watchStatusOf = watchStatusOf,
                 keptDownloadIds = keptDownloadIds,
+                keptShowKeys = keptShowKeys,
                 movingIds = folderStateNow.movingIds,
                 excludedIds = nonCleanableWatchedIds,
                 isReachable = { item ->
@@ -658,7 +670,10 @@ internal fun DownloadsScreenContent(
                     val showCleanUpWatched =
                         canCleanUpWatched && selectedShowId == null && !showingTripReady && cleanableWatched.isNotEmpty()
                     val showSelect = !showingTripReady && extras != null && uiState.completedItems.isNotEmpty() && !selecting
-                    if (showFindOnDisk || showTripReady || showCleanUpWatched || showSelect) {
+                    // The open show's own menu carries the same toggle as its row in the list.
+                    val openShowKey = if (selectedShowId != null) showGroups.firstOrNull()?.second?.firstOrNull()?.showKey else null
+                    val showKeepShow = openShowKey != null && clock.onSetShowKept != null
+                    if (showFindOnDisk || showTripReady || showCleanUpWatched || showSelect || showKeepShow) {
                         val moreActionsText = stringResource(Res.string.downloads_more_actions)
                         Box {
                             IconButton(
@@ -738,6 +753,9 @@ internal fun DownloadsScreenContent(
                                             selectedIds = emptySet()
                                         },
                                     )
+                                }
+                                if (showKeepShow && openShowKey != null) {
+                                    AlwaysKeepShowMenuItem(openShowKey, clock) { menuOpen = false }
                                 }
                             }
                         }
@@ -1180,6 +1198,10 @@ internal data class RowClock(
     val keptDownloadIds: Set<String> = emptySet(),
     val onKeep: ((String) -> Unit)? = null,
     val onUndoKeep: ((String) -> Unit)? = null,
+    /** Shows that are always kept, by [DownloadItem.showKey]. */
+    val keptShowKeys: Set<String> = emptySet(),
+    /** Turns "Always keep this show" on or off. Null where automatic removal is not available. */
+    val onSetShowKept: ((showKey: String, kept: Boolean) -> Unit)? = null,
     /** The app's own searches for another source, by title. Null where the app does not search by itself. */
     val searches: Map<String, SourceSearchProgress>? = null,
     val profileId: Int,
@@ -1547,12 +1569,13 @@ private fun LazyListScope.completedDownloadsContent(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (item.showKey in clock.keptShowKeys) ShowAlwaysKeptLabel()
                     }
                     if (extras != null && extras.selecting) {
                         Checkbox(checked = showSelected, onCheckedChange = null)
                     } else {
                         val playNext = playableNextEpisode(episodes, clock, watchStatusOf)
-                        if (playNext != null || onOpenShowPage != null || extras != null) {
+                        if (playNext != null || onOpenShowPage != null || extras != null || clock.onSetShowKept != null) {
                             val playNextDescription = stringResource(Res.string.downloads_play_next_episode_description, item.title)
                             RowMenu(description = stringResource(Res.string.downloads_row_more_description, item.title)) { close ->
                                 if (playNext != null) {
@@ -1591,6 +1614,7 @@ private fun LazyListScope.completedDownloadsContent(
                                         },
                                     )
                                 }
+                                AlwaysKeepShowMenuItem(item.showKey, clock, close)
                             }
                         }
                         Icon(
@@ -2301,6 +2325,34 @@ class DownloadEpisodeLinks(
 
 /** The test tag of the button that opens the menu of a row of the Downloads screen. */
 internal const val DownloadsRowMenuTag = "downloads-row-menu"
+internal const val DownloadsAlwaysKeepShowTag = "downloads-always-keep-show"
+internal const val DownloadsShowAlwaysKeptTag = "downloads-show-always-kept"
+
+/** The toggle for "Always keep this show" in a show's menu. Nothing where it cannot be changed. */
+@Composable
+internal fun AlwaysKeepShowMenuItem(showKey: String, clock: RowClock, close: () -> Unit) {
+    val onSetShowKept = clock.onSetShowKept ?: return
+    val kept = showKey in clock.keptShowKeys
+    MenuItem(
+        text = stringResource(if (kept) Res.string.downloads_stop_always_keep_show else Res.string.downloads_always_keep_show),
+        modifier = Modifier.testTag(DownloadsAlwaysKeepShowTag).semantics { role = Role.Button },
+        onClick = {
+            close()
+            onSetShowKept(showKey, !kept)
+        },
+    )
+}
+
+/** Says under a show that nothing automatic removes its downloads, where a single download says Kept. */
+@Composable
+internal fun ShowAlwaysKeptLabel() {
+    Text(
+        text = stringResource(Res.string.downloads_show_always_kept),
+        modifier = Modifier.testTag(DownloadsShowAlwaysKeptTag),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
 
 /** The "more" button of a row and the menu it opens. [content] is given what closes the menu. */
 @Composable

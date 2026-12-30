@@ -75,13 +75,14 @@ private fun sharesFileWithAnotherItem(
 
 /**
  * Completed watched downloads that can be cleaned up right now.
- * Never includes unwatched, mid-rewatch, Keep, playing, downloading, paused, failed,
+ * Never includes unwatched, mid-rewatch, Keep, always-kept show, playing, downloading, paused, failed,
  * placeholder, moving, shared-file, or unreachable items.
  */
 internal fun cleanableWatchedDownloads(
     items: List<DownloadItem>,
     watchStatusOf: (DownloadItem) -> DownloadWatchStatus,
     keptDownloadIds: Set<String> = emptySet(),
+    keptShowKeys: Set<String> = emptySet(),
     movingIds: Set<String> = emptySet(),
     excludedIds: Set<String> = emptySet(),
     isReachable: (DownloadItem) -> Boolean = { true },
@@ -92,6 +93,7 @@ internal fun cleanableWatchedDownloads(
         .mapNotNull { item ->
             if (item.status != DownloadStatus.Completed || item.isPlaceholder) return@mapNotNull null
             if (item.id in keptDownloadIds || item.id in movingIds || item.id in excludedIds) return@mapNotNull null
+            if (item.showKey in keptShowKeys) return@mapNotNull null
             if (!isReachable(item) || isPlaying(item)) return@mapNotNull null
             if (sharesFileWithAnotherItem(item, items, isSameFile)) return@mapNotNull null
             val status = watchStatusOf(item)
@@ -150,13 +152,12 @@ internal fun executeWatchedCleanup(
     for (downloadId in downloadIds.distinct()) {
         if (store.profileId() != profileId) break
         val candidate = downloads().firstOrNull { it.id == downloadId } ?: continue
-        if (store.isKept(profileId, downloadId) || store.hasPendingKeep(profileId, downloadId)) continue
+        if (store.isProtected(profileId, candidate)) continue
         if (isPlaying(candidate) || !isWatched(candidate)) continue
         val stillWanted = {
             store.profileId() == profileId &&
                 !isPlaying(candidate) &&
-                !store.hasPendingKeep(profileId, downloadId) &&
-                !store.isKept(profileId, downloadId) &&
+                !store.isProtected(profileId, candidate) &&
                 isWatched(candidate)
         }
         val commitUndo: (DownloadItem, TrashedWatchedFile?) -> Boolean = { item, trashed ->
