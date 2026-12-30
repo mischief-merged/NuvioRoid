@@ -262,6 +262,12 @@ internal object MetaDetailsParser {
                 imdbEpisode = video.wholeNumber("imdbEpisode"),
             )
         }
+            // Some addons list an episode twice; keep the first so "next" never repeats an episode.
+            .distinctBy { video ->
+                val season = video.season
+                val episode = video.episode
+                if (season != null && episode != null) "$season:$episode" else "id:${video.id}"
+            }
 
     private val IMDB_ID = Regex("tt\\d+")
 

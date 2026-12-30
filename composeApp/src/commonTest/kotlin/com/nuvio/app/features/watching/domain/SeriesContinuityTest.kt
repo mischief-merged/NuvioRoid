@@ -733,4 +733,26 @@ class SeriesContinuityTest {
         assertEquals(emptyList(), continueWatchingProgressEntries(records, preferFurthestEpisode = true))
         assertEquals(emptyList(), continueWatchingProgressEntries(records, preferFurthestEpisode = false))
     }
+
+    @Test
+    fun a_list_naming_episodes_twice_never_offers_the_episode_just_watched() {
+        val doubled = episodes + episodes + WatchingReleasedEpisode(
+            videoId = "ep4", seasonNumber = 1, episodeNumber = 4, title = "Episode 4", releasedDate = "2026-04-30",
+        )
+        val action = decideSeriesPrimaryAction(
+            content = show,
+            episodes = doubled,
+            progressRecords = emptyList(),
+            watchedRecords = listOf(
+                WatchingWatchedRecord(content = show, seasonNumber = 1, episodeNumber = 3, markedAtEpochMs = 100L),
+            ),
+            todayIsoDate = "2026-03-30",
+        )
+        // The next episode of the same season is offered even before it airs; never episode 3 again.
+        assertEquals(4, action?.episodeNumber)
+        assertEquals(
+            "ep2",
+            nextReleasedEpisodeAfter(show, doubled, seasonNumber = 1, episodeNumber = 1, todayIsoDate = "2026-03-30")?.videoId,
+        )
+    }
 }

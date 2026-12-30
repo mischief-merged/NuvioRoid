@@ -156,9 +156,14 @@ fun nextReleasedEpisodeAfter(
     todayIsoDate: String,
     showUnairedNextUp: Boolean = false,
 ): WatchingReleasedEpisode? {
-    val sortedEpisodes = episodes.sortedWith(
-        compareBy<WatchingReleasedEpisode>({ normalizeSeasonNumber(it.seasonNumber) }, { it.episodeNumber ?: 0 }),
-    )
+    val sortedEpisodes = episodes
+        // A list can name the same episode twice; next up is never the episode just watched again.
+        .distinctBy { episode ->
+            episode.episodeNumber?.let { normalizeSeasonNumber(episode.seasonNumber) to it } ?: episode.videoId
+        }
+        .sortedWith(
+            compareBy<WatchingReleasedEpisode>({ normalizeSeasonNumber(it.seasonNumber) }, { it.episodeNumber ?: 0 }),
+        )
     val watchedVideoId = buildPlaybackVideoId(content, seasonNumber, episodeNumber)
     var watchedIndex = sortedEpisodes.indexOfFirst { episode ->
         buildPlaybackVideoId(content, episode.seasonNumber, episode.episodeNumber, episode.videoId) == watchedVideoId
