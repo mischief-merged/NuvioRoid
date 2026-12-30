@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Changed
 
+- Download rows show one action each (Pause, Resume, Download now, Play) and short status words: Ready, Downloading, Checking, Queued, Waiting with its reason, Paused, Needs attention, Removing soon (#248) ([#249](https://github.com/mischief-merged/NuvioRoid/pull/249)).
 - The season download control on show pages is an icon next to More actions; it names the selected season, shows auto-download, progress and completion, and opens the same menu (#244) ([#245](https://github.com/mischief-merged/NuvioRoid/pull/245)).
 
 ### Fixed
