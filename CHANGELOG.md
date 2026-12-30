@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Changed
+
+- The season download control on show pages is an icon next to More actions; it names the selected season, shows auto-download, progress and completion, and opens the same menu (#244) ([#245](https://github.com/mischief-merged/NuvioRoid/pull/245)).
+
 ### Fixed
 
 - Continue Watching, the show page and episode links no longer offer the episode you just watched when the show's episode list names it twice (#242) ([#243](https://github.com/mischief-merged/NuvioRoid/pull/243)).
