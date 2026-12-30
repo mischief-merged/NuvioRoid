@@ -65,6 +65,8 @@ internal fun DownloadStorageSummary(
     onChangeTotalStorageLimit: ((profileId: Int, limitGb: Int?) -> Unit)? = null,
     /** Whether the line with what is used and free is in the card. False where [DownloadStorageLine] already says it. */
     showHeadline: Boolean = true,
+    /** Why make room could not move anything on its last pass over a limit; null when there is nothing to explain. */
+    makeRoomBlocked: MakeRoomBlockedReason? = null,
 ) {
     if (
         !showHeadline && !storageLimitsShown(
@@ -158,6 +160,13 @@ internal fun DownloadStorageSummary(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            if (makeRoomBlocked != null) {
+                Text(
+                    text = makeRoomBlockedLine(makeRoomBlocked),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             if (state.inUse.size > 1) {
                 TextButton(modifier = Modifier.nuvioFocusBorder(ButtonDefaults.textShape), onClick = { expanded = !expanded }) {

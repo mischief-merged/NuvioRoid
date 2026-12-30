@@ -29,6 +29,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.downloads_auto_recent_heading
 import nuvio.composeapp.generated.resources.downloads_recent_made_room_today
 import nuvio.composeapp.generated.resources.downloads_undo_deleted_description
+import nuvio.composeapp.generated.resources.settings_make_room_confirm_turn_on
 import nuvio.composeapp.generated.resources.settings_make_room_description
 import nuvio.composeapp.generated.resources.settings_make_room_title
 import nuvio.composeapp.generated.resources.settings_make_room_unavailable_description
@@ -393,6 +394,80 @@ class MakeRoomAutomaticallyTest {
         assertEquals("m-old", entry.downloadId)
         assertEquals(DeletedDownloadReason.MadeRoom, entry.reason)
         assertTrue(entry.canUndo)
+    }
+
+    @Test
+    fun a_pass_moves_exactly_what_the_preview_plan_listed_and_nothing_more() {
+        val profile = ProfileRepository.activeProfileId
+        val store = AutoDownloadStore(MemoryAutoDownloadPayloads(), nowEpochMs = { now }) { profile }
+
+        val files = listOf(
+            movieOnDisk("m-a", "A", 400L),
+            movieOnDisk("m-b", "B", 300L),
+            movieOnDisk("m-c", "C", 500L),
+            movieOnDisk("m-d", "D", 200L),
+            movieOnDisk("m-unwatched", "Unwatched", 900L),
+        )
+        // 2,300 used against 1,500: 800 over. Oldest watched first: m-c (500), then m-a (400) is enough.
+        totalLimitBytes = 1_500L
+        backend.payload = DownloadsCodec.encode(files.map { it.second }, null, 1L)
+        DownloadsRepository.clearLocalState()
+        DownloadsRepository.ensureLoaded()
+
+        val watchedDaysAgo = mapOf("m-a" to 20L, "m-b" to 5L, "m-c" to 40L, "m-d" to 1L)
+        val runner = makeRoomRunner(
+            store = store,
+            watchStatusOf = { item ->
+                val days = watchedDaysAgo[item.id]
+                DownloadWatchStatus(isWatched = days != null, watchedAtEpochMs = days?.let { now - it * dayMs })
+            },
+        )
+
+        // The preview works while make room is still off and moves nothing.
+        val plan = runner.plan(profile)
+        assertEquals(listOf("m-c", "m-a"), plan.candidates.map { it.item.id })
+        assertEquals(800L, plan.bytesNeeded)
+        assertEquals(1_400L, plan.bytesFreeable)
+        assertEquals(900L, plan.bytesToFree)
+        assertTrue(files.all { it.first.exists() })
+
+        assertTrue(store.setMakeRoomAutomatically(profile, true))
+        assertEquals(plan.candidates.size, runner.runOnce(profile))
+        val gone = files.filterNot { it.first.exists() }.map { it.second.id }.toSet()
+        assertEquals(plan.candidates.map { it.item.id }.toSet(), gone)
+        assertEquals(null, runner.blocked.value)
+    }
+
+    @Test
+    fun a_pass_over_the_limit_with_nothing_watched_says_why_and_clears_once_it_can_move_something() {
+        val profile = ProfileRepository.activeProfileId
+        val store = AutoDownloadStore(MemoryAutoDownloadPayloads(), nowEpochMs = { now }) { profile }
+        assertTrue(store.setMakeRoomAutomatically(profile, true))
+
+        val (unwatchedFile, unwatched) = movieOnDisk("m-unwatched", "Unwatched", 800L)
+        val (watchedFile, watched) = movieOnDisk("m-watched", "Watched", 400L)
+        totalLimitBytes = 1_000L
+        backend.payload = DownloadsCodec.encode(listOf(unwatched, watched), null, 1L)
+        DownloadsRepository.clearLocalState()
+        DownloadsRepository.ensureLoaded()
+
+        var watchedIds = emptySet<String>()
+        val runner = makeRoomRunner(
+            store = store,
+            watchStatusOf = { item ->
+                DownloadWatchStatus(isWatched = item.id in watchedIds, watchedAtEpochMs = now - dayMs)
+            },
+        )
+
+        assertEquals(0, runner.runOnce(profile))
+        assertEquals(MakeRoomBlocked(profile, MakeRoomBlockedReason.NothingWatched), runner.blocked.value)
+        assertEquals(MakeRoomBlockedReason.NothingWatched, runner.plan(profile).blockedReason)
+
+        watchedIds = setOf("m-watched")
+        assertEquals(1, runner.runOnce(profile))
+        assertFalse(watchedFile.exists())
+        assertTrue(unwatchedFile.exists())
+        assertEquals(null, runner.blocked.value)
     }
 
     @Test
@@ -963,6 +1038,8 @@ class MakeRoomAutomaticallyUiTest {
         compose.onNode(isToggleable()).assertIsOff()
 
         compose.onNodeWithText(text(Res.string.settings_make_room_title)).performClick()
+        // Turning on asks first; only "Turn on" in the question turns it on.
+        compose.onNodeWithText(text(Res.string.settings_make_room_confirm_turn_on)).performClick()
         assertEquals(listOf(5 to true), toggled)
         compose.onNode(isToggleable()).assertIsOn()
 

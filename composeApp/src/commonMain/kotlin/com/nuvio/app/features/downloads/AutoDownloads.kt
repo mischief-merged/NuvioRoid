@@ -77,6 +77,7 @@ internal val NoKeptDownloads = kotlinx.coroutines.flow.MutableStateFlow<Set<Stri
 internal val NoKeptShows = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
 private val NoTotalStorageLimit = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
 private val NoMakeRoomAutomatically = kotlinx.coroutines.flow.MutableStateFlow(false)
+internal val NoMakeRoomBlocked = kotlinx.coroutines.flow.MutableStateFlow<MakeRoomBlocked?>(null)
 
 private val NoDeletedEpisodes = kotlinx.coroutines.flow.MutableStateFlow(emptyList<AutoDownloadDeleted>())
 private val NoDeclinedKeepDownloading = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
@@ -100,6 +101,12 @@ internal interface AutoDownloadController {
     fun setDeleteAfterWatchingMode(profileId: Int, mode: DeleteAfterWatchingMode) = Unit
     fun setTotalStorageLimit(profileId: Int, limitGb: Int?) = Unit
     fun setMakeRoomAutomatically(profileId: Int, enabled: Boolean) = Unit
+
+    /** What turning on make room would move to the Trash right now. Moves nothing. */
+    suspend fun previewMakeRoom(profileId: Int): MakeRoomPlan = MakeRoomPlan.Nothing
+
+    /** Set when make room last ran over a limit and could move nothing, with the reason. */
+    val makeRoomBlocked: StateFlow<MakeRoomBlocked?> get() = NoMakeRoomBlocked
     fun undoKeepDownload(profileId: Int, downloadId: String) = Unit
 
     /** Shows whose downloads are never removed automatically, by show key ([DownloadItem.showKey]). */
@@ -273,6 +280,13 @@ internal object AutoDownloads : AutoDownloadController {
         }
     }
     override val makeRoomAutomatically get() = store.makeRoomAutomatically
+    override val makeRoomBlocked: StateFlow<MakeRoomBlocked?> get() = makeRoom.blocked
+
+    override suspend fun previewMakeRoom(profileId: Int): MakeRoomPlan {
+        if (!isAvailable) return MakeRoomPlan.Nothing
+        // Looks up files on disk, so keep it off the interface thread.
+        return withContext(Dispatchers.Default) { makeRoom.plan(profileId) }
+    }
 
     override val rules: StateFlow<List<AutoDownloadRule>> get() = store.rules
     override val declinedKeepDownloading: StateFlow<Set<String>> get() = store.declinedKeepDownloading
@@ -462,7 +476,9 @@ internal object AutoDownloads : AutoDownloadController {
             val saved = runCatching { store.setMakeRoomAutomatically(profileId, enabled) }.getOrDefault(false)
             if (!saved) {
                 NuvioToastController.show(getString(Res.string.downloads_delete_setting_save_failed))
-            } else if (enabled) {
+            } else if (!enabled) {
+                makeRoom.clearBlocked()
+            } else {
                 val moved = runCatching { makeRoom.runIfNeeded(profileId) }.getOrDefault(0)
                 if (moved > 0) checkSafely()
             }

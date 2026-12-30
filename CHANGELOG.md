@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Added
 
+- Turning on Make room automatically first shows which watched downloads it would move to the Trash, or why nothing can be removed, and the storage summary says when it is blocked (#250) ([#251](https://github.com/mischief-merged/NuvioRoid/pull/251)).
 - "Always keep this show" in the Downloads show menus and the show page's download menu protects a whole show from every automatic removal (#246) ([#247](https://github.com/mischief-merged/NuvioRoid/pull/247)).
 
 ### Changed

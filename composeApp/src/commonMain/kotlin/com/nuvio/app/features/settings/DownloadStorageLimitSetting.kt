@@ -14,8 +14,12 @@ import com.nuvio.app.features.details.components.DownloadChoiceDialog
 import com.nuvio.app.features.downloads.AutoDownloadController
 import com.nuvio.app.features.downloads.AutoDownloadStore
 import com.nuvio.app.features.downloads.AutoDownloads
+import com.nuvio.app.features.downloads.DownloadsClock
+import com.nuvio.app.features.downloads.MakeRoomPlan
+import com.nuvio.app.features.downloads.MakeRoomPreviewDialog
 import com.nuvio.app.features.downloads.autoDownloadStorageLimitLabel
 import com.nuvio.app.features.profiles.ProfileRepository
+import kotlinx.coroutines.CancellationException
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
@@ -104,12 +108,17 @@ internal fun MakeRoomAutomaticallySetting(
     isTablet: Boolean,
     controller: AutoDownloadController = AutoDownloads,
     profileId: Int = ProfileRepository.activeProfileId,
+    nowEpochMs: () -> Long = { DownloadsClock.nowEpochMs() },
 ) {
     LaunchedEffect(profileId) {
         if (controller === AutoDownloads) AutoDownloads.onProfileChanged()
     }
     val enabled by controller.makeRoomAutomatically.collectAsStateWithLifecycle()
     val supported = controller.usesUndoableSystemTrash
+    // The profile the turn-on question was asked for, so a profile change while it is open does not
+    // turn it on for the new one. Null when no question is open.
+    var askingProfileId by remember(profileId) { mutableStateOf<Int?>(null) }
+    var plan by remember(profileId) { mutableStateOf<MakeRoomPlan?>(null) }
     SettingsSwitchRow(
         title = stringResource(Res.string.settings_make_room_title),
         description = stringResource(
@@ -122,10 +131,37 @@ internal fun MakeRoomAutomaticallySetting(
         checked = enabled && supported,
         enabled = supported,
         isTablet = isTablet,
-        onCheckedChange = {
-            if (supported) {
-                controller.setMakeRoomAutomatically(profileId, it)
+        onCheckedChange = { on ->
+            if (!supported) return@SettingsSwitchRow
+            if (on) {
+                // Show what it would move first; only "Turn on" in the question turns it on.
+                plan = null
+                askingProfileId = profileId
+            } else {
+                controller.setMakeRoomAutomatically(profileId, false)
             }
         },
     )
+    val asking = askingProfileId
+    if (asking != null) {
+        LaunchedEffect(asking) {
+            plan = try {
+                controller.previewMakeRoom(asking)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A failed check still lets the user decide; it just cannot list anything.
+                MakeRoomPlan.Nothing
+            }
+        }
+        MakeRoomPreviewDialog(
+            plan = plan,
+            nowEpochMs = nowEpochMs(),
+            onTurnOn = {
+                controller.setMakeRoomAutomatically(asking, true)
+                askingProfileId = null
+            },
+            onDismiss = { askingProfileId = null },
+        )
+    }
 }
