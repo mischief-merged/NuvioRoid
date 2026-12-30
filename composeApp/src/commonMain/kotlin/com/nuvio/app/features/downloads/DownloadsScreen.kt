@@ -284,6 +284,8 @@ internal fun DownloadsScreenContent(
     val folderState by folders.state.collectAsStateWithLifecycle()
     val storageLimitGb by (autoDownloads?.storageLimitGb ?: NoStorageLimit).collectAsStateWithLifecycle()
     val totalStorageLimitGb by (autoDownloads?.totalStorageLimitGb ?: NoStorageLimit).collectAsStateWithLifecycle()
+    val makeRoomOn by (autoDownloads?.makeRoomAutomatically ?: NoMakeRoomOn).collectAsStateWithLifecycle()
+    val makeRoomBlocked by (autoDownloads?.makeRoomBlocked ?: NoMakeRoomBlocked).collectAsStateWithLifecycle()
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var moveRequest by remember { mutableStateOf<MoveRequest?>(null) }
@@ -939,6 +941,10 @@ internal fun DownloadsScreenContent(
                                     { profile, limit -> controller.setTotalStorageLimit(profile, limit) }
                                 },
                                 showHeadline = false,
+                                // Only for this profile and while make room is on; an older answer may be stale.
+                                makeRoomBlocked = makeRoomBlocked
+                                    ?.takeIf { makeRoomOn && it.profileId == activeProfileId }
+                                    ?.reason,
                             )
                         }
                     }
@@ -1122,6 +1128,7 @@ internal fun DownloadsScreenContent(
 private const val StatusRefreshMs = 5_000L
 
 private val NoStorageLimit = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
+private val NoMakeRoomOn = kotlinx.coroutines.flow.MutableStateFlow(false)
 
 private val NoScheduledRemovals = kotlinx.coroutines.flow.MutableStateFlow(emptyList<AutoDownloadRemoval>())
 
