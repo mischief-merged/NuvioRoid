@@ -31,4 +31,8 @@ internal actual object DownloadsTrash {
     actual fun isSameFile(firstFileUri: String, secondFileUri: String): Boolean = firstFileUri == secondFileUri
 
     actual fun purgeHeldFiles(nowEpochMs: Long): Int = 0
+
+    actual fun emptyOldTrash(nowEpochMs: Long): Int = 0
+
+    actual fun emptyOldTrashedEntry(trashed: TrashedWatchedFile, atEpochMs: Long, nowEpochMs: Long): Boolean = false
 }

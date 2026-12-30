@@ -295,6 +295,7 @@ internal object AutoDownloads : AutoDownloadController {
                     deleteAfterWatching.runDue(profile)
                     if (store.isMakeRoomEnabled(profile)) makeRoom.runIfNeeded(profile)
                     DownloadsTrash.purgeHeldFiles(DownloadsClock.nowEpochMs())
+                    emptyOldTrash(profile)
                 }
                 delay(PollIntervalMs)
             }
@@ -733,6 +734,22 @@ internal object AutoDownloads : AutoDownloadController {
             val snapshot = synchronized(actionJobsLock) { activeActionJobs.toList() }
             if (snapshot.isEmpty()) return
             snapshot.forEach { it.join() }
+        }
+    }
+
+    /**
+     * Empties what the app put in the Trash longer ago than Settings allows (Off by default), and
+     * takes Undo off Recently deleted entries whose file has left the Trash.
+     */
+    private fun emptyOldTrash(profileId: Int) {
+        val now = DownloadsClock.nowEpochMs()
+        DownloadsTrash.emptyOldTrash(now)
+        if (store.profileId() != profileId) return
+        store.recentlyDeleted.value.filter { it.canUndo }.forEach { entry ->
+            val trashed = entry.trashed ?: return@forEach
+            if (DownloadsTrash.emptyOldTrashedEntry(trashed, entry.atEpochMs, now)) {
+                store.clearDeletedUndo(profileId, entry)
+            }
         }
     }
 

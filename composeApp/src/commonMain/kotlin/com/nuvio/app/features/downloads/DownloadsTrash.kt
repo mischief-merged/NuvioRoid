@@ -90,6 +90,15 @@ internal expect object DownloadsTrash {
      * Returns how many were moved.
      */
     fun purgeHeldFiles(nowEpochMs: Long): Int
+
+    /** Permanently deletes what the app moved to the Trash longer ago than Settings allows. Off by default. */
+    fun emptyOldTrash(nowEpochMs: Long): Int
+
+    /**
+     * For a Recently deleted entry: true when its file has left the Trash or was just emptied for
+     * being older than Settings allows, so its Undo can no longer work. Always false while Off.
+     */
+    fun emptyOldTrashedEntry(trashed: TrashedWatchedFile, atEpochMs: Long, nowEpochMs: Long): Boolean
 }
 
 internal const val HeldFileDays = 7
