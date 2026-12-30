@@ -83,9 +83,9 @@ class TrashLedgerTest {
 
     @Test fun a_drive_trash_counts_as_a_trash_folder() {
         assertTrue(TrashLedgerCore.isInsideTrash(Path.of("/Volumes/Drive/.Trashes/501/episode.mkv")))
-        assertTrue(TrashLedgerCore.isInsideTrash(Path.of("/Users/someone/.Trash/episode.mkv")))
-        assertFalse(TrashLedgerCore.isInsideTrash(Path.of("/Users/someone/.Trash")))
-        assertFalse(TrashLedgerCore.isInsideTrash(Path.of("/Users/someone/Movies/episode.mkv")))
+        assertTrue(TrashLedgerCore.isInsideTrash(Path.of("/tmp/home/.Trash/episode.mkv")))
+        assertFalse(TrashLedgerCore.isInsideTrash(Path.of("/tmp/home/.Trash")))
+        assertFalse(TrashLedgerCore.isInsideTrash(Path.of("/tmp/home/Movies/episode.mkv")))
     }
 
     @Test fun the_setting_and_records_survive_a_restart() {
