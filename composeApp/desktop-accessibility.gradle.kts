@@ -79,8 +79,24 @@ abstract class DesktopAccessibilityActions : TransformAction<TransformParameters
                 val count = name == "getAccessibleActionCount" && descriptor == "()I"
                 val contains = name == "contains" && descriptor == "(Ljava/awt/Point;)Z"
                 val role = name == "computeAccessibleRole" && descriptor == "()Ljavax/accessibility/AccessibleRole;"
-                if (!action && !description && !count && !contains && !role) return original
+                val hitTest = name == "getAccessibleAt" && descriptor == "(Ljava/awt/Point;)Ljavax/accessibility/Accessible;"
+                if (!action && !description && !count && !contains && !role && !hitTest) return original
                 patchedMethods++
+                if (hitTest) {
+                    // Replace the body: overlapping siblings are asked topmost first (AccessibleHitTest.at).
+                    original.visitCode()
+                    original.visitVarInsn(Opcodes.ALOAD, 0)
+                    original.visitFieldInsn(Opcodes.GETFIELD, target, "this\$0", "Landroidx/compose/ui/platform/a11y/ComposeAccessible;")
+                    original.visitVarInsn(Opcodes.ALOAD, 1)
+                    original.visitMethodInsn(
+                        Opcodes.INVOKESTATIC, "com/nuvio/app/core/accessibility/AccessibleHitTest",
+                        "at", "(Ljavax/accessibility/Accessible;Ljava/awt/Point;)Ljavax/accessibility/Accessible;", false,
+                    )
+                    original.visitInsn(Opcodes.ARETURN)
+                    original.visitMaxs(0, 0)
+                    original.visitEnd()
+                    return object : MethodVisitor(Opcodes.ASM9) {}
+                }
                 return object : MethodVisitor(Opcodes.ASM9, original) {
                     override fun visitCode() {
                         super.visitCode()
@@ -143,6 +159,19 @@ abstract class DesktopAccessibilityActions : TransformAction<TransformParameters
                             visitInsn(Opcodes.IRETURN)
                             visitLabel(claim)
                             visitFrame(Opcodes.F_SAME, 0, null, 0, null)
+                            // A plain background or layout box does not answer for points either.
+                            val decorative = Label()
+                            visitVarInsn(Opcodes.ALOAD, 0)
+                            visitFieldInsn(Opcodes.GETFIELD, target, "this\$0", "Landroidx/compose/ui/platform/a11y/ComposeAccessible;")
+                            visitMethodInsn(
+                                Opcodes.INVOKESTATIC, "com/nuvio/app/core/accessibility/AccessibleHitTest",
+                                "claimsPoints", "(Ljavax/accessibility/Accessible;)Z", false,
+                            )
+                            visitJumpInsn(Opcodes.IFNE, decorative)
+                            visitInsn(Opcodes.ICONST_0)
+                            visitInsn(Opcodes.IRETURN)
+                            visitLabel(decorative)
+                            visitFrame(Opcodes.F_SAME, 0, null, 0, null)
                             return
                         }
                         if (count) {
@@ -199,7 +228,7 @@ abstract class DesktopAccessibilityActions : TransformAction<TransformParameters
             }
         }
         reader.accept(visitor, 0)
-        check(patchedMethods == 5) { "Desktop accessibility action methods have changed" }
+        check(patchedMethods == 6) { "Desktop accessibility action methods have changed" }
         return writer.toByteArray()
     }
 }
