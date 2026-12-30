@@ -12,11 +12,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.PopupPositionProvider
+import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.focus.onFocusChanged
@@ -48,28 +60,30 @@ internal actual fun Modifier.nuvioTooltip(label: String, spatialFocus: Boolean, 
         var focused by remember { mutableStateOf(false) }
         val anchor = remember { TooltipAnchorNode() }
         val requested = hovered || ((focused || spatialFocus) && KeyboardFocus.armed)
-        var available by remember { mutableStateOf(false) }
-        // Layers can change without composition or layout. Check only while a tooltip is requested;
-        // publish Boolean changes here so fading an ancestor never invalidates its composition.
-        LaunchedEffect(requested) {
-            available = false
-            if (requested) while (isActive) {
-                available = anchor.available()
-                withContext(Dispatchers.Default) { delay(16) }
-            }
-        }
-        if (requested && available) {
-            Popup(
-                alignment = Alignment.BottomCenter,
-                offset = IntOffset(0, 28),
-                properties = PopupProperties(focusable = false),
-            ) {
-                Box(Modifier.background(MaterialTheme.colorScheme.inverseSurface, RoundedCornerShape(6.dp)).padding(8.dp)) {
-                    Text(label, color = MaterialTheme.colorScheme.inverseOnSurface, style = MaterialTheme.typography.labelMedium)
+        val host = LocalTooltipHost.current
+        val owner = remember { Any() }
+        // The label is drawn by the window's tooltip layer, under this control. Emitting a popup
+        // here would add a child to the parent layout, shifting its siblings and centring the
+        // label on the parent instead of the control.
+        // Without a window layer (some tests), the label is drawn in place under the control.
+        val inline = remember { TooltipHostState() }
+        val target = host ?: inline
+        LaunchedEffect(requested, label, target) {
+            if (requested) {
+                val host = target
+                try {
+                    while (isActive) {
+                        val bounds = anchor.boundsInWindow()
+                        if (bounds != null) host.show(owner, label, bounds) else host.hide(owner)
+                        withContext(Dispatchers.Default) { delay(16) }
+                    }
+                } finally {
+                    host.hide(owner)
                 }
             }
         }
-        this.then(TooltipAnchorElement(anchor)).onFocusChanged { focused = it.hasFocus }
+        if (host == null) inline.Layer()
+        this.then(TooltipAnchorElement(anchor)).onGloballyPositioned { anchor.coordinates = it }.onFocusChanged { focused = it.hasFocus }
             .hoverable(interaction)
             .then(if (accessibilityName) Modifier.semantics { contentDescription = label } else Modifier)
     }
@@ -82,6 +96,15 @@ private data class TooltipAnchorElement(val anchor: TooltipAnchorNode) : Modifie
 }
 
 private class TooltipAnchorNode : Modifier.Node() {
+    /** Updated on each layout pass without causing composition. */
+    var coordinates: LayoutCoordinates? = null
+
+    /** Where the control is in the window, or null while it may not show a label. */
+    fun boundsInWindow(): Rect? {
+        if (!available()) return null
+        return coordinates?.takeIf { it.isAttached }?.boundsInWindow()
+    }
+
     // The pinned UI version has no public API for reading a control's semantics and layer opacity.
     // Keep this bridge here, including inner layers and ancestors regardless of modifier order.
     fun available(): Boolean {
@@ -95,5 +118,62 @@ private class TooltipAnchorNode : Modifier.Node() {
             layout = layout.parent ?: break
         }
         return true
+    }
+}
+
+private data class TooltipRequest(val owner: Any, val label: String, val bounds: Rect)
+
+/** One tooltip at a time for a window, drawn above everything and placed under its control. */
+internal class TooltipHostState {
+    private var request by mutableStateOf<TooltipRequest?>(null)
+
+    fun show(owner: Any, label: String, bounds: Rect) {
+        val next = TooltipRequest(owner, label, bounds)
+        if (request != next) request = next
+    }
+
+    fun hide(owner: Any) {
+        if (request?.owner === owner) request = null
+    }
+
+    @Composable
+    fun Layer() {
+        val current = request ?: return
+        val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+        Popup(
+            popupPositionProvider = object : PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: IntRect,
+                    windowSize: IntSize,
+                    layoutDirection: LayoutDirection,
+                    popupContentSize: IntSize,
+                ): IntOffset {
+                    val bounds = current.bounds
+                    val x = (bounds.center.x - popupContentSize.width / 2f).roundToInt()
+                        .coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+                    val below = bounds.bottom.roundToInt() + gap
+                    val y = if (below + popupContentSize.height <= windowSize.height) below
+                        else (bounds.top.roundToInt() - gap - popupContentSize.height).coerceAtLeast(0)
+                    return IntOffset(x, y)
+                }
+            },
+            properties = PopupProperties(focusable = false),
+        ) {
+            Box(Modifier.background(MaterialTheme.colorScheme.inverseSurface, RoundedCornerShape(6.dp)).padding(8.dp)) {
+                Text(current.label, color = MaterialTheme.colorScheme.inverseOnSurface, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+internal val LocalTooltipHost = staticCompositionLocalOf<TooltipHostState?> { null }
+
+/** Gives [content] a tooltip layer; place once at the root of a window. */
+@Composable
+internal fun ProvideTooltipHost(content: @Composable () -> Unit) {
+    val host = remember { TooltipHostState() }
+    CompositionLocalProvider(LocalTooltipHost provides host) {
+        content()
+        host.Layer()
     }
 }

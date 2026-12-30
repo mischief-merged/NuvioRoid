@@ -3878,6 +3878,13 @@
     <string name="updates_install_folder_not_writable">The app does not have permission to update in %1$s. Move it to a writable Applications folder and try again.</string>
     <string name="updates_install_recovery_needed">The update stopped after the apps were exchanged, and the previous app could not be put back. Your previous app is safe at %1$s. Keep it there until you can restore it.</string>
     <string name="download_notification_setting">Download notifications</string>
+    <string name="downloads_trash_retention_title">Empty old downloads from the Trash</string>
+    <string name="downloads_trash_retention_description">Downloads NuvioRoid moves to the Trash stay there so you can undo. Choose when NuvioRoid deletes them for good.</string>
+    <string name="downloads_trash_retention_footer">Only files NuvioRoid put in the Trash itself are deleted, and only once they have been there this long. Undo is not possible after that.</string>
+    <string name="downloads_trash_retention_off">Never</string>
+    <string name="downloads_trash_retention_7">After 7 days</string>
+    <string name="downloads_trash_retention_30">After 30 days</string>
+    <string name="downloads_trash_retention_90">After 90 days</string>
     <string name="download_notification_description">Show a notification when downloads are held or a season finishes.</string>
     <string name="download_notification_permission_blocked">Notifications are blocked in macOS. You can allow them in System Settings.</string>
     <string name="download_notification_unavailable">Notifications need the installed app.</string>
