@@ -57,7 +57,7 @@ class UserFacingWordingTest {
         Res.string.downloads_error_frames_still,
         Res.string.downloads_error_private_address,
         Res.string.settings_preferences_section_storage,
-        Res.string.downloads_button_auto_on,
+        Res.string.downloads_season_icon_auto_on_suffix,
         Res.string.downloads_choices_saved_note,
         Res.string.downloads_season_max_bitrate,
         Res.string.downloads_season_max_bitrate_description,

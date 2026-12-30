@@ -140,6 +140,8 @@ fun DetailSeriesContent(
     onEpisodeClick: ((MetaVideo) -> Unit)? = null,
     onEpisodeLongPress: ((MetaVideo) -> Unit)? = null,
     onSeasonLongPress: ((Int) -> Unit)? = null,
+    /** Shared with the hero so its download button follows the strip. Null keeps the choice here. */
+    seasonSelection: SeasonSelection? = null,
 ) {
     val hasVideos = meta.videos.isNotEmpty()
     if (meta.type != "series" && !hasVideos) return
@@ -193,13 +195,9 @@ fun DetailSeriesContent(
 
     val seasons = groupedEpisodes.keys.sortedBy(::seasonSortKey)
     val focusedSeason = focusedEpisode?.let { normalizeSeasonNumber(it.season) }
-    val defaultSeason = (focusedSeason ?: preferredSeasonNumber)
-        ?.takeIf { it in groupedEpisodes }
-        ?: seasons.first()
-    var selectedSeasonOverride by rememberSaveable(meta.id) { mutableStateOf<Int?>(null) }
-    val currentSeason = selectedSeasonOverride
-        ?.takeIf { it in groupedEpisodes }
-        ?: defaultSeason
+    val localSelection = rememberSeasonSelection(meta.id)
+    val selection = seasonSelection ?: localSelection
+    val currentSeason = selection.resolve(seasons, focusedSeason ?: preferredSeasonNumber) ?: seasons.first()
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val sizing = seriesContentSizing(maxWidth.value)
@@ -215,10 +213,10 @@ fun DetailSeriesContent(
                 currentSeason = currentSeason,
                 sizing = sizing,
                 horizontalScrollPadding = horizontalScrollPadding,
-                onSelect = { selectedSeasonOverride = it },
+                onSelect = selection::select,
                 onLongPress = onSeasonLongPress,
             )
-            SeasonDownloadButton(meta = meta, seasonNumber = currentSeason)
+            SeasonNewEpisodesHint(meta = meta)
 
             AnimatedContent(
                 targetState = currentSeason,
@@ -349,7 +347,7 @@ internal fun DetailSeriesListHeader(
                     },
                 )
             }
-            SeasonDownloadButton(meta = meta, seasonNumber = currentSeason)
+            SeasonNewEpisodesHint(meta = meta)
         }
     }
 }

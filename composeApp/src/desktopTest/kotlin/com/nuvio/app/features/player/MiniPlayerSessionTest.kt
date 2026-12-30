@@ -25,6 +25,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -128,6 +129,7 @@ import nuvio.composeapp.generated.resources.details_actions_menu_label
 import nuvio.composeapp.generated.resources.downloads_season_button
 import nuvio.composeapp.generated.resources.downloads_season_dialog_title
 import nuvio.composeapp.generated.resources.downloads_season_start
+import nuvio.composeapp.generated.resources.downloads_season_icon_name
 import nuvio.composeapp.generated.resources.episodes_season
 import nuvio.composeapp.generated.resources.hero_add_to_library
 import nuvio.composeapp.generated.resources.hero_remove_from_library
@@ -1104,7 +1106,7 @@ class MiniPlayerSessionTest {
         compose.onNodeWithContentDescription(text(Res.string.hero_remove_from_library)).assertIsDisplayed()
 
         val seasonLabel = text(Res.string.episodes_season, 1)
-        compose.onNodeWithText(text(Res.string.downloads_season_start)).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_season_icon_name, seasonLabel)).performClick()
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_dialog_title, seasonLabel)).performClick()
         compose.onNode(hasText(text(Res.string.downloads_season_button)) and hasAnyAncestor(isDialog())).performClick()
         compose.runOnIdle { testDispatcher.scheduler.runCurrent() }
@@ -1437,8 +1439,10 @@ class MiniPlayerSessionTest {
             waitForStep("library-saved") { LibraryRepository.isSaved(appBrowsedSeriesId, "series") }
 
             val seasonLabel = text(Res.string.episodes_season, 1)
-            compose.onNode(verticalListMatcher).performScrollToNode(hasText(text(Res.string.downloads_season_start)))
-            compose.onAllNodes(hasText(text(Res.string.downloads_season_start)) and hasClickAction()).onFirst().performClick()
+            // The season download button sits in the hero, right of "More actions".
+            val seasonDownloadName = text(Res.string.downloads_season_icon_name, seasonLabel)
+            compose.onNode(verticalListMatcher).performScrollToNode(hasContentDescription(seasonDownloadName))
+            compose.onAllNodes(hasContentDescription(seasonDownloadName) and hasClickAction()).onFirst().performClick()
             compose.waitForIdle()
             compose.onNodeWithContentDescription(text(Res.string.downloads_season_dialog_title, seasonLabel)).performClick()
             compose.waitForIdle()
