@@ -258,6 +258,10 @@ object DownloadsRepository {
     private var resumingWaitingStorage = false
     private var resumingWaitingDirty = false
 
+    // Downloads the user chose to start now on a row that waited for a network rule (Travel mode, a hotspot,
+    // Low Data Mode). Not saved: the choice lasts until the user pauses it or the app quits. Guarded by stateLock.
+    private val startedPastConnectionRules = mutableSetOf<String>()
+
     // Whether downloads wait because the connection is limited. Always the app's in the app.
     internal var connectionHold: ConnectionHold = LimitedConnections.hold
         set(value) {
@@ -432,6 +436,7 @@ object DownloadsRepository {
         hasLoaded = false
         resumingWaitingStorage = false
         resumingWaitingDirty = false
+        startedPastConnectionRules.clear()
         catalogLoadingThread = null
         loadedProfileId = null
         catalogGeneration += 1L
@@ -1151,6 +1156,8 @@ object DownloadsRepository {
 
     private fun pauseDownloadLocked(downloadId: String) {
         val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+        // A pause by the user ends a "Download now": resuming later follows the network rules again.
+        startedPastConnectionRules -= downloadId
         // One that waits for a better connection, free space, or storage limit becomes paused by the user: it stays paused when that ends.
         if (item.status == DownloadStatus.Paused && (item.pausedByConnection || item.pausedByFreeSpace || item.autoDownloadStop != null)) {
             mutateItem(downloadId) {
@@ -1188,6 +1195,43 @@ object DownloadsRepository {
                 .filter { it.status == DownloadStatus.Downloading }
                 .map { it.id }
                 .forEach(::pauseDownloadLocked)
+        }
+    }
+
+    /** Pauses exactly [downloadIds] that are running, and nothing else. */
+    fun pauseDownloads(downloadIds: Collection<String>) {
+        ensureLoaded()
+        synchronized(stateLock) {
+            val running = _uiState.value.items.filter { it.status == DownloadStatus.Downloading }.mapTo(mutableSetOf()) { it.id }
+            downloadIds.filter { it in running }.forEach(::pauseDownloadLocked)
+        }
+    }
+
+    /** Resumes exactly [downloadIds] that the user paused, and nothing else: never one that waits for a rule. */
+    fun resumeDownloads(downloadIds: Collection<String>) {
+        ensureLoaded()
+        synchronized(stateLock) {
+            val wanted = downloadIds.toSet()
+            _uiState.value.items
+                .filter { it.id in wanted && it.isPausedByUser() }
+                .map { it.id }
+                .forEach(::resumeDownloadLocked)
+        }
+    }
+
+    /**
+     * Starts one download now that waits for a rule the user can set aside: a network rule (Travel mode, a
+     * hotspot, Low Data Mode, a slow or blocking network) or the storage limit of its auto-download rule. Only
+     * this download goes; the others keep waiting. The check that runs after the Mac wakes still holds it.
+     */
+    fun downloadNow(downloadId: String) {
+        ensureLoaded()
+        synchronized(stateLock) {
+            val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+            if (item.status != DownloadStatus.Paused || item.pausedByFolder || item.pausedByFreeSpace) return
+            if (!item.pausedByConnection && item.autoDownloadStop != AutoDownloadStop.StorageLimit) return
+            if (item.pausedByConnection) startedPastConnectionRules += downloadId
+            resumeDownloadLocked(downloadId)
         }
     }
 
@@ -2083,8 +2127,11 @@ object DownloadsRepository {
     }
 
     /** Why this download waits for the connection now: some reasons hold automatic downloads only. */
-    private fun DownloadItem.connectionHoldReason(): LimitedConnectionReason? =
-        connectionHold.holdReasonFor(automatic = autoDownloadRuleKey != null || surprisePick)
+    private fun DownloadItem.connectionHoldReason(): LimitedConnectionReason? {
+        val reason = connectionHold.holdReasonFor(automatic = autoDownloadRuleKey != null || surprisePick)
+        // "Download now" sets the network rules aside for this download, but not the check after a wake.
+        return reason.takeIf { it == LimitedConnectionReason.CheckingNetwork || id !in startedPastConnectionRules }
+    }
 
     private fun DownloadItem.waitingForConnection(): DownloadItem =
         if (status != DownloadStatus.Downloading) {

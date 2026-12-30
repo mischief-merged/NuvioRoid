@@ -96,7 +96,7 @@ class DownloadsPlaceholderScreenTest {
     fun a_marked_row_says_plainly_why_it_is_not_the_video() {
         show(stored("a", marked))
 
-        compose.onNodeWithText(reason).assertIsDisplayed()
+        compose.onNodeWithText("Needs attention · $reason").assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_placeholder_next_step)).assertIsDisplayed()
     }
 
@@ -105,7 +105,7 @@ class DownloadsPlaceholderScreenTest {
         val expected = text(Res.string.downloads_status_problem_reason, reason)
         show(stored("a", marked))
 
-        compose.onNodeWithText(reason)
+        compose.onNodeWithText("Needs attention · $reason")
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
             .assert(

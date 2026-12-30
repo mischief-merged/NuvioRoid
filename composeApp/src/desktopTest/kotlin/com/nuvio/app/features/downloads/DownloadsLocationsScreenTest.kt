@@ -93,8 +93,9 @@ class DownloadsLocationsScreenTest {
         compose.showLibraryAsList()
         waitForText(text(Res.string.downloads_location_banner_title))
 
-        compose.onNodeWithText(text(Res.string.downloads_status_drive_not_connected)).assertExists()
-        compose.onNodeWithContentDescription(text(Res.string.downloads_play_description, "Film one")).assertIsNotEnabled()
+        compose.onNodeWithText("Waiting · drive not connected").assertExists()
+        // Nothing to press until the drive is back: the status line says what is missing.
+        compose.onNodeWithContentDescription(text(Res.string.downloads_play_description, "Film one")).assertDoesNotExist()
         // The other item is untouched, and nothing was removed or failed.
         compose.onAllNodesWithText(text(Res.string.downloads_status_failed)).assertCountEquals(0)
         assertEquals(2, DownloadsRepository.uiState.value.items.size)
@@ -109,12 +110,12 @@ class DownloadsLocationsScreenTest {
         world.unplug("Archive")
         show(onDrive)
         compose.showLibraryAsList()
-        waitForText(text(Res.string.downloads_status_drive_not_connected))
+        waitForText("Waiting · drive not connected")
 
         world.replug("Archive")
         folders.refresh()
 
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(text(Res.string.downloads_status_drive_not_connected)).fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Waiting · drive not connected").fetchSemanticsNodes().isEmpty() }
         compose.onAllNodesWithText(text(Res.string.downloads_location_banner_title)).assertCountEquals(0)
     }
 
@@ -144,7 +145,7 @@ class DownloadsLocationsScreenTest {
         val waiting = movieItem("w", locationId = drive.id).copy(status = DownloadStatus.Paused, pausedByFolder = true, localFileUri = null)
         world.unplug("Archive")
         show(waiting)
-        waitForText(text(Res.string.downloads_status_waiting_drive, "0 B"))
+        waitForText("Waiting · drive not connected · 0 B")
 
         compose.onNodeWithContentDescription(text(Res.string.downloads_choose_location_description, "Film w")).performClick()
         waitForText(text(Res.string.downloads_move_destination_title))

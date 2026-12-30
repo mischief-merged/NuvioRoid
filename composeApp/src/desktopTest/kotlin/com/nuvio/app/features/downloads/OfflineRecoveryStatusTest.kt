@@ -255,7 +255,7 @@ class OfflineRecoveryStatusTest {
             autoDownloadRuleKey = "series|tt-pantheon",
         )
         compose.waitForIdle()
-        compose.onNodeWithText("Waiting for the internet", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Waiting · for internet", substring = true).assertIsDisplayed()
 
         // Bytes arrive while NetworkStatusRepository still reports NoInternet.
         backend.onProgress?.invoke(125_000_000L, 1_400_000_000L)
@@ -266,9 +266,9 @@ class OfflineRecoveryStatusTest {
         compose.waitForIdle()
 
         assertEquals(NetworkCondition.NoInternet, NetworkStatusRepository.uiState.value.condition)
-        compose.onNodeWithText("Downloading •", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Downloading ·", substring = true).assertIsDisplayed()
         assertTrue(
-            compose.onAllNodesWithText("Waiting for the internet", substring = true).fetchSemanticsNodes().isEmpty(),
+            compose.onAllNodesWithText("Waiting · for internet", substring = true).fetchSemanticsNodes().isEmpty(),
             "A row actively receiving bytes must not say Waiting for the internet",
         )
 
@@ -276,7 +276,7 @@ class OfflineRecoveryStatusTest {
         compose.onNodeWithText(tripReadyMenuItem()).performClick()
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Pantheon S01E02"))
         assertTrue(
-            compose.onAllNodesWithText("Waiting for the internet", substring = true).fetchSemanticsNodes().isEmpty(),
+            compose.onAllNodesWithText("Waiting · for internet", substring = true).fetchSemanticsNodes().isEmpty(),
             "Trip ready transfer row receiving bytes must not say Waiting for the internet",
         )
     }
@@ -382,7 +382,7 @@ class OfflineRecoveryStatusTest {
         )
         assertTrue(firstAttemptFailed.await(3, TimeUnit.SECONDS))
         compose.waitForIdle()
-        compose.onNodeWithText("Waiting for the internet", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Waiting · for internet", substring = true).assertIsDisplayed()
 
         // Packet block clears without any OS/foreground event; real transfer resumes and probes succeed.
         // Note: retryBaseMs is 10s here, so recovery within 2s proves traffic-triggered recovery works too.
@@ -392,10 +392,10 @@ class OfflineRecoveryStatusTest {
 
         compose.waitUntil(timeoutMillis = 3_000L) {
             tempPart.exists() && tempPart.length() > 0L &&
-                compose.onAllNodesWithText("Downloading •", substring = true).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText("Downloading ·", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("Downloading •", substring = true).assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText("Waiting for the internet", substring = true).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Downloading ·", substring = true).assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("Waiting · for internet", substring = true).fetchSemanticsNodes().isEmpty())
         runBlocking {
             assertTrue(
                 awaitCondition(timeoutMs = 2_000L) { NetworkStatusRepository.uiState.value.hasInternet },
@@ -449,7 +449,7 @@ class OfflineRecoveryStatusTest {
         // Downloader reports initial existing partial length (0 new bytes read) while truly offline.
         backend.onProgress?.invoke(125_000_000L, 1_400_000_000L)
         compose.waitForIdle()
-        compose.onNodeWithText("Waiting for the internet", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Waiting · for internet", substring = true).assertIsDisplayed()
     }
 
     @Test

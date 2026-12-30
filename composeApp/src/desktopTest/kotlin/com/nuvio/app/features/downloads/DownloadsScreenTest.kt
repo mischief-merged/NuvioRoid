@@ -480,14 +480,14 @@ class DownloadsScreenTest {
             stored("a", "Downloading", extra = ""","downloadedBytes":10,"totalBytes":100""", updatedAt = 1),
         )
 
-        compose.onNodeWithText(text(DownloadPhase.Reconnecting.message, "10 B / 100 B")).assertIsDisplayed()
+        compose.onNodeWithText("Downloading · trying again · 10 of 100 B").assertIsDisplayed()
     }
 
     @Test
     fun a_download_with_all_its_bytes_says_it_is_checking_the_file() {
         show(stored("a", "Downloading", extra = ""","downloadedBytes":100,"totalBytes":100""", updatedAt = 1))
 
-        compose.onNodeWithText(text(DownloadPhase.CheckingFile.message)).assertIsDisplayed()
+        compose.onNodeWithText("Checking").assertIsDisplayed()
     }
 
     @Test
@@ -499,8 +499,9 @@ class DownloadsScreenTest {
             ),
         )
 
+        // It waits for a rule, so it is not "Paused", and it offers to download now.
         compose.onNodeWithText(
-            text(Res.string.downloads_status_auto) + " • " + text(DownloadPhase.PausedStorageLimit.message, "10 B / 100 B"),
+            text(Res.string.downloads_status_auto) + " · Waiting · auto-download storage limit reached · 10 of 100 B",
         ).assertIsDisplayed()
     }
 
@@ -515,7 +516,7 @@ class DownloadsScreenTest {
         compose.showLibraryAsList()
 
         compose.onNodeWithText(
-            text(DownloadResult.VerifiedBySource.message) + " • " + text(Res.string.downloads_result_picture_ok),
+            text(DownloadResult.VerifiedBySource.short) + " • " + text(Res.string.downloads_result_picture_ok),
         ).assertIsDisplayed()
     }
 
@@ -550,14 +551,14 @@ class DownloadsScreenTest {
         show(stored("m", "Completed", title = "Film", season = null, episode = null, extra = ""","localFileUri":"file:/m.mkv","downloadedBytes":100,"totalBytes":100"""))
         compose.showLibraryAsList()
 
-        compose.onNodeWithText(text(DownloadResult.CouldNotCompare.message)).assertIsDisplayed()
+        compose.onNodeWithText(text(DownloadResult.CouldNotCompare.short)).assertIsDisplayed()
     }
 
     @Test
     fun a_file_that_failed_its_check_says_why_and_that_another_source_will_be_tried() {
         show(failedRow("a", "BadFile", "The downloaded video is blank"))
 
-        compose.onNodeWithText(text(Res.string.downloads_status_failed_reason, "The downloaded video is blank")).assertIsDisplayed()
+        compose.onNodeWithText("Needs attention · The downloaded video is blank").assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_source_search_waiting)).assertIsDisplayed()
         // The app looks for another source by itself first: no choice is asked of the user yet.
         compose.onNodeWithText(text(Res.string.downloads_pick_source_myself)).assertDoesNotExist()
@@ -603,7 +604,7 @@ class DownloadsScreenTest {
     fun a_lost_connection_offers_a_plain_retry_and_another_source() {
         show(failedRow("a", "Other", "Connection lost"))
 
-        compose.onNodeWithText(text(Res.string.downloads_status_failed_reason, "Connection lost")).assertIsDisplayed()
+        compose.onNodeWithText("Needs attention · Connection lost").assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_failed_next_other)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.action_retry)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_choose_another_source)).assertIsDisplayed()
@@ -613,7 +614,7 @@ class DownloadsScreenTest {
     fun a_full_disk_says_not_enough_space_and_not_the_system_message() {
         show(failedRow("a", "NotEnoughSpace", "No space left on device"))
 
-        compose.onNodeWithText(text(Res.string.downloads_status_failed_reason, text(Res.string.downloads_error_not_enough_space))).assertIsDisplayed()
+        compose.onNodeWithText("Needs attention · " + text(Res.string.downloads_error_not_enough_space)).assertIsDisplayed()
         compose.onNodeWithText("No space left on device", substring = true).assertDoesNotExist()
         compose.onNodeWithText(text(Res.string.downloads_failed_next_not_enough_space)).assertIsDisplayed()
     }
@@ -868,9 +869,9 @@ class DownloadsScreenTest {
         )
         showShowWith(controller, completedEpisode("a"), completedEpisode("b", episode = 4))
 
-        compose.onNodeWithText(text(Res.plurals.downloads_row_deletes_in_hours, 20)).assertIsDisplayed()
+        compose.onNodeWithText("Removing soon · in 20 h", substring = true).assertIsDisplayed()
         // Only the episode with a scheduled deletion has the countdown.
-        compose.onAllNodesWithText(text(Res.plurals.downloads_row_deletes_in_hours, 20)).assertCountEquals(1)
+        compose.onAllNodesWithText("Removing soon", substring = true).assertCountEquals(1)
         // Keep is in the menu of the row of that episode.
         compose.onNodeWithContentDescription(keepDescription()).assertDoesNotExist()
         openRowMenu("Pantheon S02E03")
@@ -891,14 +892,14 @@ class DownloadsScreenTest {
         controller.removals.value = listOf(AutoDownloadRemoval("a", "series|tt1", dueAtEpochMs = DownloadsClock.nowEpochMs() + 10 * 60_000L))
         showShowWith(controller, completedEpisode("a"))
 
-        compose.onNodeWithText(text(Res.string.downloads_row_deletes_soon)).assertIsDisplayed()
+        compose.onNodeWithText("Removing soon · within the hour", substring = true).assertIsDisplayed()
     }
 
     @Test
     fun an_episode_with_nothing_scheduled_can_be_kept_and_keep_can_be_undone() {
         showShowWith(SchedulingController(), completedEpisode("a"))
 
-        compose.onNodeWithText(text(Res.string.downloads_row_deletes_soon)).assertDoesNotExist()
+        compose.onNodeWithText("Removing soon", substring = true).assertDoesNotExist()
         openRowMenu("Pantheon S02E03")
         compose.onNodeWithContentDescription(keepDescription()).assert(isButton()).performClick()
         compose.onNodeWithText(text(Res.string.downloads_kept)).assertIsDisplayed()
@@ -917,11 +918,11 @@ class DownloadsScreenTest {
         controller.removals.value = listOf(AutoDownloadRemoval("movie", null, DownloadsClock.nowEpochMs() + 10 * 60_000L))
         showShowWith(controller, stored("movie", "Completed", season = null, episode = null), showId = null)
         compose.showLibraryAsList()
-        compose.onNodeWithText(text(Res.string.downloads_row_deletes_soon)).assertIsDisplayed()
+        compose.onNodeWithText("Removing soon · within the hour", substring = true).assertIsDisplayed()
         openRowMenu("Pantheon")
         compose.onNodeWithContentDescription(text(Res.string.downloads_keep_description, "Pantheon")).assert(isButton()).performClick()
         compose.onNodeWithText(text(Res.string.downloads_kept)).assertIsDisplayed()
-        compose.onNodeWithText(text(Res.string.downloads_row_deletes_soon)).assertDoesNotExist()
+        compose.onNodeWithText("Removing soon", substring = true).assertDoesNotExist()
         openRowMenu("Pantheon")
         compose.onNodeWithText(text(Res.string.downloads_undo_keep)).assert(isButton()).performClick()
         compose.onNodeWithText(text(Res.string.downloads_kept)).assertDoesNotExist()
@@ -965,7 +966,7 @@ class DownloadsScreenTest {
         showPayload()
 
         compose.onNodeWithText(text(Res.string.downloads_store_problem_earlier_copy)).assertIsDisplayed()
-        compose.onNodeWithText(text(DownloadPhase.Paused.message, "5 B")).assertIsDisplayed()
+        compose.onNodeWithText("Paused · 5 B").assertIsDisplayed()
     }
 
     @Test
@@ -1091,7 +1092,7 @@ class DownloadsScreenTest {
     fun a_row_that_cannot_be_played_is_one_item_with_its_title_and_status_together_and_no_button_role() {
         show(stored("p", "Paused", extra = ""","downloadedBytes":5"""))
 
-        compose.onNode(hasText("Pantheon", substring = true) and hasText(text(DownloadPhase.Paused.message, "5 B")))
+        compose.onNode(hasText("Pantheon", substring = true) and hasText("Paused · 5 B"))
             .assertIsDisplayed()
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Role))
     }
@@ -1145,12 +1146,12 @@ class DownloadsScreenTest {
     fun bytes_arriving_change_what_is_shown_but_not_what_is_announced() {
         show(stored("d", "Downloading", extra = ""","downloadedBytes":5,"totalBytes":100"""))
         val announced = text(Res.string.downloads_announce_row, "Pantheon S02E03", text(Res.string.downloads_announce_downloading))
-        compose.onNodeWithText(text(DownloadPhase.Downloading.message, "5 B / 100 B")).assertIsDisplayed()
+        compose.onNodeWithText("Downloading · 5 of 100 B", substring = true).assertIsDisplayed()
 
         listOf(10L, 20L, 40L, 80L).forEach { bytes -> backend.progress.getValue("d")(bytes, 100L) }
         compose.waitForIdle()
 
-        compose.onNodeWithText(text(DownloadPhase.Downloading.message, "80 B / 100 B")).assertIsDisplayed()
+        compose.onNodeWithText("Downloading · 80 of 100 B", substring = true).assertIsDisplayed()
         compose.onNodeWithContentDescription(announced, useUnmergedTree = true).assertIsDisplayed()
     }
 
