@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,6 +13,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.ui.unit.Dp
+import com.nuvio.app.core.ui.backdropControlColor
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioTooltip
+import com.nuvio.app.features.downloads.DownloadStatus
+import com.nuvio.app.features.downloads.SeasonBatchEpisode
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -88,27 +99,31 @@ import com.nuvio.app.features.downloads.showHasDownloads
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
- * "Download" control for the season header. Desktop only. It opens a menu with two actions.
+ * Round "Download" control for the hero action row of a series. Desktop only. It opens a menu with
+ * two actions.
  *
- * "Download season" uses the default profile or opens the profile chooser, then adds every
+ * "Download Season N" uses the default profile or opens the profile chooser, then adds every
  * released episode of the season to the normal downloads queue.
  * On a show that is still airing, and that has no automatic-download rule and has not already said
  * no, that same step offers to keep downloading new episodes. "Auto-download" opens the show's rule.
  *
- * The control always opens the menu and itself shows what is going on: for a show with an
- * automatic-download rule its label and its state description say that the rule is on, and while
- * the season is being added they show how far it is. The menu's first entry is then
- * "Stop (n/total)", and "Auto-download" stays within reach.
+ * The icon shows the season's state: a ring while the season is being added, a check once every
+ * released episode is downloaded, and a small badge while the show has an automatic-download rule.
+ * Its accessible name stays the same; the state description and the tooltip carry the state.
  */
 internal val LocalSeasonDownloadStarter = staticCompositionLocalOf<(SeasonBatchRequest) -> SeasonBatchStart> {
     SeasonBatchDownloads::start
 }
+
+/** The size of the hero row's round buttons on desktop. */
+internal val SeasonDownloadButtonSize = 56.dp
 
 @Composable
 internal fun SeasonDownloadButton(
     meta: MetaDetails,
     seasonNumber: Int,
     modifier: Modifier = Modifier,
+    size: Dp = SeasonDownloadButtonSize,
     profileId: Int = ProfileRepository.activeProfileId,
     startBatch: (SeasonBatchRequest) -> SeasonBatchStart = LocalSeasonDownloadStarter.current,
     running: StateFlow<Map<String, SeasonBatchProgress>> = SeasonBatchDownloads.running,
@@ -117,39 +132,31 @@ internal fun SeasonDownloadButton(
     /** The show's downloads. Null reads the app's download list. */
     showDownloads: StateFlow<List<DownloadItem>>? = null,
 ) {
-    if (!isDesktop || !AppFeaturePolicy.downloadsEnabled || meta.type != "series") return
+    if (!seasonDownloadOffered(meta)) return
 
     val tokens = MaterialTheme.nuvio
+    val colorScheme = MaterialTheme.colorScheme
     val runningBatches by running.collectAsState()
     val progress = runningBatches[seasonBatchKey(meta.id, seasonNumber)]
     // The open dialog. It keeps the profile it was opened for, so a profile switch while it is open
     // neither replaces what is being edited nor saves it for the other profile.
     var openChoices by remember { mutableStateOf<SeasonDownloadChoices?>(null) }
-    val seasonLabel = if (seasonNumber <= 0) {
-        stringResource(Res.string.episodes_specials)
-    } else {
-        stringResource(Res.string.episodes_season, seasonNumber)
-    }
+    val seasonLabel = seasonDownloadLabel(seasonNumber)
     val dialogTitle = stringResource(Res.string.downloads_season_dialog_title, seasonLabel)
     val autoDownloadRules by autoDownloads.rules.collectAsState()
     val ruleKey = autoDownloadRuleKey(meta.type, meta.id)
     val autoDownloadRule = autoDownloadRules.firstOrNull { it.key == ruleKey }
     val declinedKeepDownloading by autoDownloads.declinedKeepDownloading.collectAsState()
-    val emptyDownloads = remember { MutableStateFlow(emptyList<DownloadItem>()) }
-    val providedSnapshot by (showDownloads ?: emptyDownloads).collectAsState()
-    val repositorySnapshot by DownloadsRepository.uiState.collectAsState()
-    val downloadItems = if (showDownloads != null) providedSnapshot else repositorySnapshot.items
-    val stillAiring = meta.isStillAiring()
+    val downloadItems = showDownloadItems(showDownloads)
     val offerKeepDownloading = shouldOfferKeepDownloading(
-        stillAiring = stillAiring,
+        stillAiring = meta.isStillAiring(),
         hasRule = autoDownloadRule != null,
         declined = ruleKey in declinedKeepDownloading,
     )
-    val showNewEpisodesHint = shouldShowNewEpisodesHint(
-        stillAiring = stillAiring,
-        hasDownloads = showHasDownloads(downloadItems, meta.id),
-        hasRule = autoDownloadRule != null,
-    )
+    val today = CurrentDateProvider.todayIsoDate()
+    val releasedEpisodes = remember(meta, seasonNumber, today) { meta.seasonBatchEpisodes(seasonNumber, today) }
+    val noneReleased = releasedEpisodes.isEmpty()
+    val allDownloaded = seasonFullyDownloaded(downloadItems, meta.id, releasedEpisodes)
     var keepNewEpisodes by remember { mutableStateOf(false) }
     val autoDownloadLabel = stringResource(
         if (autoDownloadRule != null) Res.string.downloads_auto_button_on else Res.string.downloads_auto_button,
@@ -157,19 +164,26 @@ internal fun SeasonDownloadButton(
     val autoDownloadState = stringResource(
         if (autoDownloadRule != null) Res.string.downloads_auto_button_on else Res.string.downloads_auto_button_off,
     )
-    val idleLabel = stringResource(
-        if (autoDownloadRule != null) Res.string.downloads_button_auto_on else Res.string.downloads_season_start,
-    )
-    // The control always opens the menu, so the rule stays within reach while a season is being
-    // added. Its label and state then show how far the season is, and the menu's first entry stops.
-    val buttonLabel = progress
-        ?.let { stringResource(Res.string.downloads_button_running, idleLabel, it.finished, it.total) }
-        ?: idleLabel
-    val buttonState = progress
-        ?.let { stringResource(Res.string.downloads_button_state_running, autoDownloadState, it.finished, it.total) }
-        ?: autoDownloadState
-    val stopLabel = progress?.let { stringResource(Res.string.downloads_season_stop, it.finished, it.total) }
-    val seasonActionLabel = stopLabel ?: stringResource(Res.string.downloads_season_button)
+    // The name stays the same in every state, so assistive technology keeps finding the control.
+    val buttonName = stringResource(Res.string.downloads_season_icon_name, seasonLabel)
+    val buttonState = when {
+        progress != null -> stringResource(Res.string.downloads_season_icon_state_adding, autoDownloadState, progress.finished, progress.total)
+        allDownloaded -> stringResource(Res.string.downloads_season_icon_state_all_downloaded, autoDownloadState)
+        else -> autoDownloadState
+    }
+    val baseTooltip = when {
+        progress != null -> stringResource(Res.string.downloads_season_icon_adding, seasonLabel, progress.finished, progress.total)
+        noneReleased -> stringResource(Res.string.downloads_season_icon_none_released, seasonLabel)
+        allDownloaded -> stringResource(Res.string.downloads_season_icon_all_downloaded, seasonLabel)
+        else -> buttonName
+    }
+    val tooltip = if (autoDownloadRule != null) {
+        stringResource(Res.string.downloads_season_icon_auto_on_suffix, baseTooltip)
+    } else {
+        baseTooltip
+    }
+    val stopLabel = progress?.let { stringResource(Res.string.downloads_season_menu_stop, seasonLabel, it.finished, it.total) }
+    val seasonActionLabel = stopLabel ?: stringResource(Res.string.downloads_season_menu_download, seasonLabel)
     var menuOpen by remember { mutableStateOf(false) }
     // The profile the automatic-download dialog was opened for, while it is open.
     var autoDownloadDialogProfileId by remember { mutableStateOf<Int?>(null) }
@@ -220,85 +234,116 @@ internal fun SeasonDownloadButton(
     val choiceScope = rememberCoroutineScope()
     var loadingChoices by remember { mutableStateOf(false) }
 
-    Column(modifier = modifier) {
-        Box {
-            TextButton(
-                modifier = Modifier.semantics {
-                    contentDescription = buttonLabel
-                    stateDescription = buttonState
-                },
-                onClick = { menuOpen = true },
-                contentPadding = PaddingValues(horizontal = NuvioTokens.Space.s12, vertical = NuvioTokens.Space.s6),
+    Box(modifier = modifier) {
+        // Drawn like the hero's "More actions" button so the two read as one group.
+        Surface(
+            modifier = Modifier.size(size),
+            shape = CircleShape,
+            color = if (menuOpen) {
+                colorScheme.onBackground
+            } else {
+                backdropControlColor(colorScheme.surfaceVariant.copy(alpha = 0.82f))
+            },
+            contentColor = if (menuOpen) colorScheme.background else colorScheme.onSurface,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .nuvioFocusBorder(CircleShape)
+                    .nuvioTooltip(tooltip)
+                    .clickable(role = Role.Button) { menuOpen = true }
+                    .semantics {
+                        contentDescription = buttonName
+                        stateDescription = buttonState
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(tokens.icons.sm),
+                if (progress != null) {
+                    val fraction = if (progress.total > 0) {
+                        (progress.finished.toFloat() / progress.total).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    CircularProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxSize().padding(NuvioTokens.Space.s2),
+                        color = tokens.colors.accent,
+                        strokeWidth = 3.dp,
+                        trackColor = colorScheme.onSurface.copy(alpha = 0.16f),
                     )
-                    Text(text = buttonLabel, style = MaterialTheme.typography.labelLarge)
                 }
-            }
-            Menu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                MenuItem(
-                    text = seasonActionLabel,
-                    modifier = Modifier.semantics {
-                        role = Role.Button
-                        contentDescription = stopLabel ?: dialogTitle
-                    },
-                    onClick = {
-                        menuOpen = false
-                        if (progress != null) {
-                            cancelBatch(meta.id, seasonNumber)
-                        } else {
-                            keepNewEpisodes = false
-                            if (!loadingChoices) {
-                                loadingChoices = true
-                                choiceScope.launch {
-                                    try {
-                                        val choices = withContext(DownloadProfilesRepository.dispatcher) {
-                                            SeasonDownloadChoices(profileId, kind = DownloadKind.Shows)
-                                        }
-                                        if (choices.settings.askEachTime || offerKeepDownloading) openChoices = choices
-                                        else startDownload(choices.settings.defaultProfile(DownloadKind.Shows).choices)
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        NuvioToastController.show(loadErrorText)
-                                    } finally {
-                                        loadingChoices = false
-                                    }
-                                }
-                            }
-                        }
-                    },
-                )
-                MenuItem(
-                    text = autoDownloadLabel,
-                    modifier = Modifier.semantics {
-                        role = Role.Button
-                        contentDescription = autoDownloadLabel
-                    },
-                    onClick = {
-                        menuOpen = false
-                        autoDownloadDialogProfileId = profileId
-                    },
+                Icon(
+                    imageVector = if (allDownloaded && progress == null) Icons.Rounded.Check else Icons.Rounded.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }
-        if (showNewEpisodesHint) {
-            NewEpisodesNotAutomatic(onTurnOn = {
-                autoDownloads.saveMix(
-                    profileId = profileId,
-                    meta = meta,
-                    mix = KeepDownloadingLatestReleased,
-                    deleteAfterWatching = false,
-                    shuffle = false,
+        if (autoDownloadRule != null) {
+            // Sits over any state so the rule is visible while a season is added or after it is done.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(tokens.colors.accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Autorenew,
+                    contentDescription = null,
+                    tint = tokens.colors.onAccent,
+                    modifier = Modifier.size(14.dp),
                 )
-            })
+            }
+        }
+        Menu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            MenuItem(
+                text = seasonActionLabel,
+                // With nothing released there is nothing to add, but stopping a run stays possible.
+                enabled = progress != null || !noneReleased,
+                modifier = Modifier.semantics {
+                    role = Role.Button
+                    contentDescription = seasonActionLabel
+                },
+                onClick = {
+                    menuOpen = false
+                    if (progress != null) {
+                        cancelBatch(meta.id, seasonNumber)
+                    } else {
+                        keepNewEpisodes = false
+                        if (!loadingChoices) {
+                            loadingChoices = true
+                            choiceScope.launch {
+                                try {
+                                    val choices = withContext(DownloadProfilesRepository.dispatcher) {
+                                        SeasonDownloadChoices(profileId, kind = DownloadKind.Shows)
+                                    }
+                                    if (choices.settings.askEachTime || offerKeepDownloading) openChoices = choices
+                                    else startDownload(choices.settings.defaultProfile(DownloadKind.Shows).choices)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    NuvioToastController.show(loadErrorText)
+                                } finally {
+                                    loadingChoices = false
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+            MenuItem(
+                text = autoDownloadLabel,
+                modifier = Modifier.semantics {
+                    role = Role.Button
+                    contentDescription = autoDownloadLabel
+                },
+                onClick = {
+                    menuOpen = false
+                    autoDownloadDialogProfileId = profileId
+                },
+            )
         }
     }
 
@@ -341,6 +386,96 @@ internal fun SeasonDownloadButton(
     }
 }
 
+/**
+ * The line under the Seasons strip for a show that has downloads but no rule, so new episodes can
+ * be turned on without another season download. It stays with the strip because the hero row has
+ * no room for a sentence.
+ */
+@Composable
+internal fun SeasonNewEpisodesHint(
+    meta: MetaDetails,
+    modifier: Modifier = Modifier,
+    profileId: Int = ProfileRepository.activeProfileId,
+    autoDownloads: AutoDownloadController = AutoDownloads,
+    /** The show's downloads. Null reads the app's download list. */
+    showDownloads: StateFlow<List<DownloadItem>>? = null,
+) {
+    if (!seasonDownloadOffered(meta)) return
+    val autoDownloadRules by autoDownloads.rules.collectAsState()
+    val ruleKey = autoDownloadRuleKey(meta.type, meta.id)
+    val hasRule = autoDownloadRules.any { it.key == ruleKey }
+    val downloadItems = showDownloadItems(showDownloads)
+    val show = shouldShowNewEpisodesHint(
+        stillAiring = meta.isStillAiring(),
+        hasDownloads = showHasDownloads(downloadItems, meta.id),
+        hasRule = hasRule,
+    )
+    if (!show) return
+    NewEpisodesNotAutomatic(
+        modifier = modifier,
+        onTurnOn = {
+            autoDownloads.saveMix(
+                profileId = profileId,
+                meta = meta,
+                mix = KeepDownloadingLatestReleased,
+                deleteAfterWatching = false,
+                shuffle = false,
+            )
+        },
+    )
+}
+
+/** The hero's download button for [seasonNumber], or null where season downloads are not offered. */
+internal fun seasonDownloadAction(meta: MetaDetails, seasonNumber: Int?): (@Composable (Dp) -> Unit)? {
+    if (seasonNumber == null || !seasonDownloadOffered(meta)) return null
+    return { size -> SeasonDownloadButton(meta = meta, seasonNumber = seasonNumber, size = size) }
+}
+
+/** Season downloads are offered for series on desktop while downloads are turned on. */
+internal fun seasonDownloadOffered(meta: MetaDetails): Boolean =
+    isDesktop && AppFeaturePolicy.downloadsEnabled && meta.type == "series"
+
+/** "Season N", or "Specials" for season 0. */
+@Composable
+internal fun seasonDownloadLabel(seasonNumber: Int): String =
+    if (seasonNumber <= 0) {
+        stringResource(Res.string.episodes_specials)
+    } else {
+        stringResource(Res.string.episodes_season, seasonNumber)
+    }
+
+/** The given list, or the app's download list when none is given. */
+@Composable
+private fun showDownloadItems(showDownloads: StateFlow<List<DownloadItem>>?): List<DownloadItem> {
+    val emptyDownloads = remember { MutableStateFlow(emptyList<DownloadItem>()) }
+    val providedSnapshot by (showDownloads ?: emptyDownloads).collectAsState()
+    val repositorySnapshot by DownloadsRepository.uiState.collectAsState()
+    return if (showDownloads != null) providedSnapshot else repositorySnapshot.items
+}
+
+/**
+ * True when the season has released episodes and each of them has a finished download. A queued,
+ * paused or failed download does not count, so the check only appears once the files are there.
+ */
+internal fun seasonFullyDownloaded(
+    items: List<DownloadItem>,
+    parentMetaId: String,
+    released: List<SeasonBatchEpisode>,
+): Boolean {
+    if (released.isEmpty()) return false
+    val parent = parentMetaId.trim()
+    if (parent.isEmpty()) return false
+    val finished = items.asSequence()
+        .filter { it.status == DownloadStatus.Completed && it.parentMetaId.trim() == parent }
+        .mapNotNull { item ->
+            val season = item.seasonNumber ?: return@mapNotNull null
+            val episode = item.episodeNumber ?: return@mapNotNull null
+            season to episode
+        }
+        .toSet()
+    return released.all { (it.seasonNumber to it.episodeNumber) in finished }
+}
+
 /** The offer on the season-download step. Off unless the user turns it on. */
 @Composable
 private fun KeepDownloadingNewEpisodesOption(selected: Boolean, onClick: () -> Unit) {
@@ -358,13 +493,12 @@ private fun KeepDownloadingNewEpisodesOption(selected: Boolean, onClick: () -> U
     )
 }
 
-/** Shown on a show that has downloads and no rule, so new episodes can be turned on without another season download. */
 @Composable
-private fun NewEpisodesNotAutomatic(onTurnOn: () -> Unit) {
+private fun NewEpisodesNotAutomatic(onTurnOn: () -> Unit, modifier: Modifier = Modifier) {
     val tokens = MaterialTheme.nuvio
     val turnOn = stringResource(Res.string.downloads_auto_turn_on)
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

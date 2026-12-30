@@ -56,6 +56,7 @@ import nuvio.composeapp.generated.resources.downloads_season_quality_any
 import nuvio.composeapp.generated.resources.downloads_season_button
 import nuvio.composeapp.generated.resources.downloads_season_start
 import nuvio.composeapp.generated.resources.episodes_season
+import nuvio.composeapp.generated.resources.downloads_season_icon_name
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
 import org.junit.After
@@ -221,7 +222,7 @@ class SeasonDownloadDialogTest {
         DownloadProfilesRepository.setDefault(profile, "tv", DownloadKind.Shows)
         DownloadProfilesRepository.setAsk(profile, false)
         showButton()
-        compose.onNodeWithText(text(Res.string.downloads_season_start)).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_season_icon_name, text(Res.string.episodes_season, 1))).performClick()
         val season = text(Res.string.episodes_season, 1)
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_dialog_title, season)).performClick()
         compose.waitUntil { requests.isNotEmpty() }
@@ -247,13 +248,13 @@ class SeasonDownloadDialogTest {
 
     private fun openDialog(advanced: Boolean = true) {
         val season = text(Res.string.episodes_season, 1)
-        compose.onNodeWithText(text(Res.string.downloads_season_start)).performClick()
+        compose.onNodeWithContentDescription(text(Res.string.downloads_season_icon_name, text(Res.string.episodes_season, 1))).performClick()
         compose.onNodeWithContentDescription(text(Res.string.downloads_season_dialog_title, season)).performClick()
         compose.waitUntil { compose.onAllNodes(hasText(text(Res.string.download_profile_advanced))).fetchSemanticsNodes().isNotEmpty() }
         if (advanced) compose.onNodeWithText(text(Res.string.download_profile_advanced)).performClick()
     }
 
-    /** The dialog's "Download season" button. The menu entry that opens the dialog has the same label. */
+    /** The dialog's "Download season" button. */
     private fun confirmButton() =
         compose.onNode(hasText(text(Res.string.downloads_season_button)) and hasAnyAncestor(isDialog()))
 

@@ -91,6 +91,8 @@ fun DetailActionButtons(
     isTablet: Boolean = false,
     onPlayClick: () -> Unit = {},
     onPlayLongClick: (() -> Unit)? = null,
+    /** A round button drawn right of "More actions", given the row's button size. */
+    trailingAction: (@Composable (size: Dp) -> Unit)? = null,
 ) {
     val playPainter = appIconPainter(AppIconResource.PlayerPlay)
     val buttonHeight = if (isTablet) 56.dp else 52.dp
@@ -104,6 +106,8 @@ fun DetailActionButtons(
         label = "detail_action_menu_progress",
     )
     val hasSecondaryActions = secondaryActions.isNotEmpty()
+    // The trailing button gets its own room so it does not squeeze the Play pill.
+    val trailingWidth = if (trailingAction != null) iconButtonSize + 12.dp else 0.dp
 
     Box(
         modifier = modifier
@@ -113,7 +117,7 @@ fun DetailActionButtons(
                     isTablet -> 520.dp
                     streamInsteadAction != null -> 480.dp
                     else -> 420.dp
-                },
+                } + trailingWidth,
             )
             .fillMaxWidth()
             .height(buttonHeight),
@@ -295,6 +299,11 @@ fun DetailActionButtons(
                     }
                 }
             }
+
+            if (trailingAction != null) {
+                Spacer(modifier = Modifier.width(12.dp))
+                trailingAction(iconButtonSize)
+            }
         }
     }
 }
@@ -315,6 +324,7 @@ fun DetailActions(
     onSaveLongClick: (() -> Unit)?,
     downloadAction: DetailSecondaryAction? = null,
     streamInsteadAction: DetailSecondaryAction? = null,
+    trailingAction: (@Composable (size: Dp) -> Unit)? = null,
 ) {
     val shuffleAction = onShuffleClick?.let { onClick ->
         DetailSecondaryAction(
@@ -354,6 +364,7 @@ fun DetailActions(
         isTablet = isTablet,
         onPlayClick = onPlayClick,
         onPlayLongClick = onPlayLongClick,
+        trailingAction = trailingAction,
     )
 }
 

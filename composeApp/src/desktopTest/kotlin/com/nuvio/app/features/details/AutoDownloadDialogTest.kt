@@ -75,7 +75,9 @@ import nuvio.composeapp.generated.resources.downloads_auto_scope_latest
 import nuvio.composeapp.generated.resources.downloads_auto_scope_next
 import nuvio.composeapp.generated.resources.downloads_auto_turn_off
 import nuvio.composeapp.generated.resources.downloads_auto_turn_on
-import nuvio.composeapp.generated.resources.downloads_button_auto_on
+import nuvio.composeapp.generated.resources.downloads_season_icon_name
+import nuvio.composeapp.generated.resources.downloads_season_menu_download
+import nuvio.composeapp.generated.resources.episodes_season
 import nuvio.composeapp.generated.resources.downloads_season_button
 import nuvio.composeapp.generated.resources.downloads_season_start
 import org.jetbrains.compose.resources.StringResource
@@ -227,9 +229,9 @@ class AutoDownloadDialogTest {
     fun the_download_button_opens_a_menu_with_download_season_and_auto_download() {
         showButton()
 
-        compose.onNodeWithContentDescription(text(Res.string.downloads_season_start)).performClick()
+        compose.onNodeWithContentDescription(buttonName).performClick()
 
-        compose.onNodeWithText(text(Res.string.downloads_season_button)).assertIsDisplayed()
+        compose.onNodeWithText(text(Res.string.downloads_season_menu_download, text(Res.string.episodes_season, 1))).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_auto_button)).assertIsDisplayed()
     }
 
@@ -470,9 +472,11 @@ class AutoDownloadDialogTest {
         }
     }
 
+    private val buttonName get() = text(Res.string.downloads_season_icon_name, text(Res.string.episodes_season, 1))
+
     private fun openDialog(menuItem: StringResource) {
-        val pageButton = if (controller.rules.value.isEmpty()) Res.string.downloads_season_start else Res.string.downloads_button_auto_on
-        compose.onNodeWithContentDescription(text(pageButton)).performClick()
+        // The button keeps one name whether or not the show has a rule.
+        compose.onNodeWithContentDescription(buttonName).performClick()
         compose.onNodeWithText(text(menuItem)).performClick()
     }
 
