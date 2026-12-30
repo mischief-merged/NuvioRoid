@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Continue Watching, the show page and episode links no longer offer the episode you just watched when the show's episode list names it twice (#242) ([#243](https://github.com/mischief-merged/NuvioRoid/pull/243)).
+
 ## [1.1.45.4] - 2026-12-30
 
 ### Added

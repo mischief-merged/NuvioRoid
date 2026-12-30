@@ -462,4 +462,25 @@ class MetaDetailsParserTest {
         }
         return MetaDetailsParser.parse(payload.toString()).videos.single()
     }
+
+    @Test
+    fun `an episode listed twice is kept once`() {
+        val result = MetaDetailsParser.parse(
+            """
+            {
+              "meta": {
+                "id": "tt1", "type": "series", "name": "Show",
+                "videos": [
+                  { "id": "tt1:1:1", "title": "One", "season": 1, "episode": 1 },
+                  { "id": "tt1:1:1", "title": "One", "season": 1, "episode": 1 },
+                  { "id": "tt1:1:2", "title": "Two", "season": 1, "episode": 2 },
+                  { "id": "tt1:1:2b", "title": "Two again", "season": 1, "episode": 2 },
+                  { "id": "tt1:1:3", "title": "Three", "season": 1, "episode": 3 }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("One", "Two", "Three"), result.videos.map { it.title })
+    }
 }
