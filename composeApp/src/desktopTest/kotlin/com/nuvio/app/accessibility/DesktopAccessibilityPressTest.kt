@@ -3,8 +3,11 @@
 package com.nuvio.app.accessibility
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -13,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.PlatformComponent
 import androidx.compose.ui.platform.a11y.ComposeAccessible
@@ -530,4 +534,38 @@ class DesktopAccessibilityPressTest {
             assertEquals(javax.accessibility.AccessibleRole.LABEL, context("Season 1", clickable = false).accessibleRole)
         }
     }
+
+    @Test
+    fun aButtonDrawnOverAFullWindowBackgroundIsFound() {
+        show {
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Color.Black),
+                )
+                Column {
+                    Text("Top", Modifier.height(40.dp))
+                    Text("Guest", Modifier.clickable { })
+                }
+            }
+        }
+        compose.runOnIdle { assertEquals("Guest", hitName("Guest")) }
+    }
+
+    @Test
+    fun aHeaderDrawnOverAScrollingListIsFound() {
+        show {
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.verticalScroll(ScrollState(0))) {
+                    repeat(30) { Text("Row $it", Modifier.height(40.dp).clickable { }) }
+                }
+                Text(
+                    "Back",
+                    Modifier.background(Color.Black).height(40.dp).clickable { },
+                )
+            }
+        }
+        compose.runOnIdle { assertEquals("Back", hitName("Back")) }
+    }
 }
+
