@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Voice Control and other pointer-based accessibility tools press the control drawn on top instead of a background under it, on the profile picker, the Downloads header and elsewhere (#234) ([#235](https://github.com/mischief-merged/NuvioRoid/pull/235)).
 - The next-episode card no longer offers the episode that just played when the show's episode list names an episode twice (#232) ([#233](https://github.com/mischief-merged/NuvioRoid/pull/233)).
 
 ## [1.1.45.2] - 2026-12-26
