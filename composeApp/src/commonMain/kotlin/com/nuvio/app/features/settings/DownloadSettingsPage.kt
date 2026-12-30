@@ -83,6 +83,7 @@ internal fun DownloadSettingsContent(profileId: Int, isTablet: Boolean) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         DownloadNotificationSetting(isTablet)
+        TrashRetentionSetting(isTablet)
         SettingsGroup(isTablet = isTablet) {
             SettingsSwitchRow(
                 title = stringResource(Res.string.download_profile_ask),

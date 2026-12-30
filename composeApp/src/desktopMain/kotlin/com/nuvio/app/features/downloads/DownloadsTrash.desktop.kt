@@ -79,6 +79,18 @@ internal actual object DownloadsTrash {
 
     actual fun purgeHeldFiles(nowEpochMs: Long): Int = trash.purgeHeldFiles(nowEpochMs)
 
+    actual fun emptyOldTrash(nowEpochMs: Long): Int = TrashLedger.core.emptyOld(nowEpochMs).size
+
+    actual fun emptyOldTrashedEntry(trashed: TrashedWatchedFile, atEpochMs: Long, nowEpochMs: Long): Boolean {
+        val days = TrashLedger.core.retention.value.days
+        if (days <= 0) return false
+        val inTrash = trashed.trashedFileUri?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Paths.get(URI(it)) }.getOrNull() } ?: return false
+        if (!Files.exists(inTrash, LinkOption.NOFOLLOW_LINKS)) return true
+        if (atEpochMs > nowEpochMs - days * 24L * 60 * 60 * 1000) return false
+        return TrashLedger.core.deleteIfStillOurs(inTrash, trashed.fileKey)
+    }
+
     /** For the mover: one file or folder inside a location, to the Trash. Never deleted. */
     fun moveToTrash(path: Path): Boolean = trash.moveToTrash(path)
 }
@@ -111,6 +123,8 @@ private fun moveToSystemTrashWithUndoPath(path: Path): SystemTrashOutcome {
         NativePlayerBridge.ensureLoaded()
         val resulting = MacTrashNative.trashItem(path.toString())?.takeIf { it.isNotBlank() }?.let(Paths::get)
         if (resulting != null && Files.exists(resulting, LinkOption.NOFOLLOW_LINKS)) {
+            // Remember what the app put in the Trash, so it can empty only that later.
+            runCatching { TrashLedger.core.record(resulting, System.currentTimeMillis()) }
             SystemTrashOutcome.Moved(resulting)
         } else {
             SystemTrashOutcome.Failed
