@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- The next-episode card no longer offers the episode that just played when the show's episode list names an episode twice (#232) ([#233](https://github.com/mischief-merged/NuvioRoid/pull/233)).
+
 ## [1.1.45.2] - 2026-12-26
 
 ### Fixed
