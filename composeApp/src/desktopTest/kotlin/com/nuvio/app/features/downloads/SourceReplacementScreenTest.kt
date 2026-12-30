@@ -86,7 +86,7 @@ class SourceReplacementScreenTest {
     fun while_the_app_tries_another_source_the_row_says_which_try_it_is_and_offers_no_choice_yet() {
         show(flagged(), mapOf("tt1|movie" to SourceSearchProgress(2)))
 
-        compose.onNodeWithText(reason).assertIsDisplayed()
+        compose.onNodeWithText("Needs attention · $reason").assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_source_search_trying, 2, 3)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_pick_source_myself)).assertDoesNotExist()
         compose.onNodeWithText(text(Res.string.downloads_choose_another_source)).assertDoesNotExist()
@@ -136,7 +136,7 @@ class SourceReplacementScreenTest {
                 """"rejectedAsTooLarge":true,"stopIfFarTooLarge":true,"noWorkingSourceFound":true}""",
         )
 
-        compose.onNodeWithText(tooLarge).assertIsDisplayed()
+        compose.onNodeWithText("Needs attention · $tooLarge").assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_source_search_none_fit)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_source_search_none_found)).assertDoesNotExist()
         compose.onNodeWithContentDescription(
@@ -159,7 +159,7 @@ class SourceReplacementScreenTest {
                 """"autoDownloadRuleKey":"movie|tt1","rejectedAsTooLarge":true,"stopIfFarTooLarge":true,"noWorkingSourceFound":true}""",
         )
 
-        compose.onNodeWithText(text(Res.string.downloads_status_auto) + " • " + tooLarge).assertIsDisplayed()
+        compose.onNodeWithText(text(Res.string.downloads_status_auto) + " · Needs attention · " + tooLarge).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_source_search_none_fit)).assertIsDisplayed()
         compose.onNodeWithText(text(Res.string.downloads_try_source_again)).assertDoesNotExist()
         compose.onNodeWithContentDescription(

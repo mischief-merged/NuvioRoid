@@ -270,11 +270,11 @@ class TripConnectivityTest : TrustedLocalServerTest() {
                 )
             }
         }
-        compose.onNodeWithText("Downloading •", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Downloading ·", substring = true).assertIsDisplayed()
         compose.runOnIdle { NetworkStatusRepository.setConditionForTest(NetworkCondition.NoInternet) }
-        compose.onNodeWithText("Waiting for the internet", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Waiting · for internet", substring = true).assertIsDisplayed()
         compose.runOnIdle { NetworkStatusRepository.setConditionForTest(NetworkCondition.Online) }
-        compose.onNodeWithText("Downloading •", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Downloading ·", substring = true).assertIsDisplayed()
         compose.runOnIdle { NetworkStatusRepository.setConditionForTest(NetworkCondition.ServersUnreachable) }
         compose.openDownloadsMenu()
         compose.onNodeWithText(tripReadyMenuItem()).performClick()
@@ -300,7 +300,7 @@ class TripConnectivityTest : TrustedLocalServerTest() {
     private fun assertTripTransferIsReceiving() {
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("/s • About", substring = true))
         compose.onNodeWithText("/s • About", substring = true).assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText("Waiting for the internet", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Waiting · for internet", substring = true).fetchSemanticsNodes().isEmpty())
     }
 
     @Test

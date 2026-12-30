@@ -371,7 +371,8 @@ class DownloadsLibraryGridTest {
 
     @Test
     fun a_cover_whose_file_is_on_an_unplugged_drive_says_so_and_does_not_play() {
-        val notConnected = text(Res.string.downloads_status_drive_not_connected)
+        // The cover says what the row of the list says.
+        val notConnected = "Waiting · drive not connected"
         showInFolders { folderWorld ->
             val drive = folderWorld.driveLocation("Archive")
             val onDrive = movieIn(folderWorld, drive, "one")

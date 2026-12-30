@@ -46,6 +46,8 @@ import nuvio.composeapp.generated.resources.downloads_result_suspect
 import nuvio.composeapp.generated.resources.downloads_result_verified_fingerprint
 import nuvio.composeapp.generated.resources.downloads_result_verified_server
 import nuvio.composeapp.generated.resources.downloads_result_verified_size
+import nuvio.composeapp.generated.resources.downloads_result_verified_short
+import nuvio.composeapp.generated.resources.downloads_result_not_verified_short
 import nuvio.composeapp.generated.resources.downloads_status_checking
 import nuvio.composeapp.generated.resources.downloads_status_completed
 import nuvio.composeapp.generated.resources.downloads_status_downloading
@@ -144,16 +146,19 @@ internal fun waitingPhaseFor(reason: LimitedConnectionReason?): DownloadPhase = 
     null -> DownloadPhase.WaitingForConnection
 }
 
-/** What was checked about a finished file, in the words the row shows. */
-internal enum class DownloadResult(val message: StringResource) {
+/**
+ * What was checked about a finished file. [message] is the full sentence; [short] is what the row
+ * shows, with [message] kept as its tooltip, so a long line of checks does not crowd the row.
+ */
+internal enum class DownloadResult(val message: StringResource, val short: StringResource = message) {
     /** The hash the source stated for its file matched. */
-    VerifiedBySource(Res.string.downloads_result_verified_fingerprint),
+    VerifiedBySource(Res.string.downloads_result_verified_fingerprint, Res.string.downloads_result_verified_short),
 
     /** The fingerprint the server sent with the file matched. */
-    VerifiedByServer(Res.string.downloads_result_verified_server),
+    VerifiedByServer(Res.string.downloads_result_verified_server, Res.string.downloads_result_verified_short),
 
     /** The size the server or source announced matched. */
-    VerifiedBySize(Res.string.downloads_result_verified_size),
+    VerifiedBySize(Res.string.downloads_result_verified_size, Res.string.downloads_result_verified_short),
 
     /** Only that the file is there and is a video. */
     BasicCheck(Res.string.downloads_result_basic),
@@ -165,7 +170,7 @@ internal enum class DownloadResult(val message: StringResource) {
     Suspect(Res.string.downloads_result_suspect),
 
     /** Not checked, and nothing to check it against: the source claimed no size and the title's running time is not known. */
-    CouldNotCompare(Res.string.downloads_result_could_not_compare),
+    CouldNotCompare(Res.string.downloads_result_could_not_compare, Res.string.downloads_result_not_verified_short),
 }
 
 internal data class DownloadRowStatus(
