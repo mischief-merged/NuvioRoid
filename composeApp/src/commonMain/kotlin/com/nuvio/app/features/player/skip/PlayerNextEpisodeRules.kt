@@ -36,6 +36,8 @@ object PlayerNextEpisodeRules {
         if (currentSeason == null || currentEpisode == null) return null
         val sortedEpisodes = videos
             .filter { it.season != null && it.episode != null }
+            // A list can name the same episode twice; the next episode is never the current one again.
+            .distinctBy { it.season to it.episode }
             .sortedWith(
                 compareBy<MetaVideo> { it.season ?: Int.MAX_VALUE }
                     .thenBy { it.episode ?: Int.MAX_VALUE }

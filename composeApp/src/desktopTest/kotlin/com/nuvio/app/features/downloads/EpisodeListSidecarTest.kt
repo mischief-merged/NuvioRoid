@@ -301,4 +301,22 @@ class EpisodeListSidecarTest {
         assertTrue(fetches <= DownloadCompanions.BackfillMaxRounds, "fetches $fetches")
         assertNull(EpisodeListSidecar.read(uri))
     }
+
+    @Test
+    fun a_list_that_names_an_episode_twice_never_offers_the_current_episode_as_next() {
+        val doubled = show.copy(videos = listOf(video(1, 1), video(1, 1), video(1, 2), video(1, 2), video(1, 3), video(1, 3), video(1, 4)))
+        val next = PlayerNextEpisodeRules.resolveNextEpisode(doubled.videos, currentSeason = 1, currentEpisode = 3)
+        assertEquals(4, next?.episode)
+        assertEquals(2, PlayerNextEpisodeRules.resolvePreviousEpisode(doubled.videos, 1, 3)?.episode)
+    }
+
+    @Test
+    fun a_doubled_list_is_saved_and_read_once_per_episode() {
+        val doubled = show.copy(videos = listOf(video(1, 1), video(1, 1), video(1, 2), video(1, 3), video(1, 3)))
+        val saved = assertNotNull(doubled.savedEpisodesFor(1, now))
+        assertEquals(listOf(1, 2, 3), saved.episodes.map { it.episode })
+        // A list saved before this fix can still hold the same episode twice.
+        val older = saved.copy(episodes = saved.episodes + saved.episodes.last())
+        assertEquals(listOf(1, 2, 3), older.toMetaVideos().map { it.episode })
+    }
 }

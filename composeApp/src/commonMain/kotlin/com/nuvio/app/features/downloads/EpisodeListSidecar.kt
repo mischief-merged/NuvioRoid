@@ -74,7 +74,7 @@ internal data class SavedEpisodes(
     val poster: String? = null,
     val episodes: List<SavedEpisode> = emptyList(),
 ) {
-    fun toMetaVideos(): List<MetaVideo> = episodes.map {
+    fun toMetaVideos(): List<MetaVideo> = episodes.distinctBy { it.season to it.episode }.map {
         MetaVideo(
             id = it.id, title = it.title, released = it.released, thumbnail = it.thumbnail,
             season = it.season, episode = it.episode, overview = it.overview, runtime = it.runtime,
@@ -97,7 +97,7 @@ internal data class SavedEpisode(
 /** The episodes to keep for a download of [season]: that season, and the first episode of the next one that has any. */
 internal fun MetaDetails.savedEpisodesFor(season: Int, fetchedAtEpochMs: Long): SavedEpisodes? {
     val known = videos.filter { it.season != null && it.episode != null && it.id.isNotBlank() }
-    val thisSeason = known.filter { it.season == season }
+    val thisSeason = known.filter { it.season == season }.distinctBy { it.episode }
     if (thisSeason.isEmpty()) return null
     val nextSeason = known.mapNotNull { it.season }.filter { it > season }.minOrNull()
     val firstOfNext = nextSeason?.let { next -> known.filter { it.season == next }.minByOrNull { it.episode!! } }
