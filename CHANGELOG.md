@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- "Always keep this show" in the Downloads show menus and the show page's download menu protects a whole show from every automatic removal (#246) ([#247](https://github.com/mischief-merged/NuvioRoid/pull/247)).
+
 ### Changed
 
 - The season download control on show pages is an icon next to More actions; it names the selected season, shows auto-download, progress and completion, and opens the same menu (#244) ([#245](https://github.com/mischief-merged/NuvioRoid/pull/245)).
