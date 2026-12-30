@@ -8,7 +8,8 @@ import kotlinx.coroutines.sync.Mutex
  * When enabled (off by default) and downloads are over or waiting on a storage limit, moves
  * watched completed downloads to the Trash oldest-watched first until there is room.
  *
- * Never touches unwatched titles, mid-rewatch titles, titles marked Keep, playing titles,
+ * Never touches unwatched titles, mid-rewatch titles, titles marked Keep, titles of a show that
+ * is always kept, playing titles,
  * downloading/paused/failed items, flagged placeholders, moving items, or unplugged locations.
  */
 internal class MakeRoomAutomatically(
@@ -79,7 +80,7 @@ internal class MakeRoomAutomatically(
             .mapNotNull { item ->
                 if (item.status != DownloadStatus.Completed || item.isPlaceholder || item.awaitingCheck) return@mapNotNull null
                 if (!isConnected(item) || isBusyOrMoving(item) || isPlaying(item)) return@mapNotNull null
-                if (store.isKept(profileId, item.id) || store.hasPendingKeep(profileId, item.id)) return@mapNotNull null
+                if (store.isProtected(profileId, item)) return@mapNotNull null
                 if (!isExclusivelyCleanable(item, initialItems)) return@mapNotNull null
                 val watch = watchStatusOf(item)
                 if (!watch.isWatched) return@mapNotNull null
@@ -111,8 +112,7 @@ internal class MakeRoomAutomatically(
             val stillWanted = {
                 store.isMakeRoomEnabled(profileId) &&
                     !isPlaying(item) &&
-                    !store.hasPendingKeep(profileId, item.id) &&
-                    !store.isKept(profileId, item.id) &&
+                    !store.isProtected(profileId, item) &&
                     watchStatusOf(item).isWatched
             }
             val commitUndo: (DownloadItem, TrashedWatchedFile?) -> Boolean = { removedItem, trashed ->

@@ -467,6 +467,50 @@ class MakeRoomAutomaticallyTest {
     }
 
     @Test
+    fun skips_every_download_of_an_always_kept_show_but_still_makes_room_from_other_titles() {
+        val profile = ProfileRepository.activeProfileId
+        val store = AutoDownloadStore(MemoryAutoDownloadPayloads(), nowEpochMs = { now }) { profile }
+        assertTrue(store.setMakeRoomAutomatically(profile, true))
+        val (keptFile, keptMovie) = movieOnDisk("m-loved", "Loved Film", 700L)
+        val (otherFile, otherMovie) = movieOnDisk("m-other", "Other Film", 700L)
+        // The loved film was watched longest ago, so without Always keep it would go first.
+        assertTrue(store.setShowKept(profile, keptMovie.showKey, kept = true))
+
+        totalLimitBytes = 800L
+        backend.payload = DownloadsCodec.encode(listOf(keptMovie, otherMovie), null, 1L)
+        DownloadsRepository.clearLocalState()
+        DownloadsRepository.ensureLoaded()
+        val watchedAt = mapOf("m-loved" to now - 60 * dayMs, "m-other" to now - 5 * dayMs)
+        val runner = makeRoomRunner(
+            store = store,
+            watchStatusOf = { DownloadWatchStatus(isWatched = true, watchedAtEpochMs = watchedAt[it.id]) },
+        )
+
+        assertEquals(1, runner.runOnce(profile))
+        assertTrue(keptFile.exists(), "a show that is always kept is never moved to make room")
+        assertFalse(otherFile.exists())
+        assertEquals(listOf("m-other"), store.recentlyDeleted.value.map { it.downloadId })
+        // Nothing else is left to free, so another pass moves nothing.
+        assertEquals(0, runner.runOnce(profile))
+        assertTrue(keptFile.exists())
+    }
+
+    @Test
+    fun a_user_can_still_delete_a_download_of_an_always_kept_show() {
+        val profile = ProfileRepository.activeProfileId
+        val store = AutoDownloadStore(MemoryAutoDownloadPayloads(), nowEpochMs = { now }) { profile }
+        val (keptFile, keptMovie) = movieOnDisk("m-loved", "Loved Film", 700L)
+        assertTrue(store.setShowKept(profile, keptMovie.showKey, kept = true))
+        backend.payload = DownloadsCodec.encode(listOf(keptMovie), null, 1L)
+        DownloadsRepository.clearLocalState()
+        DownloadsRepository.ensureLoaded()
+
+        assertEquals(DownloadDeleteResult.Removed, DownloadsRepository.deleteDownload("m-loved"))
+        assertFalse(keptFile.exists(), "Always keep only stops automatic removal")
+        assertTrue(DownloadsRepository.uiState.value.items.none { it.id == "m-loved" })
+    }
+
+    @Test
     fun does_not_evict_watched_files_when_waiting_download_exceeds_total_limit_or_cannot_fit() {
         val profile = ProfileRepository.activeProfileId
         val payloads = MemoryAutoDownloadPayloads()

@@ -74,6 +74,7 @@ internal fun Flow<NetworkCondition>.internetReturns(): Flow<Unit> = flow {
 
 private val DefaultDeletionMode = kotlinx.coroutines.flow.MutableStateFlow(DeleteAfterWatchingMode.AutomaticOnly)
 internal val NoKeptDownloads = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+internal val NoKeptShows = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
 private val NoTotalStorageLimit = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
 private val NoMakeRoomAutomatically = kotlinx.coroutines.flow.MutableStateFlow(false)
 
@@ -100,6 +101,14 @@ internal interface AutoDownloadController {
     fun setTotalStorageLimit(profileId: Int, limitGb: Int?) = Unit
     fun setMakeRoomAutomatically(profileId: Int, enabled: Boolean) = Unit
     fun undoKeepDownload(profileId: Int, downloadId: String) = Unit
+
+    /** Shows whose downloads are never removed automatically, by show key ([DownloadItem.showKey]). */
+    val keptShowKeys: StateFlow<Set<String>> get() = NoKeptShows
+
+    fun isShowKept(profileId: Int, showKey: String): Boolean = false
+
+    /** Turns "Always keep this show" on or off. Turning it on cancels removals already scheduled for the show. */
+    fun setShowKept(profileId: Int, showKey: String, kept: Boolean) = Unit
 
     /** The watched episodes that are going to be removed. */
     val removals: StateFlow<List<AutoDownloadRemoval>>
@@ -252,6 +261,17 @@ internal object AutoDownloads : AutoDownloadController {
 
     override val deleteAfterWatchingMode get() = store.deleteAfterWatchingMode
     override val keptDownloadIds get() = store.keptDownloadIds
+    override val keptShowKeys get() = store.keptShowKeys
+
+    override fun isShowKept(profileId: Int, showKey: String): Boolean =
+        runCatching { store.isShowKept(profileId, showKey) }.getOrDefault(false)
+
+    override fun setShowKept(profileId: Int, showKey: String, kept: Boolean) {
+        launchTrackedAction {
+            val saved = runCatching { deleteAfterWatching.setShowKept(profileId, showKey, kept) }.getOrDefault(false)
+            if (!saved) NuvioToastController.show(getString(Res.string.downloads_delete_setting_save_failed))
+        }
+    }
     override val makeRoomAutomatically get() = store.makeRoomAutomatically
 
     override val rules: StateFlow<List<AutoDownloadRule>> get() = store.rules
@@ -638,7 +658,10 @@ internal object AutoDownloads : AutoDownloadController {
         deleteAfterWatching.keep(profileId, downloadId)
 
     internal fun isDownloadKept(profileId: Int, downloadId: String): Boolean =
-        store.isKept(profileId, downloadId) || store.hasPendingKeep(profileId, downloadId)
+        store.isKept(profileId, downloadId) || store.hasPendingKeep(profileId, downloadId) ||
+            // Surprise me treats a download of an always-kept show as kept, so a skip never trashes it.
+            DownloadsRepository.uiState.value.items.firstOrNull { it.id == downloadId }
+                ?.let { store.isShowKept(profileId, it.showKey) } == true
 
     internal fun removalCancelEpoch(): Long = store.currentCancelEpoch()
 

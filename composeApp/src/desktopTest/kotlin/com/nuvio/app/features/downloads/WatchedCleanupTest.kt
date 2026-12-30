@@ -499,6 +499,36 @@ class WatchedCleanupModelAndUndoTest {
     }
 
     @Test
+    fun cleanup_leaves_an_always_kept_show_alone_and_still_moves_other_chosen_titles() {
+        val profile = ProfileRepository.activeProfileId
+        val store = AutoDownloadStore(MemoryAutoDownloadPayloads(), nowEpochMs = { now }) { profile }
+        val keptFile = downloadsDir.resolve("kept.mkv").also { it.writeText("kept-video") }
+        val otherFile = downloadsDir.resolve("other.mkv").also { it.writeText("other-video") }
+        val kept = testDownload(1, DownloadStatus.Completed, showId = "tt-loved", localFileUri = keptFile.toUri().toString(), id = "loved-1")
+            .copy(fileName = "kept.mkv", downloadedBytes = 600L, totalBytes = 600L)
+        val other = testDownload(1, DownloadStatus.Completed, showId = "tt-other", localFileUri = otherFile.toUri().toString(), id = "other-1")
+            .copy(fileName = "other.mkv", downloadedBytes = 500L, totalBytes = 500L)
+        backend.payload = DownloadsCodec.encode(listOf(kept, other), null, 1L)
+        DownloadsRepository.clearLocalState()
+        DownloadsRepository.ensureLoaded()
+        assertTrue(store.setShowKept(profile, kept.showKey, kept = true))
+
+        val moved = executeWatchedCleanup(
+            profileId = profile,
+            downloadIds = listOf("loved-1", "other-1"),
+            store = store,
+            isWatched = { true },
+            isPlaying = { false },
+            nowEpochMs = { now },
+        )
+
+        assertEquals(1, moved)
+        assertTrue(keptFile.exists(), "an always-kept show is never cleaned up")
+        assertFalse(otherFile.exists())
+        assertEquals(listOf("other-1"), store.recentlyDeleted.value.map { it.downloadId })
+    }
+
+    @Test
     fun undo_reports_file_gone_and_clears_button_when_trash_was_emptied() {
         val profile = ProfileRepository.activeProfileId
         val payloads = MemoryAutoDownloadPayloads()

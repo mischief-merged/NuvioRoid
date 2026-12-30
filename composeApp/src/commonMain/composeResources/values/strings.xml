@@ -3452,6 +3452,10 @@
     <string name="settings_delete_after_watching_description">Watched downloads move to the Trash 24 hours after you finish them. Use Keep on any download you want to hold on to. Each show’s rule still decides for automatic downloads.</string>
     <string name="downloads_delete_setting_save_failed">Could not save the download setting. Try again.</string>
     <string name="downloads_kept">Kept</string>
+    <string name="downloads_always_keep_show">Always keep this show</string>
+    <string name="downloads_stop_always_keep_show">Stop always keeping this show</string>
+    <string name="downloads_show_always_kept">Always kept</string>
+    <string name="downloads_auto_delete_show_kept_note">This show is always kept, so its downloads are never removed automatically.</string>
     <string name="downloads_undo_keep">Stop keeping</string>
     <string name="downloads_keep_description">Keep %1$s</string>
     <string name="downloads_undo_keep_description">Stop keeping %1$s</string>

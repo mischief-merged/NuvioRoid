@@ -89,6 +89,9 @@ internal class DeleteAfterWatching(
         keptAtDecision: Boolean? = null,
     ): Boolean {
         if (item.isPlaceholder) return false
+        // An always-kept show is never trashed by a skip, finished or not. Surprise me then
+        // sees the download as kept and keeps the pick instead.
+        if (store.isShowKept(profileId, item.showKey)) return false
         if (item.status != DownloadStatus.Completed) {
             if (preserveKeep) return false
             return store.releaseKeptForExplicitSkip(
@@ -117,6 +120,16 @@ internal class DeleteAfterWatching(
 
     fun keep(profileId: Int, downloadId: String): Boolean =
         store.keep(profileId, downloadId)
+
+    /**
+     * Turns "Always keep this show" on or off. Turning it on cancels what is already scheduled
+     * for the show's current downloads; later downloads of the show are covered by the same key.
+     */
+    fun setShowKept(profileId: Int, showKey: String, kept: Boolean): Boolean {
+        val key = showKey.trim()
+        val ids = if (kept) downloads().filter { it.showKey == key }.mapTo(mutableSetOf()) { it.id } else emptySet()
+        return store.setShowKept(profileId, key, kept, ids)
+    }
 
     fun undoKeep(profileId: Int, downloadId: String) {
         store.undoKeep(profileId, downloadId, nowEpochMs, holdMs)
@@ -204,8 +217,8 @@ internal class DeleteAfterWatching(
             item.status != DownloadStatus.Completed ||
             // A file marked as not the real video is the user's to remove, never removed by this.
             item.isPlaceholder ||
-            store.hasPendingKeep(profileId, item.id) ||
-            store.isKept(profileId, item.id) ||
+            // Keep on the download or on its whole show, or a Keep still on its way.
+            store.isProtected(profileId, item) ||
             // The epoch is recorded before the removal list is saved. A due pass that still
             // sees this row must not move the file.
             store.wasRemovalCancelledAfter(profileId, item.id, 0L)
@@ -224,8 +237,7 @@ internal class DeleteAfterWatching(
             !store.wasRemovalCancelledAfter(profileId, item.id, 0L) &&
                 !isInPlayer(item) &&
                 removal in store.removals(profileId) &&
-                !store.hasPendingKeep(profileId, item.id) &&
-                !store.isKept(profileId, item.id) &&
+                !store.isProtected(profileId, item) &&
                 store.allowsRemoval(profileId, removal) &&
                 (askedByUser || removal.isSurpriseSkip || isWatchedToTheEnd(item))
         }

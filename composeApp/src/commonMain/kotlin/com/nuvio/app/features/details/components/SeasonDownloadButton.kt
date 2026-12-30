@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -118,6 +119,8 @@ internal val LocalSeasonDownloadStarter = staticCompositionLocalOf<(SeasonBatchR
 /** The size of the hero row's round buttons on desktop. */
 internal val SeasonDownloadButtonSize = 56.dp
 
+internal const val SeasonAlwaysKeepShowTag = "season-always-keep-show"
+
 @Composable
 internal fun SeasonDownloadButton(
     meta: MetaDetails,
@@ -148,6 +151,12 @@ internal fun SeasonDownloadButton(
     val autoDownloadRule = autoDownloadRules.firstOrNull { it.key == ruleKey }
     val declinedKeepDownloading by autoDownloads.declinedKeepDownloading.collectAsState()
     val downloadItems = showDownloadItems(showDownloads)
+    val keptShowKeys by autoDownloads.keptShowKeys.collectAsState()
+    // The same key downloads of this show carry, so the toggle here and in Downloads agree.
+    val showKept = ruleKey in keptShowKeys
+    val keepShowLabel = stringResource(
+        if (showKept) Res.string.downloads_stop_always_keep_show else Res.string.downloads_always_keep_show,
+    )
     val offerKeepDownloading = shouldOfferKeepDownloading(
         stillAiring = meta.isStillAiring(),
         hasRule = autoDownloadRule != null,
@@ -342,6 +351,17 @@ internal fun SeasonDownloadButton(
                 onClick = {
                     menuOpen = false
                     autoDownloadDialogProfileId = profileId
+                },
+            )
+            MenuItem(
+                text = keepShowLabel,
+                modifier = Modifier.testTag(SeasonAlwaysKeepShowTag).semantics {
+                    role = Role.Button
+                    contentDescription = keepShowLabel
+                },
+                onClick = {
+                    menuOpen = false
+                    autoDownloads.setShowKept(profileId, ruleKey, !showKept)
                 },
             )
         }
