@@ -74,6 +74,7 @@ import com.nuvio.app.features.player.desktop.applyNativeDesktopWindowChrome
 import com.nuvio.app.features.player.desktop.configureMacosWindowBeforePeer
 import com.nuvio.app.features.player.desktop.installDesktopAppFullscreenShortcuts
 import com.nuvio.app.features.player.desktop.macosTitleBarDoubleClick
+import com.nuvio.app.core.ui.ProvideTooltipHost
 import com.nuvio.app.features.player.desktop.notifyDesktopAppFullscreenChanged
 import com.nuvio.app.features.player.desktop.MacosAppMenuBar
 import com.nuvio.app.features.player.desktop.preloadNativePlayerBridgeAsync
@@ -514,7 +515,7 @@ fun main(args: Array<String>) {
                                     LocalLaunchIcon provides appIconState.selected,
                                     LocalAppIconPreview provides ::windowsIconPreview,
                                 ) {
-                                    MiddleClickAutoscroll { App() }
+                                    ProvideTooltipHost { MiddleClickAutoscroll { App() } }
                                 }
                             }
                             quitCoordinator.askedAboutDownloads?.let { running ->

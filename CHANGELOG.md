@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 - An option in Settings, Media, Downloads to empty old downloads from the Trash after 7, 30 or 90 days; only files NuvioRoid put there are deleted, and it is off by default (#237) ([#238](https://github.com/mischief-merged/NuvioRoid/pull/238)).
 
+### Fixed
+
+- Tooltips appear under their control instead of far away, and hovering no longer shifts the items beside it (#239) ([#240](https://github.com/mischief-merged/NuvioRoid/pull/240)).
+
 ## [1.1.45.3] - 2026-12-30
 
 ### Fixed
