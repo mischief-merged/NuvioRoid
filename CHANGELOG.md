@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Downloads held by Keep free space on drive say "Waiting · keeping 100 GB free", the Queue tab explains how many are waiting and links to the setting, and the header shows the amount kept free (#253) ([#254](https://github.com/mischief-merged/NuvioRoid/pull/254)).
+
 ## [1.1.45.5] - 2026-12-30
 
 ### Added
