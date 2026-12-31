@@ -234,16 +234,22 @@ private fun StorageHeadline(
     state: DownloadFolderState,
     modifier: Modifier = Modifier,
     color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
+    keepFreeGb: Int? = null,
 ) {
     val used = state.totalUsedBytes
     val free = state.totalFreeBytes
     val headline = when {
         !state.usageMeasured -> stringResource(Res.string.downloads_storage_measuring)
+        // The floor is named beside the free figure, so a hold with room left still reads as the user's choice.
+        free != null && keepFreeGb != null ->
+            stringResource(Res.string.downloads_storage_summary_keeping, formatBytes(used), formatBytes(free), keepFreeGb)
         free != null -> stringResource(Res.string.downloads_storage_summary, formatBytes(used), formatBytes(free))
         else -> stringResource(Res.string.downloads_storage_summary_no_free, formatBytes(used))
     }
     val spoken = when {
         !state.usageMeasured -> headline
+        free != null && keepFreeGb != null ->
+            stringResource(Res.string.downloads_storage_summary_spoken_keeping, spokenBytes(used), spokenBytes(free), keepFreeGb)
         free != null -> stringResource(Res.string.downloads_storage_summary_spoken, spokenBytes(used), spokenBytes(free))
         else -> stringResource(Res.string.downloads_storage_summary_spoken_no_free, spokenBytes(used))
     }
@@ -258,12 +264,13 @@ private fun StorageHeadline(
 
 /** The storage line on its own, for the top of the Downloads screen. The limits are in [DownloadStorageSummary]. */
 @Composable
-internal fun DownloadStorageLine(state: DownloadFolderState, modifier: Modifier = Modifier) {
+internal fun DownloadStorageLine(state: DownloadFolderState, modifier: Modifier = Modifier, keepFreeGb: Int? = null) {
     // Outside the summary card there is no surface to give the text its colour.
     StorageHeadline(
         state = state,
         modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        keepFreeGb = keepFreeGb,
     )
 }
 

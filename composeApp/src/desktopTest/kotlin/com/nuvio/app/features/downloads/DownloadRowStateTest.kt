@@ -145,4 +145,44 @@ class DownloadRowStateTest {
         assertTrue(state(DownloadPhase.Downloading, item(DownloadStatus.Downloading)).takenByPauseAll())
         assertFalse(state(DownloadPhase.WaitingForNetwork, item(DownloadStatus.Downloading)).takenByPauseAll())
     }
+
+    @Test
+    fun a_hold_by_the_users_floor_names_the_floor_and_a_full_drive_does_not() {
+        val held = item(pausedByFreeSpace = true)
+        val withFloor = downloadRowState(held, DownloadRowStatus(DownloadPhase.WaitingForFreeSpace), freeSpaceFloorGb = 100)
+        assertEquals(RowStateKind.Waiting, withFloor.kind)
+        assertEquals(WaitingReason.KeepingFreeSpace, withFloor.waiting)
+        assertEquals(100, withFloor.keepFreeGb)
+        assertEquals(RowPrimaryAction.None, withFloor.primaryAction)
+
+        // No floor set: the drive itself is short of room.
+        val noFloor = downloadRowState(held, DownloadRowStatus(DownloadPhase.WaitingForFreeSpace), freeSpaceFloorGb = null)
+        assertEquals(WaitingReason.FreeSpace, noFloor.waiting)
+        assertNull(noFloor.keepFreeGb)
+        assertEquals(WaitingReason.FreeSpace, downloadRowState(held, DownloadRowStatus(DownloadPhase.WaitingForFreeSpace), freeSpaceFloorGb = 0).waiting)
+
+        // The app's own small reserve is a truly full drive, whatever the floor.
+        val reserve = downloadRowState(item(stop = AutoDownloadStop.LowDiskSpace), DownloadRowStatus(DownloadPhase.PausedLowDiskSpace), freeSpaceFloorGb = 100)
+        assertEquals(WaitingReason.FreeSpace, reserve.waiting)
+        assertNull(reserve.keepFreeGb)
+    }
+
+    @Test
+    fun the_floor_notice_counts_held_rows_and_gives_the_free_space_of_their_one_drive() {
+        val floor = FreeSpaceFloorState(floorGb = 100, locationFreeBytes = mapOf("app" to 88L * BytesPerGigabyte, "usb" to 5L * BytesPerGigabyte))
+        val held = RowState(RowStateKind.Waiting, WaitingReason.KeepingFreeSpace, keepFreeGb = 100)
+        val other = RowState(RowStateKind.Waiting, WaitingReason.Internet)
+        val a = item().copy(id = "a")
+        val b = item().copy(id = "b")
+        val c = item().copy(id = "c")
+
+        val oneDrive = freeSpaceFloorNotice(listOf(a to held, b to held, c to other), { null }, floor)
+        assertEquals(FreeSpaceFloorNotice(count = 2, keepFreeGb = 100, freeBytes = 88L * BytesPerGigabyte), oneDrive)
+
+        val mixed = freeSpaceFloorNotice(listOf(a to held, b to held), { if (it.id == "a") "app" else "usb" }, floor)
+        assertEquals(FreeSpaceFloorNotice(count = 2, keepFreeGb = 100, freeBytes = null), mixed)
+
+        assertNull(freeSpaceFloorNotice(listOf(c to other), { null }, floor))
+        assertNull(freeSpaceFloorNotice(emptyList(), { null }, floor))
+    }
 }
