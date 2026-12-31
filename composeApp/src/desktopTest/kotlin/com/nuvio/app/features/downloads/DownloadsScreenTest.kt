@@ -119,6 +119,11 @@ import nuvio.composeapp.generated.resources.downloads_pick_source_myself
 import nuvio.composeapp.generated.resources.downloads_source_search_none_found
 import nuvio.composeapp.generated.resources.downloads_source_search_waiting
 import nuvio.composeapp.generated.resources.downloads_status_auto
+import nuvio.composeapp.generated.resources.downloads_floor_notice
+import nuvio.composeapp.generated.resources.downloads_floor_notice_change_description
+import nuvio.composeapp.generated.resources.downloads_state_waiting
+import nuvio.composeapp.generated.resources.downloads_waiting_free_space
+import nuvio.composeapp.generated.resources.downloads_waiting_keeping_free
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.PluralStringResource
 import org.jetbrains.compose.resources.getPluralString
@@ -1215,6 +1220,68 @@ class DownloadsScreenTest {
 
             assertEquals(listOf(com.nuvio.app.features.settings.SettingsPage.Playback), opened)
         }
+    }
+
+    @Test
+    fun downloads_held_by_the_users_floor_say_so_and_the_queue_offers_to_change_it() {
+        val realHold = DownloadsRepository.freeSpaceHold
+        // The user keeps 100 GB free and the drive has 88 GB: both held rows must name the setting.
+        val hold = FreeSpaceHold(loadFloorGb = { 100 })
+        hold.reportLocationFreeBytes(mapOf(DefaultFloorLocationId to 88L * BytesPerGigabyte))
+        DownloadsRepository.freeSpaceHold = hold
+        try {
+            val opened = mutableListOf<SettingsPage>()
+            val size = ""","downloadedBytes":0,"totalBytes":2500000000"""
+            backend.payload = """{"items":[${listOf(
+                stored("a", "Paused", episode = 1, extra = "$size,\"pausedByFreeSpace\":true"),
+                stored("b", "Paused", episode = 2, extra = "$size,\"pausedByFreeSpace\":true"),
+                // The app's own reserve: the drive is truly almost full, whatever the floor.
+                stored("c", "Paused", episode = 3, extra = "$size,\"autoDownloadStop\":\"LowDiskSpace\""),
+            ).joinToString(",")}]}"""
+            compose.setContent {
+                CompositionLocalProvider(LocalOpenSettingsPage provides { page -> opened += page }) {
+                    NuvioTheme {
+                        DownloadsScreenContent(
+                            onBack = {},
+                            onOpenDownload = {},
+                            showAutoDownloads = false,
+                            connectionHold = connection,
+                            folders = NoDownloadFolders,
+                            freeSpaceHold = hold,
+                        )
+                    }
+                }
+            }
+            compose.openDownloadsSection(DownloadsSection.Downloading)
+
+            val waiting = text(Res.string.downloads_state_waiting) + DownloadStateSeparator
+            compose.onAllNodesWithText(waiting + text(Res.string.downloads_waiting_keeping_free, 100), substring = true)
+                .assertCountEquals(2)
+            compose.onAllNodesWithText(waiting + text(Res.string.downloads_waiting_free_space), substring = true)
+                .assertCountEquals(1)
+
+            val notice = runBlocking {
+                getPluralString(Res.plurals.downloads_floor_notice, 2, 2, 100, formatBytes(88L * BytesPerGigabyte))
+            }
+            compose.onNodeWithTag(DownloadsFloorNoticeTag).assertIsDisplayed()
+            compose.onNodeWithText(notice).assertIsDisplayed()
+            compose.onNodeWithContentDescription(text(Res.string.downloads_floor_notice_change_description))
+                .assertIsDisplayed()
+                .performClick()
+
+            assertEquals(listOf(SettingsPage.Playback), opened)
+            assertEquals(SettingsSectionFocus.PlaybackDownloads, SettingsSectionFocus.pending)
+        } finally {
+            DownloadsRepository.freeSpaceHold = realHold
+        }
+    }
+
+    @Test
+    fun without_a_floor_hold_the_queue_has_no_floor_notice() {
+        show(stored("a", "Paused", extra = ""","downloadedBytes":0,"totalBytes":100,"autoDownloadStop":"LowDiskSpace""""))
+
+        compose.openDownloadsSection(DownloadsSection.Downloading)
+        compose.onNodeWithTag(DownloadsFloorNoticeTag).assertDoesNotExist()
     }
 
     @Test

@@ -41,7 +41,10 @@ internal enum class WaitingReason {
     CheckingNetwork,
     RegularConnection,
     DriveNotConnected,
+    /** The drive is nearly full and no "Keep free space on drive" floor is set. */
     FreeSpace,
+    /** Held by the user's own "Keep free space on drive" floor; [RowState.keepFreeGb] says how much. */
+    KeepingFreeSpace,
     StorageLimit,
     AutoStorageLimit,
     Moving,
@@ -75,6 +78,8 @@ internal data class RowState(
     val reconnecting: Boolean = false,
     /** For [RowStateKind.RemovingSoon]: whole hours left, 0 for under an hour. */
     val removalHoursLeft: Int? = null,
+    /** For [WaitingReason.KeepingFreeSpace]: the floor in GB, so the row can name the user's own setting. */
+    val keepFreeGb: Int? = null,
 )
 
 /**
@@ -83,6 +88,7 @@ internal data class RowState(
  *
  * [queued]: the download is in line behind others (a torrent waiting for a slot).
  * [removalDueAtEpochMs]: when delete-after-watching removes a finished download, or null.
+ * [freeSpaceFloorGb]: the "Keep free space on drive" floor of the item's profile, or null when it is off.
  */
 internal fun downloadRowState(
     item: DownloadItem,
@@ -90,6 +96,7 @@ internal fun downloadRowState(
     nowEpochMs: Long = 0L,
     queued: Boolean = false,
     removalDueAtEpochMs: Long? = null,
+    freeSpaceFloorGb: Int? = null,
 ): RowState {
     val auto = status.isAuto
     fun waiting(reason: WaitingReason, action: RowPrimaryAction = RowPrimaryAction.None, size: Boolean = true) =
@@ -122,7 +129,12 @@ internal fun downloadRowState(
         DownloadPhase.CheckingNetwork -> waiting(WaitingReason.CheckingNetwork)
         DownloadPhase.WaitingForConnection -> waiting(WaitingReason.RegularConnection)
         DownloadPhase.WaitingForDrive -> waiting(WaitingReason.DriveNotConnected)
-        DownloadPhase.WaitingForFreeSpace, DownloadPhase.PausedLowDiskSpace -> waiting(WaitingReason.FreeSpace)
+        // Only the user's floor holds a download this way, so the row names that setting, not a full drive.
+        DownloadPhase.WaitingForFreeSpace -> freeSpaceFloorGb?.takeIf { it > 0 }
+            ?.let { floor -> waiting(WaitingReason.KeepingFreeSpace).copy(keepFreeGb = floor) }
+            ?: waiting(WaitingReason.FreeSpace)
+        // The app's own small reserve stopped it: the drive really is almost full.
+        DownloadPhase.PausedLowDiskSpace -> waiting(WaitingReason.FreeSpace)
         DownloadPhase.WaitingStorageLimit -> waiting(WaitingReason.StorageLimit)
         DownloadPhase.Moving -> waiting(WaitingReason.Moving, size = false)
         // A finished download on a drive that is away plays again when the drive is back.
@@ -155,3 +167,28 @@ internal fun RowState.takenByResumeAll(): Boolean = primaryAction == RowPrimaryA
 /** Paused by the user, and by nothing else: no folder, connection, free-space or storage-limit wait. */
 internal fun DownloadItem.isPausedByUser(): Boolean =
     status == DownloadStatus.Paused && !pausedByFolder && !pausedByConnection && !pausedByFreeSpace && autoDownloadStop == null
+
+/**
+ * The line above the Queue when downloads wait on the user's own free-space floor, so the hold does not
+ * read as a bug when the drive still has plenty free. [freeBytes] is null when the waiting downloads are
+ * on more than one drive or the free space there is not known.
+ */
+internal data class FreeSpaceFloorNotice(val count: Int, val keepFreeGb: Int, val freeBytes: Long?)
+
+/**
+ * The notice for [states], or null when no row waits on the floor. [locationIdOf] gives the location
+ * the floor is measured on, and [floor] the measured free space by location.
+ */
+internal fun freeSpaceFloorNotice(
+    states: List<Pair<DownloadItem, RowState>>,
+    locationIdOf: (DownloadItem) -> String?,
+    floor: FreeSpaceFloorState,
+): FreeSpaceFloorNotice? {
+    val held = states.filter { (_, state) -> state.waiting == WaitingReason.KeepingFreeSpace && state.keepFreeGb != null }
+    if (held.isEmpty()) return null
+    val keepFreeGb = floor.floorGb?.takeIf { it > 0 } ?: held.first().second.keepFreeGb ?: return null
+    val locations = held.map { (item, _) -> normalizeFloorLocationId(locationIdOf(item)) }.distinct()
+    // With downloads on several drives one free figure would be wrong for some of them, so none is given.
+    val freeBytes = locations.singleOrNull()?.let { floor.locationFreeBytes[it] }
+    return FreeSpaceFloorNotice(count = held.size, keepFreeGb = keepFreeGb, freeBytes = freeBytes)
+}

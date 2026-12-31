@@ -734,6 +734,17 @@
     <string name="downloads_waiting_regular_connection">for a regular connection</string>
     <string name="downloads_waiting_drive">drive not connected</string>
     <string name="downloads_waiting_free_space">not enough free space</string>
+    <string name="downloads_waiting_keeping_free">keeping %1$d GB free</string>
+    <plurals name="downloads_floor_notice">
+        <item quantity="one">%1$d download is waiting because you keep %2$d GB free, and this drive has %3$s free.</item>
+        <item quantity="other">%1$d downloads are waiting because you keep %2$d GB free, and this drive has %3$s free.</item>
+    </plurals>
+    <plurals name="downloads_floor_notice_no_free">
+        <item quantity="one">%1$d download is waiting because you keep %2$d GB free.</item>
+        <item quantity="other">%1$d downloads are waiting because you keep %2$d GB free.</item>
+    </plurals>
+    <string name="downloads_floor_notice_change">Change</string>
+    <string name="downloads_floor_notice_change_description">Change how much free space to keep on the drive</string>
     <string name="downloads_waiting_storage_limit">storage limit reached</string>
     <string name="downloads_waiting_auto_storage_limit">auto-download storage limit reached</string>
     <string name="downloads_waiting_moving">being moved</string>
@@ -3412,6 +3423,8 @@
     <string name="downloads_storage_summary_no_free">%1$s downloaded</string>
     <string name="downloads_storage_summary_spoken">Downloads use %1$s, %2$s free</string>
     <string name="downloads_storage_summary_spoken_no_free">Downloads use %1$s</string>
+    <string name="downloads_storage_summary_keeping">%1$s downloaded · %2$s free (keeping %3$d GB)</string>
+    <string name="downloads_storage_summary_spoken_keeping">Downloads use %1$s, %2$s free, keeping %3$d GB free</string>
     <string name="downloads_storage_measuring">Measuring storage…</string>
     <string name="downloads_storage_auto">Automatic downloads: %1$s of %2$s</string>
     <string name="downloads_storage_auto_no_limit">Automatic downloads: No limit</string>

@@ -206,6 +206,8 @@ internal fun DownloadsScreenContent(
     nowEpochMs: () -> Long = { DownloadsClock.nowEpochMs() },
     /** Where the Covers or List choice is kept between launches. Null keeps it only while the screen is open. */
     libraryViewStore: LibraryViewStore? = null,
+    /** The "Keep free space on drive" floor and the free space it measured, so held rows can name it. */
+    freeSpaceHold: FreeSpaceHold = DownloadsRepository.freeSpaceHold,
 ) {
     val uiState by remember {
         DownloadsRepository.ensureLoadedForDisplay()
@@ -325,6 +327,9 @@ internal fun DownloadsScreenContent(
         }
     }
     val holdState by connectionHold.state.collectAsStateWithLifecycle()
+    val floorState by freeSpaceHold.state.collectAsStateWithLifecycle()
+    // The floor is kept per profile; one read for another profile says nothing about this list.
+    val floorGbNow = floorState.floorGb?.takeIf { it > 0 && (floorState.profileId == null || floorState.profileId == activeProfileId) }
     val polite by politeState.collectAsStateWithLifecycle()
     val searches = sourceSearches?.collectAsStateWithLifecycle()?.value
     val onKeep = remember(autoDownloads, activeProfileId) {
@@ -354,6 +359,7 @@ internal fun DownloadsScreenContent(
         activeProfileId,
         finishEnabled,
         remainingById,
+        floorGbNow,
     ) {
         RowClock(
             nowEpochMs = now,
@@ -371,12 +377,21 @@ internal fun DownloadsScreenContent(
             profileId = activeProfileId,
             finishEnabled = finishEnabled,
             remainingById = remainingById,
+            freeSpaceFloorGb = floorGbNow,
         )
     }
     // What the list builder needs is read here, in composition, once. A list builder that reads state
     // itself is run again whenever that state changes, also in the middle of a layout pass, which the
     // lazy list does not survive (an item count that changes between two lookups of one pass).
     val folderStateNow = folderState
+    // A floor hold does not depend on the clock, so the time is read plainly here and not as state.
+    val floorNoticeNow = remember(uiState.activeItems, clock, floorState) {
+        freeSpaceFloorNotice(
+            states = uiState.activeItems.map { it to rowStatusAndState(it, clock, nowEpochMs(), queued = false).second },
+            locationIdOf = { item -> clock.extras?.locationIdOf?.invoke(item) ?: item.locationId },
+            floor = floorState,
+        )
+    }
     val storageLimitNow = storageLimitGb
     val totalStorageLimitNow = totalStorageLimitGb
     val selectingNow = selecting
@@ -817,7 +832,7 @@ internal fun DownloadsScreenContent(
         } else if (selectedShowId == null) {
             // Above the parts: what is true whichever part is shown.
             if (extras != null) {
-                item(key = "storage-line") { DownloadStorageLine(folderStateNow) }
+                item(key = "storage-line") { DownloadStorageLine(folderStateNow, keepFreeGb = floorGbNow) }
             }
             holdState.holdReason?.takeUnless { it == LimitedConnectionReason.Travel }?.let { reason ->
                 item(key = "connection-hold") {
@@ -869,6 +884,11 @@ internal fun DownloadsScreenContent(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                    floorNoticeNow?.let { notice ->
+                        item(key = "free-space-floor") {
+                            FreeSpaceFloorLine(notice = notice, onChange = openDownloadSettings)
                         }
                     }
                     speedLimitBytes?.let { limit ->
@@ -1216,6 +1236,8 @@ internal data class RowClock(
     val profileId: Int,
     val finishEnabled: Boolean = false,
     val remainingById: Map<String, Long?> = emptyMap(),
+    /** The "Keep free space on drive" floor of this profile in GB, or null when it is off. */
+    val freeSpaceFloorGb: Int? = null,
 )
 
 /** What the rows need to know about locations, selection and moving. Null where there are no locations. */
@@ -2285,7 +2307,9 @@ internal fun rowStatusAndState(
         addressRequired = extras != null, runtimeMinutes = clock.runtimeMinutes, limitedBy = clock.limitedBy,
         receivedBytesRecently = receivedBytesRecently,
     )
-    return status to downloadRowState(item, status, nowEpochMs, queued, clock.removals[item.id]?.dueAtEpochMs)
+    return status to downloadRowState(
+        item, status, nowEpochMs, queued, clock.removals[item.id]?.dueAtEpochMs, freeSpaceFloorGb = clock.freeSpaceFloorGb,
+    )
 }
 
 /**
@@ -2313,7 +2337,14 @@ internal fun statusText(
             RowStateKind.RemovingSoon -> Res.string.downloads_state_removing_soon
         },
     )
-    state.waiting?.let { words += stringResource(waitingReasonText(it)) }
+    state.waiting?.let { reason ->
+        val keepFreeGb = state.keepFreeGb
+        words += if (reason == WaitingReason.KeepingFreeSpace && keepFreeGb != null) {
+            stringResource(Res.string.downloads_waiting_keeping_free, keepFreeGb)
+        } else {
+            stringResource(waitingReasonText(reason))
+        }
+    }
     if (state.reconnecting) words += stringResource(Res.string.downloads_state_reconnecting)
     state.removalHoursLeft?.let { hours ->
         words += if (hours < 1) {
@@ -2344,6 +2375,8 @@ internal fun waitingReasonText(reason: WaitingReason): StringResource = when (re
     WaitingReason.RegularConnection -> Res.string.downloads_waiting_regular_connection
     WaitingReason.DriveNotConnected -> Res.string.downloads_waiting_drive
     WaitingReason.FreeSpace -> Res.string.downloads_waiting_free_space
+    // The floor's own words need its size; [statusText] gives them. Without one, say what is known.
+    WaitingReason.KeepingFreeSpace -> Res.string.downloads_waiting_free_space
     WaitingReason.StorageLimit -> Res.string.downloads_waiting_storage_limit
     WaitingReason.AutoStorageLimit -> Res.string.downloads_waiting_auto_storage_limit
     WaitingReason.Moving -> Res.string.downloads_waiting_moving
@@ -2615,6 +2648,38 @@ private fun DownloadAnywayButton(item: DownloadItem) {
         Text(text = stringResource(Res.string.downloads_held_download_anyway), style = MaterialTheme.typography.labelLarge)
     }
 }
+
+/** Says that the user's own free-space floor holds the Queue, with the way to change it. */
+@Composable
+private fun FreeSpaceFloorLine(notice: FreeSpaceFloorNotice, onChange: (() -> Unit)?) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).testTag(DownloadsFloorNoticeTag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val free = notice.freeBytes
+        Text(
+            text = if (free != null) {
+                pluralStringResource(Res.plurals.downloads_floor_notice, notice.count, notice.count, notice.keepFreeGb, formatBytes(free))
+            } else {
+                pluralStringResource(Res.plurals.downloads_floor_notice_no_free, notice.count, notice.count, notice.keepFreeGb)
+            },
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (onChange != null) {
+            val description = stringResource(Res.string.downloads_floor_notice_change_description)
+            TextButton(
+                modifier = Modifier.semantics { contentDescription = description }.nuvioFocusBorder(ButtonDefaults.textShape),
+                onClick = onChange,
+            ) {
+                Text(text = stringResource(Res.string.downloads_floor_notice_change), style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+internal const val DownloadsFloorNoticeTag = "downloads-free-space-floor-notice"
 
 /** "Speed limit: 5 MB/s", with a link to the setting where it can be changed. */
 @Composable
